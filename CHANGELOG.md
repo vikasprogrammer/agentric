@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.491.3] - 2026-11-30
+### Fixed
+- **The full session list is built once and shared for 20 s instead of once per person per poll.**
+  v0.491.2 stopped Messages asking for it, but consoles already open keep their old bundle, and the
+  Sessions page legitimately needs it: 41 builds a minute were still arriving on a 12,753-session tenant,
+  each 1.5–2.3 s of blocked event loop. Rows are identical for every owner and admin, so they now share
+  one build (`fullSessionList` in `src/server.ts`); a member's filtered list is cached per member. Live
+  state is unaffected (the 1.5 s summary poll overlays it), and any session mutation through the API drops
+  the cache so the console that made the change sees it at once.
+
 ## [0.491.2] - 2026-11-30
 ### Fixed
 - **Sitting in Messages no longer re-downloads the whole session list.** The console's poll treated

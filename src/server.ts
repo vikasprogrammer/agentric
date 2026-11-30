@@ -36,6 +36,30 @@ import { deriveProgress, parseClaim, ProgressClaim, SessionProgress } from './st
  * was 1.27 MB (887 KB of it task `body`) — ~3 MB of prose per console load that nothing displayed.
  */
 const LIST_CLIP = 240;
+
+/**
+ * The FULL session list, briefly shared. It returns every unarchived row, and building it is synchronous:
+ * on a tenant with 12,753 of them one build took 1.5–2.3 s of event loop and 4.2 MB on the wire, and the
+ * consoles that hold it open each ask again every 30 s — eight people were 41 builds a minute, a saturated
+ * main thread and a `/health` answering in up to 9 s. The rows are identical for every owner and admin
+ * (they see everything; nothing in a row is viewer-specific), so those viewers share ONE build for
+ * FULL_LIST_TTL_MS; a member's list is filtered to them and cached per member. Live state does not go stale
+ * for it: the console overlays the 1.5 s summary poll on top of this list. A session mutation through the
+ * API drops the cache, so the console that made a change sees it on its next fetch.
+ */
+const FULL_LIST_TTL_MS = 20_000;
+const fullLists = new WeakMap<TerminalManager, Map<string, { at: number; rows: unknown[] }>>();
+function fullSessionList(tm: TerminalManager, me: Member): unknown[] {
+  let byViewer = fullLists.get(tm);
+  if (!byViewer) fullLists.set(tm, (byViewer = new Map()));
+  const key = me.role === 'owner' || me.role === 'admin' ? '*' : me.id;
+  const hit = byViewer.get(key);
+  if (hit && Date.now() - hit.at < FULL_LIST_TTL_MS) return hit.rows;
+  const rows = tm.listSessions(me, LIST_CLIP).map((s) => (s.task ? { ...s, task: clipText(s.task, LIST_CLIP) } : s));
+  for (const [k, v] of byViewer) if (Date.now() - v.at >= FULL_LIST_TTL_MS) byViewer.delete(k);
+  byViewer.set(key, { at: Date.now(), rows });
+  return rows;
+}
 /** A human-answerable deadline on an `ask`: at least an hour, at most a week (see POST /api/ask). */
 const ASK_DEADLINE_MIN_H = 1;
 const ASK_DEADLINE_MAX_H = 168;
@@ -3794,15 +3818,18 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   //   stops materialising the full prompt — up to ~53 KB/row — only for us to throw it away: 2.1 MB → 0.2 MB
   //   per poll, ~33% off the query. `clipText` below is kept as the ellipsis-preserving finisher (it now
   //   operates on the ≤241-char string, so the wire output is byte-identical to before).
+  // A change made from the console must show on that console's very next list fetch.
+  if (method !== 'GET' && p.startsWith('/api/sessions')) fullLists.delete(tm);
   if (method === 'GET' && p === '/api/sessions') {
     // `?ids=a,b,c` → the batch by-id fetch (Sessions-pagination Phase 1): return just those sessions, so a
     // consumer that only needs a handful (the Tasks board resolving `lastSessionId → isLive`) stops pulling
     // the whole ~950-row list. Viewer-scoping is unchanged — `listSessions` filters via canViewRow, so an
     // id the caller can't see simply doesn't come back.
     const idsParam = url.searchParams.get('ids');
+    if (idsParam === null && url.searchParams.get('archived') !== '1') return sendJson(res, 200, fullSessionList(tm, me));
     const rows = idsParam !== null
       ? tm.listSessions(me, LIST_CLIP, idsParam ? idsParam.split(',').map((x) => x.trim()).filter(Boolean) : [])
-      : url.searchParams.get('archived') === '1' ? tm.listArchivedSessions(me, LIST_CLIP) : tm.listSessions(me, LIST_CLIP);
+      : tm.listArchivedSessions(me, LIST_CLIP);
     return sendJson(res, 200, rows.map((s) => (s.task ? { ...s, task: clipText(s.task, LIST_CLIP) } : s)));
   }
   // The cheap poll payload (Sessions-pagination Phase 2) — live rows + the viewer's recent-ended tail +
