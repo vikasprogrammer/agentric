@@ -8,6 +8,20 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.493.0] - 2026-11-30
+### Added
+- **Finished sessions are archived automatically by age.** The declutter tile only helped a tenant whose
+  owner clicked it; one that never did reached 12,753 listed sessions, and every list the console builds
+  scales with that number. A scheduler sweep (every six hours, `autoArchiveSessions` in
+  `src/edge/session-tidy.ts`) now soft-archives a cleanly `done` session 30 days after its LAST activity
+  and a `stopped`/`crashed` one after three times that. Never a running session, one waiting on a
+  question or approval, or the session a conversation would resume. Same reversible archive as the tile —
+  nothing is deleted — audited as `sessions.tidied` with `via: 'auto'`. The age is
+  `archiveAfterDays` on `/api/settings/concurrency` (7–365, `0` = off). ⚠ On by default, so the first
+  pass after upgrade hides every finished session older than the limit on every tenant. Pinned by
+  `scripts/session-auto-archive-test.cjs`.
+  **For admins:** Old finished sessions now leave the Sessions list on their own after 30 days (they stay restorable). Change the age or turn it off in Settings → Runtime. [Open Settings](#/settings)
+
 ## [0.492.0] - 2026-11-30
 ### Added
 - **A hand-off card in Messages shows what the called agent is doing.** The "Asked / Handed to" card said
