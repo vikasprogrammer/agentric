@@ -124,6 +124,8 @@ export interface RoomThread {
   cardSessionIds: string[]; jobs: DmJob[]; handoffs: DmHandoff[];
   /** Other people typing in the room right now (first names). */
   peopleTyping: string[];
+  /** The orchestrator is deciding who should take an untagged message (`thread` = which stream). */
+  deciding?: { thread: number | null };
   answering?: Answering;
 }
 export type RoomSendResult =
@@ -156,9 +158,9 @@ chatBus.setMaxListeners(0);
 /** The orchestrator's model, per tenant — set by tests; otherwise the router's own (`routerBrain`). */
 const brains = new WeakMap<AgentOS, Brain>();
 export function setRoomBrain(os: AgentOS, brain: Brain | null): void { if (brain) brains.set(os, brain); else brains.delete(os); }
-/** Rooms with a routing decision in flight. */
-const routing = new Set<string>();
-/** An untagged message right after an agent's reply (same stream, within this long) is still for that agent. */
+/** Rooms with a routing decision in flight: who asked, in which stream, and what they said next while waiting. */
+const routing = new Map<string, { by: string; thread: number | null; after: ChatMessage[] }>();
+/** An untagged message that continues an exchange with an agent (same stream, within this long) is still for that agent. */
 const STICKY_MS = 10 * 60_000;
 /** Confidence needed to hand a message over without asking, and to even suggest it. */
 const ROUTE_AUTO_AT = 0.6;
@@ -691,36 +693,74 @@ export class DirectMessages {
       this.routed(me, room, { how: 'named', agents: took });
       return took;
     }
-    // Sticky: the last thing said here was an agent's, moments ago — this is the next line of that exchange.
-    const prev = stream[stream.length - 1];
-    if (prev && prev.authorKind === 'agent' && eligible.includes(prev.authorId) && message.createdAt - prev.createdAt < STICKY_MS) {
-      const d = this.roomDeliver(me, room, parts, prev.authorId, `${message.body}${this.threadHint(this.threadRoot(room.id, thread))}`, me.name || me.email, 0, message.seq, thread);
-      return d.ok ? [prev.authorId] : [];
+    // Sticky: this is the next line of an exchange already under way with one agent — no model call.
+    const sticky = this.engaged(me, parts, eligible, stream, message);
+    if (sticky) {
+      const d = this.roomDeliver(me, room, parts, sticky, `${message.body}${this.threadHint(this.threadRoot(room.id, thread))}`, me.name || me.email, 0, message.seq, thread);
+      if (d.ok) this.routed(me, room, { how: 'sticky', agents: [sticky] });
+      return d.ok ? [sticky] : [];
     }
     void this.route(me, room, message, eligible, stream.slice(-12)).catch(() => { /* routing is best-effort; the message is already posted */ });
     return [];
   }
 
+  /**
+   * The agent this person is plainly still talking to, if any — decided from the room's own state, so a
+   * running conversation never waits on the model. Two shapes:
+   *  - the last thing said in this stream was an agent's reply, moments ago;
+   *  - the person spoke last (several lines in a row, or a follow-up while the agent works), and their
+   *    previous line was handed to exactly ONE agent — which is either recent or still working on it.
+   * Anyone else speaking in between, or a line addressed to a person, ends the exchange.
+   */
+  private engaged(me: Member, parts: ChatParticipant[], eligible: string[], stream: ChatMessage[], message: ChatMessage): string | null {
+    let i = stream.length - 1;
+    while (i >= 0 && stream[i].authorKind === 'member' && stream[i].authorId === me.id) i--;
+    const mine = i < stream.length - 1 ? stream[stream.length - 1] : undefined;
+    if (!mine) {
+      const prev = stream[i];
+      return prev && prev.authorKind === 'agent' && eligible.includes(prev.authorId) && message.createdAt - prev.createdAt < STICKY_MS ? prev.authorId : null;
+    }
+    // `seenSeq === mine.seq` is exact: a hand-over stamps the lane with the very message it was given.
+    const got = parts.filter((p) => p.kind === 'agent' && eligible.includes(p.id) && p.acting === me.id && p.seenSeq === mine.seq);
+    if (got.length !== 1) return null;
+    if (message.createdAt - mine.createdAt < STICKY_MS) return got[0].id;
+    return got[0].sessionId && this.tm.sessionPulse(got[0].sessionId)?.working ? got[0].id : null;
+  }
+
   /** Audit one orchestrator decision. (`chat.room.routed` — `chat.routed` is the Slack/Discord router's.) */
-  private routed(me: Member, room: ChatRoom, d: { how: string; agents: string[]; confidence?: number; reason?: string }): void {
+  private routed(me: Member, room: ChatRoom, d: { how: string; agents: string[]; confidence?: number; reason?: string; ms?: number }): void {
     this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: me.id, type: 'chat.room.routed', data: { room: room.id, mode: room.orchestrate, ...d } });
   }
 
   /** The model half: ask who should take it, then hand it over (auto) or offer pills (suggest / unsure). */
   private async route(me: Member, room: ChatRoom, message: ChatMessage, eligible: string[], recent: ChatMessage[]): Promise<void> {
-    if (routing.has(room.id)) return; // one decision at a time per room; a later message rides along as context
+    // One decision at a time per room. What the same person says next in the same stream while it is
+    // in flight FOLLOWS the verdict (it used to be dropped, reaching the agent only as later context).
+    const busy = routing.get(room.id);
+    if (busy) { if (busy.by === me.id && busy.thread === (message.threadId ?? null)) busy.after.push(message); return; }
     const brain = this.brain();
     if (!brain) return this.routed(me, room, { how: 'no-model', agents: [] });
-    routing.add(room.id);
+    const flight = { by: me.id, thread: message.threadId ?? null, after: [] as ChatMessage[] };
+    routing.set(room.id, flight);
+    const started = Date.now();
     let pick: { agents: string[]; confidence: number; reason: string } | null = null;
     try {
       const who = me.name || me.email;
       const roster = eligible.map((id) => `- ${id}: ${clip((this.os.agents.get(id)?.description ?? '').replace(/\s+/g, ' '), 300)}`).join('\n');
       const convo = recent.map((m) => `${m.authorKind === 'agent' ? `${m.authorId} (agent)` : this.person(m.authorId).name}: ${clip(m.body.replace(/\s+/g, ' '), 300)}`).join('\n');
       pick = parseRoute(await brain(ROUTE_SYSTEM, `Agents in this room:\n${roster}\n\n${convo ? `Recent conversation (oldest first):\n${convo}\n\n` : ''}New message from ${who}:\n${clip(message.body, 2000)}`), eligible);
-    } finally { routing.delete(room.id); }
+    } finally { routing.delete(room.id); chatBus.emit('changed', this.os); }
+    const ms = Date.now() - started;
+    const after = flight.after.filter((m) => this.rooms.message(room.id, m.seq));
     // Every decision is recorded — including "nobody" — or a quiet room can't be told apart from a broken router.
-    if (!pick || !pick.agents.length || pick.confidence < ROUTE_SUGGEST_AT) return this.routed(me, room, { how: !pick ? 'unreadable' : !pick.agents.length ? 'nobody' : 'unsure', agents: pick?.agents ?? [], confidence: pick?.confidence, reason: pick?.reason });
+    if (!pick || !pick.agents.length || pick.confidence < ROUTE_SUGGEST_AT) {
+      this.routed(me, room, { how: !pick ? 'unreadable' : !pick.agents.length ? 'nobody' : 'unsure', agents: pick?.agents ?? [], confidence: pick?.confidence, reason: pick?.reason, ms });
+      // The first line was for nobody; what they said next may not be. Decide the latest once, with all of it in view.
+      const last = after[after.length - 1];
+      const again = pick && last ? this.rooms.get(room.id) : undefined;
+      if (again && again.orchestrate !== 'off') this.orchestrate(me, again, this.rooms.participants(room.id), last);
+      return;
+    }
     const now = this.rooms.get(room.id);
     if (!now || now.orchestrate === 'off' || !this.rooms.message(room.id, message.seq)) return;
     const parts = this.rooms.participants(room.id);
@@ -732,6 +772,8 @@ export class DirectMessages {
         const d = this.roomDeliver(me, now, parts, a, `${message.body}${this.threadHint(this.threadRoot(room.id, thread))}`, me.name || me.email, 0, message.seq, thread);
         if (d.ok) took.push(a);
       }
+      // What they added while this was being decided goes to the same agent(s), in order.
+      for (const m of after) for (const a of took) this.roomDeliver(me, now, parts, a, `${m.body}${this.threadHint(this.threadRoot(room.id, thread))}`, me.name || me.email, 0, m.seq, thread);
       if (took.length) this.rooms.post(room.id, 'system', me.id, `→ ${took.map(pretty).join(' and ')} picked this up${why}`, undefined, Date.now(), { thread });
       // Fan-out: more than one agent is on it — remember that, so their answers come back as ONE reply.
       if (took.length > 1) this.rooms.addJob({ roomId: room.id, kind: 'fanout', agent: took.join(','), memberId: me.id, request: message.body, status: 'running', thread, data: { seq: message.seq, replies: {} } });
@@ -739,7 +781,7 @@ export class DirectMessages {
       // Not sure enough to act (or the room only wants suggestions): offer the hand-off as one-tap replies.
       this.rooms.post(room.id, 'system', me.id, `Bring someone in?${why}`, undefined, Date.now(), { thread, actions: pick.agents.slice(0, 3).map((a) => `@${a} can you take this?`) });
     }
-    this.routed(me, room, { how: now.orchestrate === 'auto' && pick.confidence >= ROUTE_AUTO_AT ? 'routed' : 'suggested', agents: pick.agents, confidence: pick.confidence, reason: pick.reason });
+    this.routed(me, room, { how: now.orchestrate === 'auto' && pick.confidence >= ROUTE_AUTO_AT ? 'routed' : 'suggested', agents: pick.agents, confidence: pick.confidence, reason: pick.reason, ms });
     chatBus.emit('changed', this.os);
   }
 
@@ -850,6 +892,7 @@ export class DirectMessages {
       room: d.summary, messages, typing: d.typing, sessionIds: d.sessionIds, ...this.extras(roomId, d.sessionIds, me),
       threadView: opts.thread ? this.threadView(roomId, opts.thread) : undefined,
       peopleTyping: typingIn(roomId, me.id).map((id) => this.person(id).name.split(' ')[0]),
+      deciding: ((f) => f && { thread: f.thread })(routing.get(roomId)),
       answering: ((a) => a && { id: a.id, agent: a.agent, prompt: a.prompt })(this.roomAsk(this.rooms.participants(roomId), me)),
     };
   }
@@ -907,7 +950,7 @@ export class DirectMessages {
 
     const root = this.threadRoot(roomId, opts.thread);
     if (root === false) return { ok: false, status: 404, error: 'that thread no longer exists' };
-    const delivered: string[] = [], notes: string[] = [];
+    const delivered: string[] = [], notes: string[] = [], missed: string[] = [];
     let to = this.addressed(body, parts);
     // A reply in a thread an automation run posted in goes back to THAT run — unless it names someone else.
     const run = root ? this.runBehind(room, root) : undefined;
@@ -935,11 +978,13 @@ export class DirectMessages {
     for (const agent of to) {
       const staged = files.length ? this.tm.stageFilesForAgent(agent, files, me.email) : [];
       const d = this.roomDeliver(me, room, parts, agent, `${body}${staged.length ? ` (attached: ${staged.join(', ')})` : ''}${this.threadHint(root)}`, me.name || me.email, 0, undefined, root?.seq);
-      if (!d.ok) { if (d.held) return d; notes.push(`${pretty(agent)} didn't get this — ${d.error}.`); continue; }
+      if (!d.ok) { if (d.held) return d; notes.push(`${pretty(agent)} didn't get this — ${d.error}.`); missed.push(`${pretty(agent)} didn't get ${me.name || me.email}'s message — ${d.error.replace(/^you are/, 'they are')}`); continue; }
       delivered.push(agent);
     }
     const message = this.rooms.post(roomId, 'member', me.id, body, undefined, Date.now(), { files: files.map((f) => f.name), thread: root?.seq, mentions: this.peopleMentioned(body, parts, me.id) });
     for (const agent of delivered) this.rooms.setLaneSeen(roomId, agent, message.seq);
+    // Said in the ROOM, not only to the sender: otherwise everyone else just sees an agent ignoring a colleague.
+    for (const line of missed) this.rooms.post(roomId, 'system', me.id, line, undefined, Date.now(), { thread: root?.seq });
     if (viaRun) delivered.push(run!.agent);
     // Nobody was addressed: the room's orchestrator decides whether an agent should pick this up.
     // (Not when it was addressed to a PERSON — `@priya` is for Priya.)

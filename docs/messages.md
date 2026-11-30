@@ -128,8 +128,10 @@ a thread with a single agent in it) goes to `orchestrate` (`chat_rooms.orchestra
 
 0. **Named** — the message contains an agent's name as a whole word (`infra-ops` ← "infraops", "infra
    ops") → delivered to it. Deterministic, no model call; works in `suggest` too.
-1. **Sticky** — the previous message in that stream was an agent's, under 10 minutes ago → this is the
-   next line of that exchange. Delivered synchronously, no model call.
+1. **Sticky** — the message continues an exchange already under way with one agent, so no model is
+   asked: the previous message in that stream was an agent's, under 10 minutes ago; OR the sender spoke
+   last and their previous line was handed to exactly one agent (under 10 minutes ago, or that agent is
+   still working on it). Anyone else speaking in between, or a line addressed to a person, ends it.
 2. **Route** — one call to the router's own brain (`routerBrain`: the tenant's LLM, else a tool-less
    `claude -p` on Haiku) with the room's agents + descriptions, the last 12 messages and the new one. It
    answers `{agents, confidence, reason}`.

@@ -977,6 +977,105 @@ console.log('\n\x1b[1m14e) the room orchestrator: untagged messages find their a
   setRoomBrain(aos, null);
 }
 
+console.log('\n\x1b[1m14e2) a running conversation with one agent never waits on the model\x1b[0m');
+{
+  const { setRoomBrain } = require(path.join(ROOT, 'dist/edge/direct-messages.js'));
+  const A = aos.team.getMember(alice.id);
+  const C = aos.team.getMember(aos.team.getMemberByEmail('carol@example.com').id);
+  const asked = [];
+  let answer = { agents: ['helper'], confidence: 0.9, reason: 'asks for a draft' };
+  let hold = null;                                   // when set, the model does not answer until released
+  setRoomBrain(aos, async (system, user) => { asked.push(user); if (hold) await new Promise((r) => { hold = r; }); return JSON.stringify(answer); });
+  const tick = () => new Promise((r) => setTimeout(r, 60));
+  const rid = dms.createRoom(A, { name: 'flow', members: [C.id], agents: [AGENT, 'helper'] }).id;
+  const lane = (a) => aos.chatRooms.participants(rid).find((p) => p.id === a);
+  const hows = () => aos.db.prepare("SELECT data FROM audit_events WHERE type = 'chat.room.routed' ORDER BY ts").all().map((r) => JSON.parse(r.data)).filter((d) => d.room === rid);
+  const age = (seq, ms) => aos.db.prepare('UPDATE chat_messages SET created_at = created_at - ? WHERE seq = ?').run(ms, seq);
+
+  // 1) two lines in a row: the second follows the first, which the model placed
+  const m1 = dms.roomSend(A, rid, 'can someone draft the release notes?');
+  await tick(); await settle();
+  const hs = lane('helper').sessionId;
+  assert(hs && asked.length === 1 && lane('helper').seenSeq === m1.message.seq, 'the first untagged line is decided by the model');
+  let i0 = injected.length;
+  const m2 = dms.roomSend(A, rid, 'keep them under 200 words');
+  assert(m2.delivered.join() === 'helper' && asked.length === 1 && /under 200 words/.test(injected.slice(i0).map((i) => i.text).join(' ')), 'a second line in a row goes to the same agent — no model call, before it has even replied');
+  const m3 = dms.roomSend(A, rid, 'and mention the new billing page');
+  assert(m3.delivered.join() === 'helper' && asked.length === 1, 'and a third');
+  assert(hows().filter((d) => d.how === 'sticky').length === 2 && typeof hows().find((d) => d.how === 'routed').ms === 'number', 'sticky hand-overs are audited, and a model decision records how long it took');
+
+  // 2) someone else speaking ends the exchange
+  dms.roomSend(C, rid, 'I can review them after');
+  await tick();
+  const a1 = asked.length;
+  answer = { agents: [], confidence: 0.9, reason: 'people talking' };
+  assert(dms.roomSend(A, rid, 'thanks Carol').delivered.length === 0, 'another person speaking in between ends it');
+  await tick();
+  assert(asked.length === a1 + 1, 'so that line is put to the model again');
+
+  // 3) a line addressed to an agent, then an untagged follow-up; then a person is addressed
+  const at = dms.roomSend(A, rid, '@helper add a changelog link');
+  assert(dms.roomSend(A, rid, 'at the very top').delivered.join() === 'helper', 'an untagged line after your own @agent line stays with that agent');
+  dms.roomSend(A, rid, '@carol can you check the tone?');
+  const a2 = asked.length;
+  assert(dms.roomSend(A, rid, 'no rush').delivered.length === 0, 'but not after a line addressed to a person');
+  await tick();
+  assert(asked.length === a2 + 1 && at.ok, 'that one is the model\'s call');
+
+  // 4) long after: only while the agent is still working on it
+  const w = dms.roomSend(A, rid, '@helper now translate it to French');
+  age(w.message.seq, 20 * 60_000);
+  setWorking(hs, true);
+  assert(dms.roomSend(A, rid, 'Canadian French').delivered.join() === 'helper', 'a follow-up long after still goes to an agent that is working on your request');
+  setWorking(hs, false);
+  const w2 = dms.roomSend(A, rid, '@helper and Spanish');
+  age(w2.message.seq, 20 * 60_000);
+  setWorking(hs, false);                             // the hand-over itself marks it busy; it has since finished
+  const a3 = asked.length;
+  assert(dms.roomSend(A, rid, 'what a day').delivered.length === 0, 'but not once it has gone idle and the exchange is old');
+  await tick();
+  assert(asked.length === a3 + 1, 'the model decides that one');
+
+  // 5) lines sent WHILE a decision is in flight follow its verdict
+  dms.roomSend(C, rid, 'ok');
+  await tick();
+  answer = { agents: ['agent-author'], confidence: 0.9, reason: 'a new agent is wanted' };
+  hold = true;
+  const a4 = asked.length;
+  const f1 = dms.roomSend(A, rid, 'we need a brand new agent for invoices');
+  const f2 = dms.roomSend(A, rid, 'it should read the billing inbox');
+  assert(asked.length === a4 + 1 && f1.delivered.length === 0 && f2.delivered.length === 0, 'one decision at a time: the second line does not start another');
+  assert(dms.roomThread(A, rid).deciding && dms.roomThread(A, rid).deciding.thread === null, 'while it is deciding, the room says so');
+  hold();
+  hold = null;
+  await tick(); await settle();
+  const as = lane(AGENT).sessionId;
+  const got = as ? `${row(as).task} ${injected.map((i) => i.text).join(' ')}` : '';
+  assert(as && /brand new agent for invoices/.test(got) && /read the billing inbox/.test(got) && lane(AGENT).seenSeq === f2.message.seq, 'and both lines reach the agent it picked, in order');
+  assert(!dms.roomThread(A, rid).deciding && asked.length === a4 + 1, 'with one model call, and the indicator gone');
+
+  // 6) …and when the first line was for nobody, the latest one is decided on its own
+  dms.roomSend(C, rid, 'ok');
+  await tick();
+  answer = { agents: [], confidence: 0.9, reason: 'chatter' };
+  hold = true;
+  const a5 = asked.length;
+  dms.roomSend(C, rid, 'what a week');
+  dms.roomSend(C, rid, 'anyway, the invoice export is broken');
+  answer = { agents: [], confidence: 0.9, reason: 'chatter' };
+  hold(); hold = null;
+  await tick(); await tick();
+  assert(asked.length === a5 + 2 && /invoice export is broken/.test(asked[asked.length - 1]), 'a line that followed a "nobody" gets its own decision');
+
+  // 7) someone who may not run the agent addresses it: the ROOM is told, not only the sender
+  const B = aos.team.getMember(bob.id);                   // a plain member, assigned to nothing
+  assert(dms.roomAdd(A, rid, { members: [B.id] }).ok !== false, 'a member joins the room');
+  const nb = dms.roomSend(B, rid, '@helper can you send it to me too?');
+  const tail = dms.roomThread(A, rid).messages.slice(-1)[0];
+  assert(nb.ok && nb.delivered.length === 0 && nb.notes.length === 1 && tail.authorKind === 'system' && /Helper didn't get .*'s message — they are not assigned to run "helper"/.test(tail.body), 'an @agent line from someone who cannot run it says so in the room', tail.body);
+  setRoomBrain(aos, null);
+}
+
 console.log('\n\x1b[1m14f) orchestrator: fan-out + merge, stuck detection, rolling summary\x1b[0m');
 {
   const { setRoomBrain, setChatPinger } = require(path.join(ROOT, 'dist/edge/direct-messages.js'));
