@@ -106,6 +106,7 @@ const ROUTER_CONFIG_KEY = 'router_config'; // auto-router tuning (JSON RouterCon
 const CHAT_IDLE_MIN_KEY = 'chat_idle_timeout_min'; // resident (warm) chat session idle-kill, minutes
 const BETS_LIVE_CAP_KEY = 'bets_live_cap'; // live bets per goal override; unset → the default in src/state/bets.ts
 const MAX_CONCURRENT_KEY = 'max_concurrent_sessions'; // whole-box concurrency cap override; unset → RAM-derived default, 0 → unlimited
+const SESSION_ARCHIVE_DAYS_KEY = 'session_archive_after_days'; // auto-archive finished sessions older than this; unset → 30, 0 → off
 const INTERACTIVE_IDLE_HOURS_KEY = 'interactive_idle_timeout_hours'; // auto-close a detached member session idle past this; unset → 48h, 0 → off
 const UNATTENDED_MAX_HOURS_KEY = 'unattended_max_runtime_hours'; // hard runtime ceiling for a headless/unattended run (stuck-mid-turn backstop); unset → 24h, 0 → off
 const BLOCKED_MAX_HOURS_KEY = 'blocked_max_hours'; // force-close an interactive session waiting this long on an unanswered card; unset → 72h, 0 → off
@@ -1262,6 +1263,22 @@ export class SettingsStore {
     if (!Number.isFinite(n)) return 48; // unset → default
     if (n <= 0) return 0;               // explicit 0 → disabled
     return Math.min(Math.max(Math.round(n), 1), 24 * 30);
+  }
+
+  /** Auto-archive a finished session this many days after its last activity (stopped/crashed ones after
+   *  three times as long) — see `autoArchiveSessions`. Default **30**; clamped 7–365; `0` disables. */
+  sessionArchiveAfterDays(): number {
+    const n = Number(this.getRow(SESSION_ARCHIVE_DAYS_KEY)?.value);
+    if (!Number.isFinite(n)) return 30;
+    if (n <= 0) return 0;
+    return Math.min(Math.max(Math.round(n), 7), 365);
+  }
+
+  setSessionArchiveAfterDays(days: number, by?: string): number {
+    const n = Number(days);
+    const clamped = !Number.isFinite(n) || n < 0 ? 30 : n === 0 ? 0 : Math.min(Math.max(Math.round(n), 7), 365);
+    this.set(SESSION_ARCHIVE_DAYS_KEY, String(clamped), by);
+    return this.sessionArchiveAfterDays();
   }
 
   setInteractiveIdleTimeoutHours(hours: number, by?: string): number {

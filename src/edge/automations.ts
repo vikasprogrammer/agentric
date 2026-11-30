@@ -20,6 +20,7 @@ import { DmRef, inboxFileName, TerminalManager } from '../terminal';
 import { CodingRuntimeId, isCodingRuntime, Task, TaskDiscussionDelivery, TaskDispatchBlock, TaskTimelineEntry } from '../types';
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
+import { autoArchiveSessions } from './session-tidy';
 import { reviewBets } from './bet-review';
 import { DirectMessages, type PostTo } from './direct-messages';
 import { reviewLoginExpiry } from './login-expiry';
@@ -2615,6 +2616,7 @@ export class Automations {
     this.sweepStuckGoals(now);
     this.sweepCompletedGoals();
     this.sweepGoalMetrics(now);
+    this.sweepOldSessions(now);
     // Console chat: fold finished replies in, pass agent→agent mentions on, finish background runs, fire
     // reminders — the work a conversation needs done while nobody has it open. Self-throttled.
     try { new DirectMessages(this.os, this.tm).sweep(now.getTime()); } catch { /* never let chat upkeep take down the scheduler */ }
@@ -2730,6 +2732,16 @@ export class Automations {
    * Always on and cheap — unlike {@link sweepStuckGoals} this spawns nothing, it just tells a human their
    * goal is finished. Wrapped so a bad row never kills the scheduler.
    */
+  /** Auto-archive finished sessions past the workspace's age limit (Settings → Runtime). Every six hours:
+   *  the limit is in days, and the first pass after a restart costs one indexed-ish scan of the list. */
+  private sweepOldSessions(now: Date): void {
+    if (now.getTime() - this.lastSessionArchive < 6 * 3_600_000) return;
+    this.lastSessionArchive = now.getTime();
+    try { autoArchiveSessions(this.os, this.tm, this.os.settings.sessionArchiveAfterDays(), now.getTime()); }
+    catch { /* never let housekeeping take down the automation scheduler */ }
+  }
+  private lastSessionArchive = 0;
+
   /**
    * The OUTCOME half of the goal sweep: has each measured goal's number actually moved? Deterministic
    * and spawn-free — see `src/edge/goal-review.ts`. Cheap enough to run every tick because it is

@@ -20384,6 +20384,7 @@ function ConcurrencySettings({ me }: { me: Member }) {
   const [blocked, setBlocked] = useState('') // interactive blocked-on-a-card ceiling, hours; '0' = off
   const [claimed, setClaimed] = useState('') // take-over claim ceiling, hours; '0' = off
   const [lifetime, setLifetime] = useState('') // hard AGE ceiling for a detached interactive session; '0' = off
+  const [archive, setArchive] = useState('') // auto-archive finished sessions after N days; '0' = off
   const [busy, setBusy] = useState(false)
   const [hint, setHint] = useState('')
   const canEdit = me.role === 'owner' || me.role === 'admin'
@@ -20394,6 +20395,7 @@ function ConcurrencySettings({ me }: { me: Member }) {
     setInput(r.value == null ? '' : String(r.value)) // box reflects only an explicit operator override
     setIdle(String(r.idleHours))
     setMaxRun(String(r.unattendedMaxHours))
+    setArchive(String(r.archiveAfterDays ?? 30))
     setNoProg(String(r.unattendedNoProgressMinutes))
     setBlocked(String(r.blockedMaxHours))
     setClaimed(String(r.claimedMaxHours))
@@ -20408,10 +20410,12 @@ function ConcurrencySettings({ me }: { me: Member }) {
   const blockedDirty = data != null && blocked.trim() !== String(data.blockedMaxHours)
   const claimedDirty = data != null && claimed.trim() !== String(data.claimedMaxHours)
   const lifetimeDirty = data != null && lifetime.trim() !== String(data.interactiveMaxHours)
-  const dirty = capDirty || idleDirty || maxRunDirty || noProgDirty || blockedDirty || claimedDirty || lifetimeDirty
+  const archiveDirty = data != null && archive.trim() !== String(data.archiveAfterDays ?? 30)
+  const dirty = capDirty || idleDirty || maxRunDirty || noProgDirty || blockedDirty || claimedDirty || lifetimeDirty || archiveDirty
   const save = async () => {
     setBusy(true); setHint('')
-    const body: { value?: number | null; idleHours?: number; unattendedMaxHours?: number; unattendedNoProgressMinutes?: number; blockedMaxHours?: number; claimedMaxHours?: number; interactiveMaxHours?: number } = {}
+    const body: { value?: number | null; idleHours?: number; unattendedMaxHours?: number; unattendedNoProgressMinutes?: number; blockedMaxHours?: number; claimedMaxHours?: number; interactiveMaxHours?: number; archiveAfterDays?: number } = {}
+    if (archiveDirty) body.archiveAfterDays = Number(archive)
     if (capDirty) body.value = input.trim() === '' ? null : Number(input)
     if (idleDirty) body.idleHours = Number(idle)
     if (maxRunDirty) body.unattendedMaxHours = Number(maxRun)
@@ -20479,6 +20483,24 @@ function ConcurrencySettings({ me }: { me: Member }) {
           <p className="text-[11px] text-muted-foreground">
             A forgotten interactive session holds a <span className="font-mono">claude</span> process and a cap slot for days. This closes one
             left idle this long (nobody attached) so it stops starving scheduled work.
+          </p>
+        </div>
+        <div className="space-y-1.5 border-t pt-4">
+          <label className="text-xs font-medium text-muted-foreground">Archive finished sessions after (days)</label>
+          <div className="flex items-center gap-3">
+            <Input
+              type="number" min={0} step={1} value={archive}
+              onChange={(e) => setArchive(e.target.value)}
+              placeholder="30"
+              disabled={!canEdit}
+              className="h-8 w-40 font-mono text-xs"
+            />
+            <span className="text-[11px] text-muted-foreground">7–365; 0 = never</span>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Hides a finished session from the Sessions list this long after its last activity; stopped or crashed ones stay three times
+            as long. Nothing is deleted: archived sessions keep their transcript and can be restored from the list's archived view.
+            Running sessions, ones waiting on a person, and a conversation's current session are never archived.
           </p>
         </div>
         <div className="space-y-1.5 border-t pt-4">
