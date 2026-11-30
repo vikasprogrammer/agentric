@@ -674,6 +674,9 @@ type GateStatus = 'pending' | 'allow' | 'deny';
 type GateResult = { decision: 'allow' | 'deny' | 'pending'; gateId?: string; note?: string; reason?: string; capability?: string };
 
 /** The automation columns the per-row label/source/authz helpers read — see `TerminalManager.withRowCache`. */
+/** How long a live session's governance tally is reused before it is recounted from the audit stream.
+ *  Overridable so a test can ask for an immediate recount. */
+const LIVE_INSIGHTS_MS = process.env.AOS_LIVE_INSIGHTS_MS != null ? Number(process.env.AOS_LIVE_INSIGHTS_MS) : 10_000;
 interface AutomationLookup {
   name: string;
   type: string;
@@ -1700,11 +1703,26 @@ export class TerminalManager {
    * isn't re-derived on every poll forever — and so the list can show that nobody closed the loop.
    * Mutates the rows in place, so the same response carries what it just computed.
    */
+  /** The last tally of each LIVE row — see the note at the top of {@link stampInsights}. */
+  private liveInsights = new Map<string, { at: number; v: Partial<SessionRow> }>();
   private stampInsights(rows: SessionRow[]): void {
+    if (this.liveInsights.size > 2000) for (const [id, h] of this.liveInsights) if (Date.now() - h.at > 60_000) this.liveInsights.delete(id);
     // Fully stamped = both tiers present (`artifacts` is the tier-2 marker, like `gov_approvals` for
     // tier-1). A row stamped by an older build carries the gov_* set but NULL tier-2 columns, so it
     // re-stamps once to fill them, then this guard retires it. Terminal state can no longer change.
-    const todo = rows.filter((r) => r.status === 'running' || r.gov_approvals == null || r.artifacts == null);
+    // LIVE rows are never frozen onto the row, so they used to be re-tallied from the audit stream on
+    // EVERY call — and the 1.5 s summary poll calls this per open console. A resident session that has
+    // been up for days carries tens of thousands of audit events, each `data LIKE`d: on a tenant with 34
+    // live sessions and ~110 polls a minute that was half the server's event loop. Their tallies are now
+    // reused for LIVE_INSIGHTS_MS; a row that ends takes the terminal path below and is stamped for good.
+    const now = Date.now();
+    const todo = rows.filter((r) => {
+      if (r.status !== 'running') return r.gov_approvals == null || r.artifacts == null;
+      const hit = this.liveInsights.get(r.id);
+      if (!hit || now - hit.at >= LIVE_INSIGHTS_MS) return true;
+      Object.assign(r, hit.v);
+      return false;
+    });
     if (!todo.length) return;
     // BATCHED, not per row: this used to fire six point queries for EVERY row it stamped, and the live
     // rows re-stamp on every poll — so the 1.5 s summary poll paid ~6 × (live rows) queries forever.
@@ -1828,7 +1846,11 @@ export class TerminalManager {
       r.output_style = outputStyle;
       r.blocked_ms = blockedMs;
       r.artifacts = artifacts;
-      if (live) continue; // still moving — surface it, but don't freeze it onto the row
+      if (live) { // still moving — surface it, but don't freeze it onto the row
+        this.liveInsights.set(r.id, { at: now, v: { gov_actions: actions, gov_approvals: approvals, gov_denied: denied, gov_errors: errors, outcome, report_summary: summary, model, effort, output_style: outputStyle, blocked_ms: blockedMs, artifacts } });
+        continue;
+      }
+      this.liveInsights.delete(r.id);
       write.run(actions, approvals, denied, errors, outcome, summary, model, effort, outputStyle, blockedMs, artifacts, r.id);
     }
   }
