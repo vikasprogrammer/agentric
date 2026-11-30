@@ -33,6 +33,7 @@ import { refreshStaleUsage, BACKGROUND_USAGE_STALE_MS } from './runtime-account-
 import { WakeupQueue } from './wakeups';
 import { AgentricCommand, AgentricSurface, agentricBody, agentricHelp, parseAgentricCommand } from './agentric-commands';
 import { consolePage } from '../governance/chat-links';
+import { OFFER_TTL_MS, backNotice, continuityVerdict, freshNotice, freshPreface, nudgeNotice, parseContinuityCommand } from './chat-continuity';
 import {
   DEDUPE_TTL_MS,
   Headers as WHHeaders,
@@ -329,6 +330,20 @@ function agoLabel(ts: number): string {
 export type FireResult =
   | { ok: true; sessionId: string; tmux: string }
   | { ok: false; reason: string };
+
+/** A plain chat message that starts a NEW run in place of the conversation it would have continued —
+ *  the `fresh` verdict of src/edge/chat-continuity.ts, or the human's own `new`. The socket spawns it
+ *  (same agent, `preface` ahead of the prompt) and then calls {@link Automations.startedFresh}. */
+export interface FreshStart {
+  /** The run being replaced. */
+  prev: string;
+  agent: string;
+  /** The message to start the new run with (the human's original one when this came from `new`). */
+  text: string;
+  preface: string;
+  /** Set when the RULE chose fresh: what to say about the old conversation, and the `continue` offer. */
+  back?: { title: string; quietMs: number; done: boolean };
+}
 
 const MAX_PAYLOAD_CHARS = 4000; // keep webhook payloads from flooding the task prompt
 
@@ -1447,7 +1462,7 @@ export class Automations {
   async fireSlack(
     event: { eventType: string; channel: string; threadTs: string; user: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[]; history?: string; historyError?: string },
     runAsMember?: string,
-    opts: { channelWatch?: boolean; router?: boolean; fallbackAgent?: string } = {},
+    opts: { channelWatch?: boolean; router?: boolean; fallbackAgent?: string; preface?: string } = {},
   ): Promise<{ fired: number; sessions: string[]; agents: string[]; reply?: string; dropped?: string }> {
     const sessions: string[] = [];
     const agents: string[] = [];
@@ -1465,7 +1480,7 @@ export class Automations {
     // people reach for immediately and there is no path to it in the raw event.
     const raw = event.raw && typeof event.raw === 'object' ? (event.raw as Record<string, unknown>) : {};
     const body = { ...raw, text: event.text, channel: event.channel, eventType: event.eventType, actor: event.actorLabel };
-    const extra =
+    const extra = (opts.preface ?? '') +
       `Triggered from Slack by ${event.actorLabel} (${event.eventType}) in channel ${event.channel}` +
       (event.threadTs ? ` (thread ${event.threadTs})` : '') + `.\n` +
       `Message:\n${event.text}\n` +
@@ -1800,8 +1815,8 @@ export class Automations {
     /** The run the replied-to message was about (see {@link dmReplyTarget}). Given, it IS the target —
      *  no newest-binding guess, no staleness window. */
     onlySession?: string,
-  ): { status: 'delivered' | 'revived' | 'none'; sessionId?: string; agent?: string } {
-    const bound = onlySession
+  ): { status: 'delivered' | 'revived' | 'none' | 'fresh'; sessionId?: string; agent?: string; notice?: string; fresh?: FreshStart } {
+    const bound: { sessionId: string; agent: string; runAs?: string; claudeSessionId?: string; boundAt?: number } | undefined = onlySession
       ? this.tm.sessionForDmReply(provider, externalId, onlySession)
       : this.tm.sessionForDm(provider, externalId);
     if (!bound || !bound.claudeSessionId) return { status: 'none' };
@@ -1811,11 +1826,23 @@ export class Automations {
     const runAs = runAsMember ?? bound.runAs;
     const msg = this.stripChatPrefix(event.text);
     if (!msg) return { status: 'none' };
-    const emit = (mode: 'delivered' | 'revived') => this.os.audit.append({
-      ts: Date.now(), runId: bound.sessionId, tenant: this.os.tenant,
-      principal: runAs ? `member:${runAs}` : 'chat', type: 'chat.continued',
-      data: { mode, via: 'dm', platform: provider, agent: bound.agent, session: bound.sessionId, runAs: runAs ?? null },
-    });
+    // Is this still the same conversation? Skipped for a reply that POINTED at the run (`onlySession`) —
+    // the human named it, there is nothing to judge. See src/edge/chat-continuity.ts.
+    const key = this.chatConvKey(provider, externalId, event.channel);
+    const judged = onlySession ? undefined : this.judgeContinuity(provider, key, bound.sessionId, bound.boundAt);
+    if (judged?.verdict === 'fresh') return { status: 'fresh', agent: bound.agent, fresh: this.freshFrom(bound.sessionId, bound.agent, msg, judged) };
+    const notice = judged?.verdict === 'nudge' ? nudgeNotice(provider, bound.agent, judged.title, judged.quietMs) : undefined;
+    const emit = (mode: 'delivered' | 'revived') => {
+      // This run is now the DM's live conversation: re-arm its binding, and remember the exchange (with
+      // the `new` escape when we just told the human we were continuing).
+      this.tm.touchSessionDm(bound.sessionId, provider, externalId);
+      this.noteExchange(provider, key, { sessionId: bound.sessionId, text: msg, offer: notice ? 'new' : '' });
+      this.os.audit.append({
+        ts: Date.now(), runId: bound.sessionId, tenant: this.os.tenant,
+        principal: runAs ? `member:${runAs}` : 'chat', type: 'chat.continued',
+        data: { mode, via: 'dm', platform: provider, agent: bound.agent, session: bound.sessionId, runAs: runAs ?? null, ...(notice ? { nudged: true } : {}) },
+      });
+    };
     // Point the run's chat egress at this DM so its answer lands where the human is talking (no-op if it
     // already replies somewhere). Warm path: bind after the fact — the mirror reads the binding at send
     // time. Cold path: bind BEFORE the revive, because `reviveResident` derives the session's
@@ -1824,11 +1851,119 @@ export class Automations {
     if (this.tm.deliverToResident(bound.sessionId, msg)) {
       this.tm.bindReplyChannel(bound.sessionId, provider, event.channel);
       emit('delivered');
-      return { status: 'delivered', sessionId: bound.sessionId, agent: bound.agent };
+      return { status: 'delivered', sessionId: bound.sessionId, agent: bound.agent, notice };
     }
     this.tm.bindReplyChannel(bound.sessionId, provider, event.channel);
-    if (this.tm.reviveResident(bound.sessionId, msg, runAs)) { emit('revived'); return { status: 'revived', sessionId: bound.sessionId, agent: bound.agent }; }
+    if (this.tm.reviveResident(bound.sessionId, msg, runAs)) { emit('revived'); return { status: 'revived', sessionId: bound.sessionId, agent: bound.agent, notice }; }
     return { status: 'none' };
+  }
+
+  // ── chat continuity (continue / nudge / start fresh) ─────────────────────────────
+  // The rule and its rationale live in src/edge/chat-continuity.ts; this is its state + plumbing.
+
+  /** One key per chat CONVERSATION. A Telegram chat is one conversation whoever speaks in it (and a
+   *  private chat's id IS the user id); a Slack/Discord DM is keyed by the person. */
+  chatConvKey(provider: 'slack' | 'discord' | 'telegram', externalId: string, chat?: string, topic?: string): string {
+    return provider === 'telegram' ? `chat:${chat || externalId}:${topic || ''}` : `dm:${externalId}`;
+  }
+
+  private convo(provider: string, key: string) {
+    return this.os.db
+      .prepare('SELECT session_id AS sessionId, prev_session_id AS prev, last_text AS text, offer, offer_at AS offerAt, last_at AS lastAt FROM chat_convos WHERE provider = ? AND conv_key = ?')
+      .get<{ sessionId: string | null; prev: string | null; text: string | null; offer: string | null; offerAt: number | null; lastAt: number }>(provider, key);
+  }
+
+  private noteExchange(provider: string, key: string, c: { sessionId: string; text: string; offer: 'new' | 'continue' | ''; prev?: string }): void {
+    const now = Date.now();
+    try {
+      this.os.db
+        .prepare('INSERT OR REPLACE INTO chat_convos (provider, conv_key, session_id, prev_session_id, last_text, offer, offer_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(provider, key, c.sessionId, c.prev ?? null, c.text.slice(0, 8000), c.offer, now, now);
+    } catch { /* best-effort: never lose a message over the bookkeeping */ }
+  }
+
+  /** The verdict for continuing `sessionId` with a plain message now. Quiet time runs from the LATEST of:
+   *  the last human message in this conversation, the run's last turn-end, and `anchor` (when we last
+   *  pinged the person about the run). */
+  private judgeContinuity(provider: string, key: string, sessionId: string, anchor = 0) {
+    const f = this.tm.continuityFacts(sessionId);
+    if (!f) return undefined;
+    const quietMs = Math.max(0, Date.now() - Math.max(anchor, f.lastActivity, this.convo(provider, key)?.lastAt ?? 0));
+    return { verdict: continuityVerdict({ working: f.working, done: f.done, quietMs }, this.os.settings.chatContinuity()), quietMs, done: f.done, title: f.title, summary: f.summary };
+  }
+
+  private freshFrom(prev: string, agent: string, text: string, j: { quietMs: number; done: boolean; title: string; summary?: string }): FreshStart {
+    return { prev, agent, text, preface: freshPreface({ sessionId: prev, title: j.title, summary: j.summary, quietMs: j.quietMs, done: j.done }), back: { title: j.title, quietMs: j.quietMs, done: j.done } };
+  }
+
+  /**
+   * A fresh start was spawned: make the new run this conversation's current one and return what to tell
+   * the human. `dm` (the person, on a DM) binds the run so their next plain message continues IT — without
+   * that the old run would still be "the newest thing we pinged you about" and every message would start
+   * fresh again.
+   */
+  startedFresh(provider: 'slack' | 'discord' | 'telegram', key: string, fresh: FreshStart, sessionId: string, agent: string, dm?: { externalId: string; memberId?: string }): string {
+    if (dm?.externalId) this.tm.bindSessionDm(sessionId, provider, dm.externalId, dm.memberId);
+    this.noteExchange(provider, key, { sessionId, text: fresh.text, offer: fresh.back ? 'continue' : '', prev: fresh.prev });
+    this.os.audit.append({
+      ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: dm?.memberId ? `member:${dm.memberId}` : 'chat',
+      type: 'chat.fresh', data: { platform: provider, agent, replaced: fresh.prev, by: fresh.back ? 'rule' : 'human', quietMs: fresh.back?.quietMs ?? null, done: fresh.back?.done ?? null },
+    });
+    return freshNotice(provider, agent, fresh.back);
+  }
+
+  /**
+   * `new` / `continue` typed as a whole message. Returns null when it is not one of those words, or when
+   * there is nothing for it to act on (the word then routes as ordinary text):
+   *  - `continue` while a fresh start's offer is live → the original message goes to the run that was
+   *    replaced, and the fresh run is stopped (`handled`);
+   *  - `new` while a nudge's offer is live → the continued run's turn is interrupted and the original
+   *    message starts a fresh run with the same agent (`fresh`, the socket spawns it);
+   *  - `new` otherwise → the conversation is reset so the NEXT message starts fresh (`handled`).
+   */
+  continuityCommand(
+    provider: 'slack' | 'discord' | 'telegram',
+    key: string,
+    text: string,
+    who: { externalId: string; channel: string; topic?: string; runAs?: string },
+  ): { kind: 'handled'; text: string; sessionId?: string } | { kind: 'fresh'; fresh: FreshStart } | null {
+    const cmd = parseContinuityCommand(text);
+    if (!cmd) return null;
+    const conv = this.convo(provider, key);
+    const offer = conv?.offer && conv.offerAt && Date.now() - conv.offerAt < OFFER_TTL_MS ? conv.offer : '';
+    if (cmd === 'continue') {
+      if (offer !== 'continue' || !conv?.prev || !conv.sessionId || !conv.text) return null;
+      const prev = this.tm.continuityFacts(conv.prev);
+      if (!prev) return null;
+      let ok = this.tm.deliverToResident(conv.prev, conv.text);
+      if (!ok) { this.tm.bindReplyChannel(conv.prev, provider, who.channel); ok = this.tm.reviveResident(conv.prev, conv.text, who.runAs); }
+      if (!ok) {
+        this.noteExchange(provider, key, { sessionId: conv.sessionId, text: conv.text, offer: '' });
+        return { kind: 'handled', text: `I couldn't reopen that conversation — staying with the new one.` };
+      }
+      try { this.tm.stopSession(conv.sessionId, 'chat', 'the human chose to continue the previous conversation'); } catch { /* going away regardless */ }
+      this.tm.unbindChat(conv.sessionId, provider);
+      this.tm.touchSessionDm(conv.prev, provider, who.externalId);
+      this.noteExchange(provider, key, { sessionId: conv.prev, text: conv.text, offer: '' });
+      this.os.audit.append({ ts: Date.now(), runId: conv.prev, tenant: this.os.tenant, principal: who.runAs ? `member:${who.runAs}` : 'chat', type: 'chat.continued', data: { mode: 'reopened', platform: provider, agent: prev.agent, session: conv.prev, dropped: conv.sessionId } });
+      return { kind: 'handled', text: backNotice(provider, prev.agent, prev.title), sessionId: conv.prev };
+    }
+    if (offer === 'new' && conv?.sessionId && conv.text) {
+      const cur = this.tm.continuityFacts(conv.sessionId);
+      if (cur) {
+        // The message already reached the continued run; stop that turn so it isn't acted on twice.
+        try { this.tm.interruptTurn(conv.sessionId, 'chat'); } catch { /* best-effort */ }
+        return { kind: 'fresh', fresh: { prev: conv.sessionId, agent: cur.agent, text: conv.text, preface: freshPreface({ sessionId: conv.sessionId, title: cur.title, summary: cur.summary, quietMs: 0, done: cur.done }) } };
+      }
+    }
+    // A bare `new` with no offer pending: end the conversation, so the next message starts fresh.
+    if (provider === 'telegram') {
+      const r = this.resetTelegramChat(who.channel, who.topic || '');
+      const cleared = this.tm.clearSessionDms(provider, who.externalId);
+      if (!r.closed && !cleared) return null;
+    } else if (!this.tm.clearSessionDms(provider, who.externalId)) return null;
+    this.os.db.prepare('DELETE FROM chat_convos WHERE provider = ? AND conv_key = ?').run(provider, key);
+    return { kind: 'handled', text: `🆕 Fresh start — send your next request.` };
   }
 
   /**
@@ -2216,13 +2351,13 @@ export class Automations {
   async fireDiscord(
     event: { eventType: string; channel: string; messageId: string; user: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[] },
     runAsMember?: string,
-    opts: { fallbackAgent?: string } = {},
+    opts: { fallbackAgent?: string; preface?: string } = {},
   ): Promise<{ fired: number; sessions: string[]; agents: string[]; reply?: string }> {
     const sessions: string[] = [];
     const agents: string[] = [];
     const command = this.agentricCommand(event.text, 'discord', runAsMember);
     if (command !== null) return { fired: 0, sessions, agents, reply: command };
-    const extra =
+    const extra = (opts.preface ?? '') +
       `Triggered from Discord by ${event.actorLabel} (${event.eventType}) in channel ${event.channel}.\n` +
       `Message:\n${event.text}\n` +
       attachmentNote(event.files) + `\n` +
@@ -2266,14 +2401,14 @@ export class Automations {
   async fireTelegram(
     event: { eventType: string; chat: string; messageThreadId: string; messageId: string; user: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[] },
     runAsMember?: string,
-    opts: { fallbackAgent?: string } = {},
+    opts: { fallbackAgent?: string; preface?: string } = {},
   ): Promise<{ fired: number; sessions: string[]; agents: string[]; reply?: string }> {
     const sessions: string[] = [];
     const agents: string[] = [];
     const command = this.agentricCommand(event.text, 'telegram', runAsMember);
     if (command !== null) return { fired: 0, sessions, agents, reply: command };
     const bind = { chat: event.chat, messageThreadId: event.messageThreadId, messageId: event.messageId };
-    const extra =
+    const extra = (opts.preface ?? '') +
       `Triggered from Telegram by ${event.actorLabel} (${event.eventType}) in chat ${event.chat}.\n` +
       `Message:\n${event.text}\n` +
       attachmentNote(event.files) + `\n` +
@@ -2315,25 +2450,36 @@ export class Automations {
    * disabled in @BotFather for the plain follow-up to reach the bot at all.)
    */
   continueTelegramThread(
-    event: { chat: string; messageThreadId: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[] },
+    event: { chat: string; messageThreadId: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[]; addressed?: boolean },
     runAsMember?: string,
-  ): { status: 'delivered' | 'revived' | 'none'; sessionId?: string } {
+  ): { status: 'delivered' | 'revived' | 'none' | 'fresh'; sessionId?: string; notice?: string; fresh?: FreshStart } {
     const bound = this.tm.sessionForTelegramThread(event.chat, event.messageThreadId);
     if (!bound || !bound.claudeSessionId) return { status: 'none' }; // unbound / unresumable → fresh spawn
     if (this.redirectsToOtherAgent(event.text, bound.agent)) return { status: 'none' };
     const runAs = runAsMember ?? bound.runAs;
+    // A Telegram chat used to continue its last run FOREVER. Same rule as the DM lane — see
+    // src/edge/chat-continuity.ts. Judged before files are staged: a fresh run gets its own copy. Only
+    // for a message ADDRESSED to us (a private chat, a mention, a command, a reply): unaddressed group
+    // chatter is let through for continuity alone, and must neither spawn a run nor draw a nudge.
+    const key = this.chatConvKey('telegram', '', event.chat, event.messageThreadId);
+    const judged = event.addressed && this.stripChatPrefix(event.text) ? this.judgeContinuity('telegram', key, bound.sessionId) : undefined;
+    if (judged?.verdict === 'fresh') return { status: 'fresh', fresh: this.freshFrom(bound.sessionId, bound.agent, this.stripChatPrefix(event.text), judged) };
+    const notice = judged?.verdict === 'nudge' ? nudgeNotice('telegram', bound.agent, judged.title, judged.quietMs) : undefined;
     // Files land in the agent's folder BEFORE the message is typed in, so the path it names is readable
     // by the time the agent acts on it.
     const staged = this.tm.stageInboundFiles(bound.sessionId, event.files ?? []);
     const msg = this.stripChatPrefix(event.text) + (staged.length ? `\n(attached: ${staged.join(', ')})` : '');
     if (!msg.trim()) return { status: 'none' };
-    const emit = (mode: 'delivered' | 'revived') => this.os.audit.append({
-      ts: Date.now(), runId: bound.sessionId, tenant: this.os.tenant,
-      principal: runAs ? `member:${runAs}` : 'chat', type: 'chat.continued',
-      data: { mode, platform: 'telegram', agent: bound.agent, session: bound.sessionId, chat: event.chat, runAs: runAs ?? null },
-    });
-    if (this.tm.deliverToResident(bound.sessionId, msg)) { emit('delivered'); return { status: 'delivered', sessionId: bound.sessionId }; }
-    if (this.tm.reviveResident(bound.sessionId, msg, runAs)) { emit('revived'); return { status: 'revived', sessionId: bound.sessionId }; }
+    const emit = (mode: 'delivered' | 'revived') => {
+      this.noteExchange('telegram', key, { sessionId: bound.sessionId, text: msg, offer: notice ? 'new' : '' });
+      this.os.audit.append({
+        ts: Date.now(), runId: bound.sessionId, tenant: this.os.tenant,
+        principal: runAs ? `member:${runAs}` : 'chat', type: 'chat.continued',
+        data: { mode, platform: 'telegram', agent: bound.agent, session: bound.sessionId, chat: event.chat, runAs: runAs ?? null, ...(notice ? { nudged: true } : {}) },
+      });
+    };
+    if (this.tm.deliverToResident(bound.sessionId, msg)) { emit('delivered'); return { status: 'delivered', sessionId: bound.sessionId, notice }; }
+    if (this.tm.reviveResident(bound.sessionId, msg, runAs)) { emit('revived'); return { status: 'revived', sessionId: bound.sessionId, notice }; }
     return { status: 'none' };
   }
 

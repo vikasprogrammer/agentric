@@ -6938,6 +6938,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (typeof b.videoDefaultModel === 'string') os.settings.setVideoDefaultModel(b.videoDefaultModel, me.email);
     // Generic `/agent` chat router toggle (Slack + Discord fallback when no automation matches).
     if (typeof b.chatRouter === 'boolean') os.settings.setChatRouterEnabled(b.chatRouter, me.email);
+    // Chat continuity thresholds (continue / nudge / start fresh) — sanitized by the store.
+    if (b.chatContinuity && typeof b.chatContinuity === 'object') os.settings.setChatContinuity(b.chatContinuity, me.email);
     // Warm (resident) Slack thread session idle-kill, minutes (0 = disable residence → cold replies).
     if (b.chatIdleTimeoutMin !== undefined && Number.isFinite(Number(b.chatIdleTimeoutMin))) os.settings.setChatIdleTimeoutMinutes(Number(b.chatIdleTimeoutMin), me.email);
     return sendJson(res, 200, { ok: true, removedSlackAutomations, removedDiscordAutomations, removedTelegramAutomations, removedClickupAutomations, ...integrationsView(os) });
@@ -9234,6 +9236,7 @@ function integrationsView(os: AgentOS): {
   video: { fal: boolean; atlas: boolean; backend: 'fal' | 'atlas' | null; defaultModel: string; configured: boolean };
   anthropic: { set: boolean; source: 'settings' | 'env' | null; model: string };
   chatRouter: boolean;
+  chatContinuity: { enabled: boolean; silentMin: number; freshHours: number; doneFreshHours: number };
   chatIdleTimeoutMin: number;
   updatedAt?: number;
   updatedBy?: string;
@@ -9258,6 +9261,7 @@ function integrationsView(os: AgentOS): {
     video: { fal: video.fal, atlas: video.atlas, backend: video.backend, defaultModel: video.defaultModel, configured: os.settings.videoGenConfigured() },
     anthropic: (() => { const a = os.settings.anthropicMeta(); return { set: a.set, source: a.source, model: a.model }; })(),
     chatRouter: os.settings.chatRouterEnabled(),
+    chatContinuity: os.settings.chatContinuity(),
     chatIdleTimeoutMin: os.settings.chatIdleTimeoutMinutes(),
     updatedAt: meta.updatedAt,
     updatedBy: meta.updatedBy,

@@ -86,6 +86,37 @@ resolve recipients in exactly one place, `resolveRecipients(os, audience)` in
 **Zero dependencies.** Every client uses the global `fetch` / `WebSocket` (Node 22+). No `ws`, no vendor
 SDK. Every call returns `{ error }` rather than throwing, so a flaky network degrades gracefully.
 
+## Continue, nudge, or start fresh (v0.491.0)
+
+A **plain** message in a Slack/Discord DM or a Telegram chat used to continue whatever run it followed:
+on Slack/Discord the newest run that had DM'd the sender in the last 24h (counted from the notification,
+finished or not), on Telegram the chat's last run forever. `src/edge/chat-continuity.ts` now decides on
+three facts — is the run mid-turn, has it reported done, how long has the conversation been quiet:
+
+| Situation | What happens | What the sender sees |
+|---|---|---|
+| run is mid-turn, or quiet < 30 min | continue | the ordinary ack (Telegram: nothing) |
+| in between | continue | "↪️ Continuing with **alpha** on *Q3 report* (quiet for 3h). Reply `new` to start fresh instead." |
+| reported done and quiet ≥ 4h, or quiet ≥ 24h | fresh run, **same agent**, given a one-line recap of what it replaces | "🆕 Started fresh with **alpha** — the last conversation (*Q3 report*) finished 5h ago. Reply `continue` to pick that one back up." |
+
+Quiet time runs from the LATEST of: the sender's last message in that conversation (`chat_convos.last_at`),
+the run's last turn-end (`term_sessions.last_activity`), and the last time we pinged them about it.
+
+- **`new` after a nudge** interrupts the turn the message just started and re-sends the original message
+  to a fresh run. **`continue` after a fresh start** sends the original message to the previous run and
+  stops the fresh one. Both offers last an hour (`OFFER_TTL_MS`); after that the word is ordinary text.
+- **`new` with nothing pending** ends the conversation: the next message is routed like a first one.
+  (Telegram's `/new` already did this; Slack swallows a leading `/`, so the bare word is accepted everywhere.)
+- **Never judged:** a reply that points at a message (Discord's reply arrow, a Slack thread under a
+  notification, Telegram's Reply), Slack/Discord channel threads, and unaddressed Telegram group chatter.
+  Each is the human naming the conversation — or not talking to us at all.
+- Deterministic by design — no model call. Detecting a *topic* change inside the middle band is not
+  attempted; the nudge is the escape.
+- Thresholds: **Settings → Integrations** (`settings: chat_continuity`; `enabled: false` restores the old
+  behaviour exactly). A Slack/Discord DM older than the 24h binding window still goes to the router as
+  before. Audited `chat.continued` (`nudged`, or `mode: reopened`) and `chat.fresh` (`by: rule | human`).
+  Pinned by `scripts/chat-continuity-test.cjs`.
+
 ## Generic MCP connectors
 
 Beyond the native six, `src/connectors/connectors.ts` stores arbitrary MCP servers materialised into each

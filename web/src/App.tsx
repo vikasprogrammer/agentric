@@ -21487,6 +21487,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
   const [atlasModels, setAtlasModels] = useState<{ image: { id: string; label: string; priceUsd: number | null }[]; video: { id: string; label: string; priceUsd: number | null }[] }>({ image: [], video: [] })
   const [chatRouter, setChatRouter] = useState(true)
   const [chatIdle, setChatIdle] = useState(30)
+  const [chatCont, setChatCont] = useState({ enabled: true, silentMin: 30, freshHours: 24, doneFreshHours: 4 })
   const [meta, setMeta] = useState<{ updatedAt?: number; updatedBy?: string }>({})
   const [key, setKey] = useState('')
   const [wh, setWh] = useState('')
@@ -21524,6 +21525,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
     if (r.anthropic) setAnthModel(r.anthropic.model || '')
     if (typeof r.chatRouter === 'boolean') setChatRouter(r.chatRouter)
     if (typeof r.chatIdleTimeoutMin === 'number') setChatIdle(r.chatIdleTimeoutMin)
+    if (r.chatContinuity) setChatCont(r.chatContinuity)
     setMeta({ updatedAt: r.updatedAt, updatedBy: r.updatedBy })
   }
   const loadStatus = () => {
@@ -21581,7 +21583,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
     }
   }, [])
 
-  const save = async (body: { composioApiKey?: string; composioWebhookSecret?: string; slackAppToken?: string; slackBotToken?: string; discordBotToken?: string; telegramBotToken?: string; clickupToken?: string; clickupWebhookSecret?: string; githubClientId?: string; githubClientSecret?: string; githubAppId?: string; githubPrivateKey?: string; githubAppSlug?: string; openRouterKey?: string; atlasKey?: string; imageDefaultModel?: string; falKey?: string; videoDefaultModel?: string; anthropicApiKey?: string; anthropicModel?: string; chatRouter?: boolean; chatIdleTimeoutMin?: number }, label: string) => {
+  const save = async (body: { composioApiKey?: string; composioWebhookSecret?: string; slackAppToken?: string; slackBotToken?: string; discordBotToken?: string; telegramBotToken?: string; clickupToken?: string; clickupWebhookSecret?: string; githubClientId?: string; githubClientSecret?: string; githubAppId?: string; githubPrivateKey?: string; githubAppSlug?: string; openRouterKey?: string; atlasKey?: string; imageDefaultModel?: string; falKey?: string; videoDefaultModel?: string; anthropicApiKey?: string; anthropicModel?: string; chatRouter?: boolean; chatIdleTimeoutMin?: number; chatContinuity?: { enabled?: boolean; silentMin?: number; freshHours?: number; doneFreshHours?: number } }, label: string) => {
     setBusy(true); setHint('')
     const r = await api.saveIntegrations(body)
     setBusy(false)
@@ -21781,6 +21783,41 @@ function IntegrationsSettings({ me }: { me: Member }) {
               A Slack thread keeps ONE live agent session this long between messages, so follow-ups reply fast (no
               cold reload). After the idle window it's reaped; the next reply revives it with full context. <code className="text-[11px]">0</code> = off (every reply cold-starts).
             </span>
+          </div>
+
+          {/* Chat continuity: when a plain DM / Telegram message continues the conversation it lands in,
+              continues it with a "reply new" nudge, or starts a fresh run. Rule: src/edge/chat-continuity.ts. */}
+          <div className="space-y-2 rounded-md border bg-muted/20 p-3 text-xs">
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={chatCont.enabled}
+                disabled={busy}
+                onChange={(e) => { const next = { ...chatCont, enabled: e.target.checked }; setChatCont(next); save({ chatContinuity: next }, e.target.checked ? 'chat continuity on' : 'chat continuity off') }}
+              />
+              <span>
+                <span className="font-medium text-foreground">Start a new conversation when the old one has gone quiet</span> (Slack + Discord DMs, Telegram) —
+                a plain message normally continues the run it follows. Past the limits below it starts a fresh run with the same agent instead, and in between
+                the bot continues but says so. The sender can always reply <code className="text-[11px]">new</code> or <code className="text-[11px]">continue</code> to
+                switch. Replying to a specific message, and channel threads, are never affected.
+              </span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2 pl-5">
+              <span>Continue silently under</span>
+              <Input type="number" min={0} max={1440} value={chatCont.silentMin} disabled={busy || !chatCont.enabled}
+                onChange={(e) => setChatCont({ ...chatCont, silentMin: Number(e.target.value) })}
+                onBlur={() => save({ chatContinuity: chatCont }, 'chat continuity saved')} className="h-7 w-16 text-xs" />
+              <span>min quiet · start fresh after</span>
+              <Input type="number" min={0} max={720} value={chatCont.freshHours} disabled={busy || !chatCont.enabled}
+                onChange={(e) => setChatCont({ ...chatCont, freshHours: Number(e.target.value) })}
+                onBlur={() => save({ chatContinuity: chatCont }, 'chat continuity saved')} className="h-7 w-16 text-xs" />
+              <span>h quiet, or</span>
+              <Input type="number" min={0} max={720} value={chatCont.doneFreshHours} disabled={busy || !chatCont.enabled}
+                onChange={(e) => setChatCont({ ...chatCont, doneFreshHours: Number(e.target.value) })}
+                onBlur={() => save({ chatContinuity: chatCont }, 'chat continuity saved')} className="h-7 w-16 text-xs" />
+              <span>h once the run has reported done.</span>
+            </div>
           </div>
 
           <DiscordSetupGuide />

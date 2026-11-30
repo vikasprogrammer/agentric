@@ -22,7 +22,7 @@
  */
 import { AgentOS } from '../kernel';
 import { isCodingRuntime } from '../types';
-import { Automations, chatAck } from './automations';
+import { Automations, chatAck, FreshStart } from './automations';
 import type { DmRef } from '../terminal';
 import { getMe, getUpdates, parseTelegramUpdate, sendMessage, setMyCommands, telegramCommandName, telegramDmKey, TelegramFileRef, downloadTelegramFile } from '../connectors/telegram';
 
@@ -269,10 +269,26 @@ export class TelegramSocket {
     // A targeted reply continues the run BEHIND the message it points at — also when that was an approval
     // or question since settled. One with no run behind it (a task notice, an insight alert) skips this
     // lane rather than guessing a recent run.
-    if (isDM && (!target || target.sessionId)) {
+    //
+    // Whether a PLAIN message still belongs to the run it would continue is the chat-continuity rule's
+    // call (src/edge/chat-continuity.ts) — here and in the chat-keyed lane below: continue, continue and
+    // say so (`cont.notice`), or start `fresh` with the same agent. `new` / `continue` typed alone are
+    // the escapes those acks offer (a private chat only; `/new` above is the unconditional reset).
+    const convKey = this.autos.chatConvKey('telegram', ev.user, ev.chatId, ev.messageThreadId);
+    let fresh: FreshStart | undefined;
+    if (isDM && !target) {
+      const cmd = this.autos.continuityCommand('telegram', convKey, text, { externalId: ev.user, channel: ev.chatId, topic: ev.messageThreadId, runAs: runAsMember });
+      if (cmd?.kind === 'handled') {
+        void this.dmUser(ev.chatId, cmd.text, cmd.sessionId ? { kind: 'session', sessionId: cmd.sessionId } : undefined);
+        return;
+      }
+      if (cmd?.kind === 'fresh') fresh = cmd.fresh;
+    }
+    if (isDM && !fresh && (!target || target.sessionId)) {
       const cont = this.autos.continueSessionDm('telegram', ev.user, { actorLabel, text, channel: ev.chatId }, runAsMember, target?.sessionId);
-      if (cont.status !== 'none' && cont.sessionId) {
-        void this.dmUser(ev.chatId, `✅ Sent to ${cont.agent} — it'll reply here. (To start something else instead: /agent-name your request.)`, { kind: 'session', sessionId: cont.sessionId });
+      if (cont.status === 'fresh') fresh = cont.fresh;
+      else if (cont.status !== 'none' && cont.sessionId) {
+        void this.dmUser(ev.chatId, cont.notice ?? `✅ Sent to ${cont.agent} — it'll reply here. (To start something else instead: /agent-name your request.)`, { kind: 'session', sessionId: cont.sessionId });
         this.os.audit.append({
           ts: Date.now(), runId: cont.sessionId, tenant: this.os.tenant,
           principal: runAsMember ? `member:${runAsMember}` : 'telegram',
@@ -292,9 +308,12 @@ export class TelegramSocket {
     //
     // Skipped for a targeted reply: the chat's bound run is "whoever spoke here last", which is exactly
     // the guess the reply was made to avoid. Past this point such a reply starts fresh with its own agent.
-    if (!target) {
-      const cont = this.autos.continueTelegramThread({ chat: ev.chatId, messageThreadId: ev.messageThreadId, actorLabel, text, raw: ev.raw, files }, runAsMember);
-      if (cont.status !== 'none') {
+    if (!target && !fresh) {
+      const cont = this.autos.continueTelegramThread({ chat: ev.chatId, messageThreadId: ev.messageThreadId, actorLabel, text, raw: ev.raw, files, addressed: ev.mentioned }, runAsMember);
+      if (cont.status === 'fresh') fresh = cont.fresh;
+      else if (cont.status !== 'none') {
+        // Silent when it is plainly the same conversation; a nudge only in the ambiguous middle band.
+        if (cont.notice) void this.dmUser(ev.chatId, cont.notice, cont.sessionId ? { kind: 'session', sessionId: cont.sessionId } : undefined);
         this.os.audit.append({
           ts: Date.now(), runId: cont.sessionId ?? '-', tenant: this.os.tenant,
           principal: runAsMember ? `member:${runAsMember}` : 'telegram', type: 'trigger.telegram',
@@ -317,14 +336,18 @@ export class TelegramSocket {
         messageId: ev.messageId,
         user: ev.user,
         actorLabel,
-        text,
+        text: fresh?.text ?? text,
         raw: ev.raw,
         files,
       },
       runAsMember,
-      { fallbackAgent: target?.agent },
+      { fallbackAgent: target?.agent ?? fresh?.agent, preface: fresh?.preface },
     );
     for (const sid of result.sessions) this.autos.stageInboundFiles(sid, files);
+    // Says "started fresh" instead of the generic ack, and makes the new run the chat's conversation.
+    const freshNote = fresh && result.sessions[0]
+      ? this.autos.startedFresh('telegram', convKey, fresh, result.sessions[0], result.agents[0] ?? fresh.agent, isDM ? { externalId: ev.user, memberId: runAsMember } : undefined)
+      : undefined;
 
     this.os.audit.append({
       ts: Date.now(),
@@ -339,7 +362,7 @@ export class TelegramSocket {
     // `telegram_reply` tool, bound to the same chat. If nothing fired but the generic router returned a
     // help list, post that so the sender learns how to reach the fleet.
     if (result.fired > 0) {
-      await sendMessage(this.os.settings.telegramBotToken(), ev.chatId, chatAck(result.agents), { replyToMessageId: ev.messageId, messageThreadId: ev.messageThreadId });
+      await sendMessage(this.os.settings.telegramBotToken(), ev.chatId, freshNote ?? chatAck(result.agents), { replyToMessageId: ev.messageId, messageThreadId: ev.messageThreadId });
     } else if (result.reply) {
       await sendMessage(this.os.settings.telegramBotToken(), ev.chatId, result.reply, { replyToMessageId: ev.messageId, messageThreadId: ev.messageThreadId });
     }

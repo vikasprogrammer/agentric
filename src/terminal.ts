@@ -8458,24 +8458,60 @@ export class TerminalManager {
    * that they're still on the team or still assigned.
    */
   sessionForDm(provider: 'slack' | 'discord' | 'telegram', externalId: string, now = Date.now()):
-    { sessionId: string; agent: string; runAs?: string; claudeSessionId?: string } | undefined {
+    { sessionId: string; agent: string; runAs?: string; claudeSessionId?: string; boundAt?: number } | undefined {
     if (!externalId) return undefined;
     const row = this.db
       .prepare(
         `SELECT sd.session_id AS id, t.agent AS agent, t.run_as AS runAs, t.claude_session_id AS claudeSessionId,
-                t.spawned_by AS spawnedBy
+                t.spawned_by AS spawnedBy, sd.created_at AS boundAt
            FROM session_dms sd JOIN term_sessions t ON t.id = sd.session_id
           WHERE sd.provider = ? AND sd.external_id = ? AND sd.created_at >= ?
             AND t.archived_at IS NULL AND t.claude_session_id IS NOT NULL
           ORDER BY sd.created_at DESC LIMIT 1`,
       )
-      .get<{ id: string; agent: string; runAs: string | null; claudeSessionId: string | null; spawnedBy: string | null }>(
+      .get<{ id: string; agent: string; runAs: string | null; claudeSessionId: string | null; spawnedBy: string | null; boundAt: number }>(
         provider, externalId, now - SESSION_DM_WINDOW_MS,
       );
     if (!row) return undefined;
     const member = this.os.team.memberByExternalId(provider, externalId);
     if (!member || !this.canViewRow(row.spawnedBy, row.runAs, member)) return undefined;
-    return { sessionId: row.id, agent: row.agent, runAs: row.runAs ?? undefined, claudeSessionId: row.claudeSessionId ?? undefined };
+    return { sessionId: row.id, agent: row.agent, runAs: row.runAs ?? undefined, claudeSessionId: row.claudeSessionId ?? undefined, boundAt: row.boundAt };
+  }
+
+  /** The facts the chat-continuity rule reads about a run (src/edge/chat-continuity.ts). `lastActivity` is
+   *  the last turn-end or delivery — i.e. roughly when the agent last finished speaking. */
+  continuityFacts(sessionId: string): { agent: string; title: string; summary?: string; working: boolean; done: boolean; lastActivity: number } | undefined {
+    const r = this.db
+      .prepare('SELECT id, agent, title, tmux, status, busy_since, last_activity, created_at, report_summary FROM term_sessions WHERE id = ?')
+      .get<{ id: string; agent: string; title: string; tmux: string; status: string; busy_since: number | null; last_activity: number | null; created_at: number; report_summary: string | null }>(sessionId);
+    if (!r) return undefined;
+    return {
+      agent: r.agent, title: r.title, summary: r.report_summary ?? undefined,
+      working: this.isWorking(r, this.backend.aliveNames()),
+      done: r.status === 'done',
+      lastActivity: r.last_activity ?? r.created_at,
+    };
+  }
+
+  /** Make `sessionId` the conversation a plain DM from this person continues — re-arms an existing
+   *  binding's clock. No-op when we never DM'd them about it (a binding is only ever created by a notifier
+   *  or a fresh start, never by a reply). */
+  touchSessionDm(sessionId: string, provider: 'slack' | 'discord' | 'telegram', externalId: string): void {
+    this.db.prepare('UPDATE session_dms SET created_at = ? WHERE session_id = ? AND provider = ? AND external_id = ?')
+      .run(Date.now(), sessionId, provider, externalId);
+  }
+
+  /** Forget every run we DM'd this person about — the Slack/Discord `new` reset: their next plain DM is
+   *  routed like a first message. Rows only; the sessions themselves are untouched. */
+  clearSessionDms(provider: 'slack' | 'discord' | 'telegram', externalId: string): number {
+    return Number(this.db.prepare('DELETE FROM session_dms WHERE provider = ? AND external_id = ?').run(provider, externalId).changes ?? 0);
+  }
+
+  /** Detach ONE run from the chat conversation it was started in (the `continue` undo of a fresh start),
+   *  so the conversation falls back to the run it replaced. */
+  unbindChat(sessionId: string, provider: 'slack' | 'discord' | 'telegram'): void {
+    this.db.prepare('DELETE FROM session_dms WHERE session_id = ? AND provider = ?').run(sessionId, provider);
+    if (provider === 'telegram') this.db.prepare('DELETE FROM telegram_threads WHERE session_id = ?').run(sessionId);
   }
 
   /**
