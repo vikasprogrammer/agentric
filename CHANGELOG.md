@@ -8,6 +8,22 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.491.1] - 2026-11-30
+### Fixed
+- **A room no longer waits on the model to work out who you are talking to mid-conversation.** The
+  orchestrator's no-model "sticky" shortcut only fired when the message immediately before yours was the
+  agent's reply — so a second line in a row, or a follow-up while the agent was still working, went back
+  to the routing model (a `claude -p` spawn where no API model is configured: 3.7–7.5 s measured on a live
+  room). It now also holds when YOUR previous line was handed to exactly one agent (recent, or the agent
+  is still working on it); anyone else speaking in between, or a line addressed to a person, still ends
+  it. Lines sent WHILE a decision is in flight used to be dropped (reaching the agent only as later
+  context) — they now follow the verdict in order, or get their own decision when the first was for
+  nobody. The room shows "Finding the right agent…" while a decision runs, `chat.room.routed` records
+  `sticky` hand-overs and each model decision's `ms`, and an `@agent` line from someone who may not run
+  that agent now says so in the room instead of only in a transient note to the sender (everyone else
+  saw an agent ignoring a colleague). Pinned by section 14e2 of `scripts/direct-messages-test.cjs`.
+  **For users:** In a room, keep typing — follow-up messages go straight to the agent you are already talking to, without the pause while the room decides.
+
 ## [0.491.0] - 2026-11-30
 ### Added
 - **Chat continuity: a plain message continues, continues with a nudge, or starts fresh.** Nothing

@@ -368,10 +368,12 @@ interface View {
   handoffs: DmHandoff[]
   /** Other people typing in the room right now. */
   peopleTyping: string[]
+  /** The room is deciding which agent should take an untagged message. */
+  deciding?: { thread: number | null }
   answering?: Answering
 }
 
-const roomView = (r: RoomThread): View => ({ threadView: r.threadView, messages: r.messages, typing: r.typing, sessionIds: r.sessionIds, stalled: false, working: r.typing.length > 0, room: r.room, cardSessionIds: r.cardSessionIds ?? r.sessionIds, jobs: r.jobs ?? [], handoffs: r.handoffs ?? [], peopleTyping: r.peopleTyping ?? [], answering: r.answering })
+const roomView = (r: RoomThread): View => ({ threadView: r.threadView, messages: r.messages, typing: r.typing, sessionIds: r.sessionIds, stalled: false, working: r.typing.length > 0, room: r.room, cardSessionIds: r.cardSessionIds ?? r.sessionIds, jobs: r.jobs ?? [], handoffs: r.handoffs ?? [], peopleTyping: r.peopleTyping ?? [], deciding: r.deciding, answering: r.answering })
 const dmView = (id: string, r: DmThread): View => ({
   threadView: r.threadView,
   messages: r.messages, typing: r.typing ? [{ agent: id, ...r.typing }] : [], sessionIds: r.sessionId ? [r.sessionId] : [], stalled: !!r.stalled, working: r.presence === 'working',
@@ -1176,6 +1178,12 @@ function Conversation({ me, target, messages, people, agents, renderIcon, render
             <div className="flex items-center gap-2 pb-1 text-xs text-muted-foreground">
               <TypingDots />
               <span><span className="font-medium text-foreground">{view!.peopleTyping.slice(0, 3).join(', ')}{view!.peopleTyping.length > 3 ? ` and ${view!.peopleTyping.length - 3} more` : ''}</span> {view!.peopleTyping.length === 1 ? 'is' : 'are'} typing…</span>
+            </div>
+          )}
+          {view?.deciding && !view.deciding.thread && (
+            <div className="flex items-center gap-2 pb-1 text-xs text-muted-foreground">
+              <TypingDots />
+              <span>Finding the right agent…</span>
             </div>
           )}
           {(view?.typing ?? []).filter((t) => !t.thread).map((t, i) => (
