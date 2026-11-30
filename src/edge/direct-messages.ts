@@ -261,7 +261,9 @@ const MAX_FILES = 6;
 export interface ChatRef { kind: 'task' | 'goal' | 'bet' | 'automation' | 'kb'; id: string; title: string; status?: string; meta?: string; /** console route, e.g. `tasks/tsk_…` */ route: string; /** tasks only: who holds it (`agent:<id>` or a member id; null = nobody) — what the card's controls edit */ assignee?: string | null }
 /** Cards under one message — a status report naming twenty tasks is a list, not twenty cards. */
 const MAX_REFS = 4;
-export interface DmHandoff { sessionId: string; agent: string; title: string; status: string; working: boolean; blocked: boolean; summary?: string; createdAt: number; kind: string }
+export interface DmHandoff { sessionId: string; agent: string; title: string; status: string; working: boolean; blocked: boolean; summary?: string; createdAt: number; kind: string;
+  /** The delegate's newest one-line `update`, while it is still at it. */
+  progress?: { text: string; step?: number; of?: number; at: number } }
 export interface DmJob { id: string; kind: 'bg' | 'remind' | 'fanout'; agent: string; request: string; status: string; createdAt: number; dueAt: number | null; thread: number | null }
 export interface InboundFile { name: string; data: Buffer }
 /** What both thread shapes carry beyond the messages themselves. */
@@ -1336,6 +1338,8 @@ export class DirectMessages {
       v = (chain?.nodes ?? []).filter((n) => n.depth > 0).slice(0, 12).map((n) => ({
         sessionId: n.sessionId, agent: n.agent, title: clip(n.taskTitle || n.title || '', 140), status: n.status, working: !!n.working, blocked: !!n.blocked,
         summary: n.summary ? clip(n.summary, 400) : undefined, createdAt: n.createdAt, kind: n.kind,
+        // Once it has reported, the summary is the news; until then, its latest one-liner is.
+        progress: n.summary || (n.status !== 'running' && !n.working) ? undefined : ((p) => p && { ...p, text: clip(p.text, 200) })(this.tm.lastProgress(n.sessionId)),
       }));
     } catch { /* the chain is a nicety; never fail a thread read over it */ }
     handoffCache.set(sessionId, { at: Date.now(), v });

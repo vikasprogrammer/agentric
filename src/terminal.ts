@@ -9890,6 +9890,19 @@ export class TerminalManager {
    *  lifecycle cards, this is an agent-authored signal: a short note on what it just did or is about to
    *  do. Flagging it `important` highlights it in the feed — a milestone or heads-up worth the operator's
    *  eye. Each call is its own feed entry (a timeline), never deduped. Empty messages are dropped. */
+  /** The newest one-line `update` a run posted, with its declared position — what a hand-off card shows
+   *  while the delegate works. Read off the audit mirror (`idx_audit_run_type`), which every `update`
+   *  writes whether it landed in the Inbox or in a task's Discussion. */
+  lastProgress(sessionId: string): { text: string; step?: number; of?: number; at: number } | undefined {
+    const r = this.db.prepare("SELECT ts, data FROM audit_events WHERE run_id = ? AND type = 'session.progress' ORDER BY ts DESC LIMIT 1").get<{ ts: number; data: string }>(sessionId);
+    if (!r) return undefined;
+    try {
+      const d = JSON.parse(r.data) as { message?: string; step?: number; of?: number };
+      const text = (d.message ?? '').replace(/\s+/g, ' ').trim();
+      return text ? { text, step: typeof d.step === 'number' ? d.step : undefined, of: typeof d.of === 'number' ? d.of : undefined, at: r.ts } : undefined;
+    } catch { return undefined; }
+  }
+
   progress(sessionId: string, agent: string, message: string, important = false, pos?: ProgressPosition): void {
     const body = (message || '').trim();
     if (!body) return;
@@ -11656,7 +11669,10 @@ function buildAskAgentPrompt(id: string, callerAgent: string, question: string, 
     `Do whatever it takes to answer it — investigate, run tools, reason it through. When you have the ` +
     `answer, call answer({ answer: "<your complete answer>" }). That returns it to ${callerAgent} and ends ` +
     `this run. Put EVERYTHING they need in that one call — they receive only the \`answer\` text, not the ` +
-    `rest of your output. If you genuinely cannot help, still call answer with a short explanation of why.`;
+    `rest of your output. ` +
+    `While you work, call update({ message: "<one line>" }) at each real milestone — it shows live on the card in ` +
+    `the conversation that is waiting on you, so the people there can see where you are. ` +
+    `If you genuinely cannot help, still call answer with a short explanation of why.`;
   // A `goal` opens the run under a `/goal` convergence condition, so an independent evaluator drives the
   // delegate across turns until the objective holds; it then returns via `answer` in that same turn. The
   // CLI counts the WHOLE payload after `/goal ` (goal + this base, not just the first line) against

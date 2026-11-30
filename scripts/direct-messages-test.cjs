@@ -1076,6 +1076,36 @@ console.log('\n\x1b[1m14e2) a running conversation with one agent never waits on
   setRoomBrain(aos, null);
 }
 
+console.log('\n\x1b[1m14e3) a hand-off card shows the delegate\'s latest one-line update\x1b[0m');
+{
+  const A = aos.team.getMember(alice.id);
+  dms.send(A, AGENT, 'please get the helper to check the numbers');
+  await settle();
+  const own = dms.thread(A, AGENT).sessionId;
+  const del = tm.createSession('helper', 'check the numbers', 'check the numbers', `chat:${alice.id}`, true, undefined, undefined, alice.id).id;
+  assert(tm.lastProgress(del) === undefined, 'a run that has posted no update has no progress line');
+  tm.progress(del, 'helper', 'Pulled the\n  export, reconciling now', false, { step: 2, of: 5 });
+  tm.progress(del, 'helper', 'Reconciled 3 of 5 sheets', false, { step: 3, of: 5 });
+  const lp = tm.lastProgress(del);
+  assert(lp.text === 'Reconciled 3 of 5 sheets' && lp.step === 3 && lp.of === 5 && lp.at > 0, 'the newest update wins, with its declared position');
+  const realChain = tm.sessionChain.bind(tm);
+  let node = { sessionId: del, agent: 'helper', depth: 1, title: 'check the numbers', status: 'running', working: true, blocked: false, createdAt: Date.now(), kind: 'answer' };
+  tm.sessionChain = (sid, me) => (sid === own ? { nodes: [{ sessionId: own, depth: 0 }, node] } : realChain(sid, me));
+  await new Promise((r) => setTimeout(r, 4100));       // past the hand-off cache
+  let h = dms.thread(A, AGENT).handoffs.find((x) => x.sessionId === del);
+  assert(h && h.progress && h.progress.text === 'Reconciled 3 of 5 sheets' && h.progress.step === 3 && h.progress.of === 5, 'while the delegate works, its card carries that line', JSON.stringify(h));
+  node = { ...node, status: 'done', working: false, summary: 'All five sheets reconcile.' };
+  await new Promise((r) => setTimeout(r, 4100));
+  h = dms.thread(A, AGENT).handoffs.find((x) => x.sessionId === del);
+  assert(h && !h.progress && h.summary === 'All five sheets reconcile.', 'once it has reported, the summary replaces the progress line');
+  tm.sessionChain = realChain;
+  // leave nothing in flight for the sections below: finish the turn, end the delegate
+  setWorking(own, true); write(own, [user(row(own).task), say('Asked the helper.')]); setWorking(own, false);
+  dms.thread(A, AGENT); await settle(); dms.thread(A, AGENT); await settle(); dms.thread(A, AGENT);
+  livePanes.delete(row(del).tmux);
+  aos.db.prepare("UPDATE term_sessions SET status = 'done' WHERE id = ?").run(del);
+}
+
 console.log('\n\x1b[1m14f) orchestrator: fan-out + merge, stuck detection, rolling summary\x1b[0m');
 {
   const { setRoomBrain, setChatPinger } = require(path.join(ROOT, 'dist/edge/direct-messages.js'));

@@ -549,7 +549,8 @@ export function buildTaskPrompt(
       history +
       close +
       `If you cannot proceed, call task_update({ id: "${t.id}", status: "blocked", note: "<why>" }).\n` +
-      `Break large work into sub-tasks with task_create({ parentId: "${t.id}", ... }).\n\n` +
+      `Break large work into sub-tasks with task_create({ parentId: "${t.id}", ... }).\n` +
+      `While you work, call update({ message: "<one line>" }) at each real milestone — whoever handed you this sees it live.\n\n` +
       roomBlock(t.id)
     );
   };
