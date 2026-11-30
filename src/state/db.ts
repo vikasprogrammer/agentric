@@ -488,6 +488,20 @@ function migrate(db: Db): void {
       PRIMARY KEY (provider, message_id)
     );
 
+    -- One row per chat CONVERSATION (not per run): when a plain message continues it, is continued with
+    -- a nudge, or starts fresh, and what the last ack offered. See src/edge/chat-continuity.ts.
+    CREATE TABLE IF NOT EXISTS chat_convos (
+      provider        TEXT NOT NULL,      -- 'slack' | 'discord' | 'telegram'
+      conv_key        TEXT NOT NULL,      -- 'dm:<user id>' (Slack/Discord DM) | 'chat:<chat id>:<topic>' (Telegram)
+      session_id      TEXT,               -- the run the last message went to
+      prev_session_id TEXT,               -- the run a fresh start replaced (what 'continue' reopens)
+      last_text       TEXT,               -- the last human message (what 'new' / 'continue' re-sends)
+      offer           TEXT,               -- 'new' | 'continue' | '' : the escape the last ack offered
+      offer_at        INTEGER,
+      last_at         INTEGER NOT NULL,   -- last human message: the quiet-time anchor
+      PRIMARY KEY (provider, conv_key)
+    );
+
     -- Console chat ("Messages"): a ROOM is a durable conversation; kind 'dm' = one member + one agent
     -- (the member's "contact"). Messages live HERE, not in a session transcript, so the session behind a
     -- room can be reaped, resumed or replaced without the conversation changing. See src/edge/direct-messages.ts.

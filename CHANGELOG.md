@@ -8,6 +8,24 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.491.0] - 2026-11-30
+### Added
+- **Chat continuity: a plain message continues, continues with a nudge, or starts fresh.** Nothing
+  decided this on a real signal: a Slack/Discord DM continued the newest run that had pinged the sender
+  in the last 24h — counted from the notification, and whether or not the run had finished — and a
+  Telegram chat continued its last run forever, so a new request typed the next morning landed in
+  yesterday's finished run. `src/edge/chat-continuity.ts` is one deterministic rule (no model call) all
+  three sockets share: mid-turn or quiet < 30 min → continue silently; reported done and quiet ≥ 4h, or
+  quiet ≥ 24h → a fresh run with the SAME agent, prefaced with a recap of what it replaces; in between →
+  continue and say so. The acks carry the escape — `new` (interrupts the turn, re-sends the original
+  message fresh) and `continue` (re-sends it to the previous run, stops the fresh one) — and a bare `new`
+  ends a conversation on every platform. Quiet time is per CONVERSATION (new `chat_convos` table), from
+  the latest of the sender's last message, the run's last turn-end and our last ping. Replies that point
+  at a message, channel threads and unaddressed Telegram group chatter are never judged. Thresholds in
+  Settings → Integrations (`chat_continuity`; off restores the old behaviour). Audited `chat.fresh` /
+  `chat.continued`. Pinned by `scripts/chat-continuity-test.cjs` (76 assertions).
+  **For users:** A DM to an agent after a long gap now starts a new conversation instead of landing in an old finished one, and the bot tells you which it did — reply `new` or `continue` to switch.
+
 ## [0.490.0] - 2026-11-28
 ### Added
 - **Antigravity (`agy`) as a fourth governed runtime.** Pick it per agent like Codex or opencode; install it

@@ -11,6 +11,7 @@
  */
 import { TwoFactorPolicy, DEFAULT_TWO_FACTOR_POLICY, sanitizeTwoFactorPolicy } from './mfa';
 import { Db } from '../state/db';
+import { ChatContinuityConfig, sanitizeChatContinuity } from '../edge/chat-continuity';
 import { AgentProposalTrust, Branding, EnrichPattern, GithubInstallationRecord, MemoryConfig, Recommendation, RouterConfig, RuntimeTuning, sanitizeAgentProposalTrust, sanitizeBranding, sanitizeGithubInstallation, sanitizeRuntimeTuning } from '../types';
 
 const COMPANY_KEY = 'company_md';
@@ -97,6 +98,7 @@ export interface GovernanceThresholds {
 export const DEFAULT_GOVERNANCE_THRESHOLDS: GovernanceThresholds = { moneyCapUsd: 500, bulkDeleteCount: 25, emailBulkCap: 10 };
 
 const EMAIL_ORG_DOMAINS_KEY = 'email_org_domains'; // internal email domains (JSON string[]); email.send to these is green
+const CHAT_CONTINUITY_KEY = 'chat_continuity'; // JSON thresholds for continue / nudge / start-fresh in chat
 const CHAT_ROUTER_KEY = 'chat_router_enabled'; // generic Slack/Discord `/agent` router fallback ('off' disables)
 const COMMIT_ATTRIBUTION_KEY = 'commit_attribution'; // AI/Agentric attribution in commits + PRs ('none' hides it; unset = 'session-link')
 const TASK_PROPOSALS_KEY = 'task_proposals'; // agent-filed board items wait for a human accept ('off' = straight to todo)
@@ -1109,6 +1111,22 @@ export class SettingsStore {
   setChatRouterEnabled(on: boolean, by?: string): boolean {
     this.set(CHAT_ROUTER_KEY, on ? 'on' : 'off', by);
     return this.chatRouterEnabled();
+  }
+
+  // ── chat continuity ───────────────────────────────────────────────────────────────
+  // When a plain chat message continues the conversation it lands in, continues with a "reply `new`"
+  // nudge, or starts a fresh run. Defaults + the rule itself: src/edge/chat-continuity.ts.
+
+  chatContinuity(): ChatContinuityConfig {
+    let raw: Partial<ChatContinuityConfig> | undefined;
+    try { raw = JSON.parse(this.getRow(CHAT_CONTINUITY_KEY)?.value || '{}'); } catch { raw = undefined; }
+    return sanitizeChatContinuity(raw);
+  }
+
+  setChatContinuity(patch: Partial<ChatContinuityConfig>, by?: string): ChatContinuityConfig {
+    const next = sanitizeChatContinuity({ ...this.chatContinuity(), ...patch });
+    this.set(CHAT_CONTINUITY_KEY, JSON.stringify(next), by);
+    return next;
   }
 
   // ── task proposals ────────────────────────────────────────────────────────────────

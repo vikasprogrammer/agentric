@@ -15,7 +15,7 @@
  * Zero-dependency: the global `WebSocket` (Node 22+, undici) handles the wire; no `ws` package.
  */
 import { AgentOS } from '../kernel';
-import { Automations, chatAck } from './automations';
+import { Automations, chatAck, FreshStart } from './automations';
 import type { DmRef } from '../terminal';
 import { downloadSlackFile, explainSlackError, fetchThreadMessages, historyScopeFor, threadReadWarning, joinChannel, lookupBotUserId, lookupChannelByName, lookupUserByEmail, lookupUserEmail, openDmChannel, openSocketConnection, parseSlackEvent, postMessage, SlackFileRef } from '../connectors/slack';
 
@@ -402,10 +402,25 @@ export class SlackSocket {
     // A threaded reply continues the run BEHIND the message it sits under — also when that was an approval
     // or question since settled. One with no run behind it (a task notice, an insight alert) skips this
     // lane rather than guessing a recent run, and goes to the router below.
-    if (isDm && (!target || target.sessionId)) {
+    //
+    // Whether a PLAIN message still belongs to that run is the chat-continuity rule's call
+    // (src/edge/chat-continuity.ts): continue, continue and say so (`cont.notice`), or start `fresh`
+    // with the same agent. `new` / `continue` typed alone are the escapes those acks offer.
+    const convKey = this.autos.chatConvKey('slack', ev.user);
+    let fresh: FreshStart | undefined;
+    if (isDm && !target) {
+      const cmd = this.autos.continuityCommand('slack', convKey, text, { externalId: ev.user, channel: ev.channel, runAs: runAsMember });
+      if (cmd?.kind === 'handled') {
+        void this.dmUser(ev.user, cmd.text, cmd.sessionId ? { kind: 'session', sessionId: cmd.sessionId } : undefined);
+        return;
+      }
+      if (cmd?.kind === 'fresh') fresh = cmd.fresh;
+    }
+    if (isDm && !fresh && (!target || target.sessionId)) {
       const cont = this.autos.continueSessionDm('slack', ev.user, { actorLabel, text, channel: ev.channel }, runAsMember, target?.sessionId);
-      if (cont.status !== 'none' && cont.sessionId) {
-        void this.dmUser(ev.user, `✅ Sent to *${cont.agent}* — it'll reply here. (To start something else instead: \`/agent-name your request\`.)`, { kind: 'session', sessionId: cont.sessionId }, inThread);
+      if (cont.status === 'fresh') fresh = cont.fresh;
+      else if (cont.status !== 'none' && cont.sessionId) {
+        void this.dmUser(ev.user, cont.notice ?? `✅ Sent to *${cont.agent}* — it'll reply here. (To start something else instead: \`/agent-name your request\`.)`, { kind: 'session', sessionId: cont.sessionId }, inThread);
         this.os.audit.append({
           ts: Date.now(), runId: cont.sessionId, tenant: this.os.tenant,
           principal: runAsMember ? `member:${runAsMember}` : 'slack',
@@ -422,17 +437,22 @@ export class SlackSocket {
         threadTs: ev.threadTs,
         user: ev.user,
         actorLabel,
-        text,
+        text: fresh?.text ?? text,
         raw: ev.raw,
         files,
         history,
         historyError,
       },
       runAsMember,
-      // A threaded reply whose precise target is no longer actionable still belongs to that agent.
-      { fallbackAgent: target?.agent },
+      // A threaded reply whose precise target is no longer actionable still belongs to that agent —
+      // as does a conversation the continuity rule ended: same agent, told what it replaces.
+      { fallbackAgent: target?.agent ?? fresh?.agent, preface: fresh?.preface },
     );
     this.stageInto(result.sessions, files);
+    // Says "started fresh" instead of the generic ack, and makes the new run the DM's conversation.
+    const freshNote = fresh && result.sessions[0]
+      ? this.autos.startedFresh('slack', convKey, fresh, result.sessions[0], result.agents[0] ?? fresh.agent, { externalId: ev.user, memberId: runAsMember })
+      : undefined;
 
     this.os.audit.append({
       ts: Date.now(),
@@ -447,7 +467,7 @@ export class SlackSocket {
     // answer via its own Slack egress tools. If nothing fired but the generic router returned a help
     // list (unknown/unaddressed `/agent`), post that so the sender learns how to reach the fleet.
     if (result.fired > 0) {
-      await postMessage(this.os.settings.slackBotToken(), ev.channel, withWarning(chatAck(result.agents), threadWarning), ev.threadTs);
+      await postMessage(this.os.settings.slackBotToken(), ev.channel, withWarning(freshNote ?? chatAck(result.agents), threadWarning), ev.threadTs);
     } else if (result.reply) {
       await postMessage(this.os.settings.slackBotToken(), ev.channel, result.reply, ev.threadTs);
     }

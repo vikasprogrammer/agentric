@@ -20,7 +20,7 @@
  * Zero-dependency: the global `WebSocket` (Node 22+, undici) handles the wire; no `ws` package.
  */
 import { AgentOS } from '../kernel';
-import { Automations, chatAck } from './automations';
+import { Automations, chatAck, FreshStart } from './automations';
 import type { DmRef } from '../terminal';
 import { DiscordFileRef, GATEWAY_INTENTS, OP, downloadDiscordFile, getGatewayUrl, openDmChannel, parseDiscordMessage, postMessage, startThread } from '../connectors/discord';
 
@@ -296,11 +296,26 @@ export class DiscordSocket {
     // approval or question that has since been settled (the lanes above returned nothing): the human is
     // still talking to that agent about that run. A targeted reply with no run behind it (a task notice,
     // an insight alert) skips this lane entirely rather than guessing a recent one.
-    if (ev.eventType === 'direct_message' && (!target || target.sessionId)) {
+    //
+    // Whether a PLAIN message still belongs to that run is the chat-continuity rule's call
+    // (src/edge/chat-continuity.ts): continue, continue and say so (`cont.notice`), or start `fresh`
+    // with the same agent. `new` / `continue` typed alone are the escapes those acks offer.
+    const convKey = this.autos.chatConvKey('discord', ev.user);
+    let fresh: FreshStart | undefined;
+    if (ev.eventType === 'direct_message' && !target) {
+      const cmd = this.autos.continuityCommand('discord', convKey, text, { externalId: ev.user, channel: ev.channel, runAs: runAsMember });
+      if (cmd?.kind === 'handled') {
+        void this.dmUser(ev.user, cmd.text, cmd.sessionId ? { kind: 'session', sessionId: cmd.sessionId } : undefined);
+        return;
+      }
+      if (cmd?.kind === 'fresh') fresh = cmd.fresh;
+    }
+    if (ev.eventType === 'direct_message' && !fresh && (!target || target.sessionId)) {
       const cont = this.autos.continueSessionDm('discord', ev.user, { actorLabel, text, channel: ev.channel }, runAsMember, target?.sessionId);
-      if (cont.status !== 'none' && cont.sessionId) {
+      if (cont.status === 'fresh') fresh = cont.fresh;
+      else if (cont.status !== 'none' && cont.sessionId) {
         // The ack is itself about that run: record it so replying to the ack keeps going to the same place.
-        void this.dmUser(ev.user, `✅ Sent to **${cont.agent}** — it'll reply here. (To start something else instead: \`agent-name: your request\`.)`, { kind: 'session', sessionId: cont.sessionId });
+        void this.dmUser(ev.user, cont.notice ?? `✅ Sent to **${cont.agent}** — it'll reply here. (To start something else instead: \`agent-name: your request\`.)`, { kind: 'session', sessionId: cont.sessionId });
         this.os.audit.append({
           ts: Date.now(), runId: cont.sessionId, tenant: this.os.tenant,
           principal: runAsMember ? `member:${runAsMember}` : 'discord',
@@ -377,16 +392,21 @@ export class DiscordSocket {
         messageId: channel === ev.channel ? ev.messageId : '',
         user: ev.user,
         actorLabel,
-        text,
+        text: fresh?.text ?? text,
         raw: ev.raw,
         files,
       },
       runAsMember,
       // A targeted DM reply nothing above could act on (the run is past resuming, the task isn't blocked)
-      // still belongs to the agent that sent the message — start fresh with THAT agent, not the router's pick.
-      { fallbackAgent: target?.agent },
+      // still belongs to the agent that sent the message — start fresh with THAT agent, not the router's
+      // pick. Likewise a conversation the continuity rule ended: same agent, told what it replaces.
+      { fallbackAgent: target?.agent ?? fresh?.agent, preface: fresh?.preface },
     );
     this.stageInto(result.sessions, files);
+    // Says "started fresh" instead of the generic ack, and makes the new run the DM's conversation.
+    const freshNote = fresh && result.sessions[0]
+      ? this.autos.startedFresh('discord', convKey, fresh, result.sessions[0], result.agents[0] ?? fresh.agent, { externalId: ev.user, memberId: runAsMember })
+      : undefined;
 
     this.os.audit.append({
       ts: Date.now(),
@@ -401,7 +421,7 @@ export class DiscordSocket {
     // posts the real answer via its own `discord_reply` tool, bound to the same thread/channel. If nothing
     // fired but the generic router returned a help list, post that so the sender learns how to reach the fleet.
     if (result.fired > 0) {
-      await this.postAndRemember(result.sessions, this.os.settings.discordBotToken(), channel, chatAck(result.agents, '**'), replyRef);
+      await this.postAndRemember(result.sessions, this.os.settings.discordBotToken(), channel, freshNote ?? chatAck(result.agents, '**'), replyRef);
     } else if (result.reply) {
       await postMessage(this.os.settings.discordBotToken(), channel, result.reply, replyRef);
     }
