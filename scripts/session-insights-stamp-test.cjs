@@ -97,7 +97,12 @@ const live = mkRun({ status: 'running', createdAt: Date.now() });
 ev(live, 'gate.decision', { decision: { effect: 'allow' } });
 assert(listed(live).insights.actions === 1 && rowOf(live).gov_actions === null, 'a LIVE row is surfaced but never frozen');
 ev(live, 'gate.decision', { decision: { effect: 'allow' } });
-assert(listed(live).insights.actions === 2, '…and re-tallies while it moves');
+assert(listed(live).insights.actions === 1, '…its tally is reused between polls (not recounted from the audit stream every 1.5 s)');
+tm.liveInsights.clear();                              // what the reuse window expiring does
+assert(listed(live).insights.actions === 2, '…and re-tallies while it moves, once the window has passed');
+db.prepare("UPDATE term_sessions SET status = 'done' WHERE id = ?").run(live);
+ev(live, 'gate.decision', { decision: { effect: 'allow' } });
+assert(listed(live).insights.actions === 3 && rowOf(live).gov_actions === 3, 'a row that ends is counted fresh and frozen — never from the reused live tally');
 
 console.log('\nchunking');
 const many = [];

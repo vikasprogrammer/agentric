@@ -8,6 +8,15 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.491.4] - 2026-11-30
+### Fixed
+- **Live sessions' governance tallies are reused for 10 s instead of recounted on every poll.** A running
+  row is never frozen, so `stampInsights` re-read its whole audit history (with a `data LIKE` per event)
+  each time a console's 1.5 s summary poll listed it. With 34 live sessions — several resident for days,
+  on a 1.2M-row audit table — and ~110 polls a minute, that was half the server's event loop on a live
+  tenant. A row that ends still takes the terminal path and is counted fresh. Pinned in
+  `scripts/session-insights-stamp-test.cjs`.
+
 ## [0.491.3] - 2026-11-30
 ### Fixed
 - **The full session list is built once and shared for 20 s instead of once per person per poll.**
