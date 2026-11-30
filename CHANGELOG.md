@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.491.2] - 2026-11-30
+### Fixed
+- **Sitting in Messages no longer re-downloads the whole session list.** The console's poll treated
+  `#/chat` as a full-list route, though the Messages page never reads `sessions` (only the legacy
+  `#/chat/ses_…` view does). On a tenant with 12,753 unarchived sessions each open conversation pulled
+  4.2 MB every 30 s, and each build blocked the server's event loop for 1.5–2.3 s — five people in a room
+  saturated the main thread (`GET /api/sessions`: 1,877 calls and 12,447 s of handler time in 27 minutes;
+  `/health` answering in 1.4–9 s). Messages now polls the cheap summary like every other non-list route.
+  Open consoles keep the old behaviour until they are reloaded.
+
 ## [0.491.1] - 2026-11-30
 ### Fixed
 - **A room no longer waits on the model to work out who you are talking to mid-conversation.** The

@@ -1562,6 +1562,11 @@ function Console({ me }: { me: Member }) {
   const seenNotifyIds = useRef<Set<string> | null>(null)
   const dismissToast = (key: string) => setToasts((t) => t.filter((x) => x.key !== key))
   const { route, detail, query: urlQuery, nav, setQuery: setUrlQuery, backTo } = useHashRoute()
+  // The routes that render the WHOLE session list. Messages (`#/chat`) is not one of them — it never reads
+  // `sessions` — but it used to be counted, so everyone sitting in a conversation re-downloaded the full
+  // list every FULL_LIST_MS: on a 12,753-session tenant that was 4.2 MB and ~2 s of blocked event loop per
+  // person, per 30 s. Only the legacy per-session chat view (`#/chat/ses_…`) still needs it.
+  const fullListRoute = route === 'sessions' || (route === 'chat' && detail.startsWith('ses_'))
   useEffect(() => {
     if (route === 'chat' || route === 'dm') return // the page itself reports unread while it's open
     let alive = true
@@ -1636,7 +1641,7 @@ function Console({ me }: { me: Member }) {
     // stops pulling ~950 rows on the routes that don't render the list (most of them). `route` is in the
     // deps below, so navigating re-runs this effect with the right endpoint, a fresh ETag, and an immediate
     // poll (no stale-endpoint 304, no flash of the wrong data).
-    const needFull = route === 'sessions' || route === 'chat'
+    const needFull = fullListRoute
     // On the list routes the full payload is big and almost never 304s. `/api/sessions` returns EVERY
     // unarchived row — 3,951 rows / 5.03 MB on the live instawp tenant — and its ETag covers the derived
     // fields (`alive`/`working`/`blocked`/cost backfills), so on a tenant with live runs it changes every
@@ -1710,7 +1715,7 @@ function Console({ me }: { me: Member }) {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('focus', wake)
     }
-  }, [route])
+  }, [route, fullListRoute])
 
   // Browser-tab badge: a 🔔 + the bell's unread count (waiting + completions + crashes + approvals +
   // questions, filtered by this member's prefs), so the tab nags even when the console isn't focused.
@@ -1824,7 +1829,7 @@ function Console({ me }: { me: Member }) {
   // whatever the poll feeds — never re-inflating a summary route with the full ~950-row list. Returns the
   // rows it set so a caller can search them (e.g. for the next live tab to hop to).
   const reloadSessions = async (): Promise<Session[]> => {
-    if (route === 'sessions' || route === 'chat') { const s = await api.sessions(); setSessions(s); return s }
+    if (fullListRoute) { const s = await api.sessions(); setSessions(s); return s }
     const r = await api.sessionsSummary(); setSessions(r.rows); setDoneToday(r.doneToday); return r.rows
   }
   const stopSession = async (id: string) => {
