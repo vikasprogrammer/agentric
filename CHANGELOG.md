@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.492.0] - 2026-11-30
+### Added
+- **A hand-off card in Messages shows what the called agent is doing.** The "Asked / Handed to" card said
+  only `working` until the delegate finished. It now carries the delegate's newest `update` one-liner
+  (with its `step/of` position when declared, and how long ago), read from the `session.progress` audit
+  mirror (`TerminalManager.lastProgress`); the report summary replaces it once the delegate is done. The
+  `ask_agent` and task prompts now tell a delegate that its `update` lines show live to whoever is
+  waiting. Pinned by section 14e3 of `scripts/direct-messages-test.cjs`.
+  **For users:** When an agent asks another agent for help in Messages, the card now shows the helper's latest progress line while it works.
+
 ## [0.491.4] - 2026-11-30
 ### Fixed
 - **Live sessions' governance tallies are reused for 10 s instead of recounted on every poll.** A running

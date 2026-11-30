@@ -216,7 +216,7 @@ export interface RoomThread { room: RoomSummary; messages: DmMessage[]; typing: 
 /** A background run or reminder still in flight in a conversation. */
 export interface DmJob { id: string; kind: 'bg' | 'remind' | 'fanout'; agent: string; request: string; status: string; createdAt: number; dueAt: number | null }
 /** Work the conversation's agent handed to another agent. */
-export interface DmHandoff { sessionId: string; agent: string; title: string; status: string; working: boolean; blocked: boolean; summary?: string; createdAt: number; kind: string }
+export interface DmHandoff { sessionId: string; agent: string; title: string; status: string; working: boolean; blocked: boolean; summary?: string; createdAt: number; kind: string; progress?: { text: string; step?: number; of?: number; at: number } }
 export interface ChatFile { name: string; dataB64: string }
 export interface DmDirectoryAgent { id: string; description: string; icon?: string; category?: string }
 export interface DmThread { agent: string; roomId: string; sessionId: string | null; presence: DmPresence; messages: DmMessage[]; typing: { label: string; steps: DmStep[]; since?: number; thread?: number | null } | null; threadView?: ThreadView | null; stalled?: boolean; cardSessionIds?: string[]; jobs?: DmJob[]; handoffs?: DmHandoff[]; answering?: Answering; error?: string }

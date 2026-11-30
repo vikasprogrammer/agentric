@@ -420,6 +420,7 @@ function HandoffCard({ h, renderIcon, onOpenSession }: { h: DmHandoff; renderIco
       </div>
       {h.title && <div className="mt-1 truncate text-sm" title={h.title}>{h.title}</div>}
       {h.summary && <div className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">{h.summary}</div>}
+      {h.progress && <div className="mt-0.5 flex items-baseline gap-1.5 text-xs text-muted-foreground" title={h.progress.text}>{h.progress.of ? <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px]">{h.progress.step ?? 0}/{h.progress.of}</span> : null}<span className="line-clamp-2">{h.progress.text}</span><span className="shrink-0 text-[10px] opacity-70">· {ago(h.progress.at)} ago</span></div>}
       {onOpenSession && <button onClick={() => onOpenSession(h.sessionId)} className="mt-1 text-[11px] text-primary hover:underline">Open the run</button>}
     </div>
   )
