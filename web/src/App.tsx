@@ -35,7 +35,7 @@ const ROUTES: Route[] = ['setup', 'overview', 'feed', 'inbox', 'dm', 'cockpit', 
 // The single source of truth for a page's human name — used for the header <h1> AND the browser-tab
 // title, so both always agree. The `agent` detail page appends the agent id at the call site.
 const ROUTE_TITLES: Record<Route, string> = {
-  setup: 'Set up', overview: 'Overview', feed: 'Feed', inbox: 'Inbox', dm: 'Messages', cockpit: 'Cockpit', chat: 'Messages', sessions: 'Sessions', agents: 'Agents',
+  setup: 'Set up', overview: 'Overview', feed: 'Feed', inbox: 'Inbox', dm: 'Chat', cockpit: 'Cockpit', chat: 'Chat', sessions: 'Sessions', agents: 'Agents',
   'new-agent': 'New agent', agent: 'Agent', connectors: 'Connections', team: 'Team',
   automations: 'Automations', goals: 'Goals', tasks: 'Tasks', memory: 'Memory', insights: 'Insights',
   kb: 'Knowledge Base', skills: 'Skills', apps: 'Apps', files: 'Files', artifacts: 'Library', audit: 'Audit log',
@@ -2098,7 +2098,7 @@ function Console({ me }: { me: Member }) {
           <nav className="space-y-1">
             {me.role === 'owner' && <NavItem icon={<LayoutGrid className="h-4 w-4" />} label="Overview" active={route === 'overview'} href={navHref('overview')} onClick={() => nav('overview')} />}
             <NavItem icon={<InboxIcon className="h-4 w-4" />} label="Inbox" active={route === 'inbox'} badge={pendingApprovals || undefined} href={navHref('inbox')} onClick={() => nav('inbox')} />
-            <NavItem icon={<MessagesSquare className="h-4 w-4" />} label="Messages" active={route === 'chat' || route === 'dm'} badge={dmUnread || undefined} href={navHref('chat')} onClick={() => nav('chat')} />
+            <NavItem icon={<MessagesSquare className="h-4 w-4" />} label="Chat" active={route === 'chat' || route === 'dm'} badge={dmUnread || undefined} href={navHref('chat')} onClick={() => nav('chat')} />
             <NavItem icon={<Bot className="h-4 w-4" />} label="Agents" active={route === 'agents' || route === 'agent'} href={navHref('agents')} onClick={() => nav('agents')} />
             {pinnedNav.map((n) => (
               <NavItem key={n.key} icon={n.icon} label={n.label} beta={n.beta} active={route === n.route} href={navHref(n.route)} onClick={() => nav(n.route)} pinned onTogglePin={() => togglePin(n.key)} />
@@ -5974,7 +5974,7 @@ function CockpitPage({ agents, sessions, onOpenChat, onOpenTerminal, nav }: {
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-muted-foreground">Launch in</span>
                 <div className="inline-flex rounded-lg border p-0.5">
-                  <button onClick={() => setLaunch('chat')} className={`flex items-center gap-1 rounded-md px-2 py-1 ${mode === 'chat' ? 'bg-muted font-medium' : 'text-muted-foreground'}`}><MessageSquare className="h-3.5 w-3.5" />Messages</button>
+                  <button onClick={() => setLaunch('chat')} className={`flex items-center gap-1 rounded-md px-2 py-1 ${mode === 'chat' ? 'bg-muted font-medium' : 'text-muted-foreground'}`}><MessageSquare className="h-3.5 w-3.5" />Chat</button>
                   <button onClick={() => setLaunch('terminal')} className={`flex items-center gap-1 rounded-md px-2 py-1 ${mode === 'terminal' ? 'bg-muted font-medium' : 'text-muted-foreground'}`}><TerminalSquare className="h-3.5 w-3.5" />Terminal</button>
                 </div>
               </div>
@@ -15051,7 +15051,7 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
                     </SelectContent>
                   </Select>
                 </Field>
-                <Field label="Post results to" help="Each run reports into this Messages conversation: the agent is told where, and if it posts nothing itself its final summary is posted for it. Picking a room adds the agent to that room. The Inbox card is unaffected.">
+                <Field label="Post results to" help="Each run reports into this Chat conversation: the agent is told where, and if it posts nothing itself its final summary is posted for it. Picking a room adds the agent to that room. The Inbox card is unaffected.">
                   <Select items={{ __none: 'Inbox only', ...Object.fromEntries(postRooms.map((r) => [`room:${r.id}`, r.label])), ...Object.fromEntries(members.map((m) => [`dm:${m.id}`, `DM · ${m.name || m.email}`])) }} value={postTo || '__none'} onValueChange={(v) => setPostTo(v && v !== '__none' ? v : '')}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -15127,7 +15127,7 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
                     <span>{a.mode}</span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-                    {a.postToLabel && <><span className="inline-flex items-center gap-1" title="Each run's results post to this Messages conversation"><MessagesSquare className="h-3 w-3" />{a.postToLabel}</span><span className="text-muted-foreground/40">·</span></>}
+                    {a.postToLabel && <><span className="inline-flex items-center gap-1" title="Each run's results post to this Chat conversation"><MessagesSquare className="h-3 w-3" />{a.postToLabel}</span><span className="text-muted-foreground/40">·</span></>}
                     {a.goalId && <><a href={navHref('goals', a.goalId)} className="inline-flex max-w-[16rem] items-center gap-1 text-muted-foreground no-underline hover:text-foreground hover:underline" title="Tasks its runs file land under this goal"><Target className="h-3 w-3 shrink-0" /><span className="truncate">{autoGoals.find((g) => g.id === a.goalId)?.title ?? 'goal'}</span></a><span className="text-muted-foreground/40">·</span></>}
                     {a.nextRunAt ? (
                       <span className="inline-flex items-center gap-1 text-emerald-600" title={serverTz ? `${fmtInServerTz(a.nextRunAt, serverTz)} (${serverTz})` : new Date(a.nextRunAt).toLocaleString()}>

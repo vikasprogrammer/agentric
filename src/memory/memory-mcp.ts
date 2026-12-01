@@ -1124,7 +1124,7 @@ const TOOLS = [
   {
     name: 'message_send',
     description:
-      'Send a message in the console\'s Messages (the in-app chat people use to talk to agents) — for when ' +
+      'Send a message in the console\'s Chat (the in-app chat people use to talk to agents) — for when ' +
       'YOU have something to tell someone and they did not just ask: a scheduled report, the result of a long ' +
       'job, a follow-up you promised. With no arguments beyond `text` it goes to the person you are working ' +
       'for, in their direct-message conversation with you. `to` (a teammate\'s email or name) messages someone ' +

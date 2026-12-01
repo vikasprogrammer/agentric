@@ -3978,6 +3978,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     os.chatRooms.ensureDm(me.id, agent);
     return sendJson(res, 200, { ok: true });
   }
+  // Toggle my emoji on one message (key = an agent id or a room id).
+  if (p === '/api/chat/react' && method === 'POST') {
+    const b = await readBody(req);
+    const r = new DirectMessages(os, tm).react(me, String(b.key || ''), Number(b.seq) || 0, b.emoji);
+    return r.ok ? sendJson(res, 200, r) : sendJson(res, r.status, { error: r.error });
+  }
   // My notification level for one conversation: all | mentions | mute.
   if (p === '/api/chat/notify' && method === 'PUT') {
     const b = await readBody(req);

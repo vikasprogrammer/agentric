@@ -13,13 +13,13 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ChevronRight, ChevronDown, Zap, FileText, MoreHorizontal, TerminalSquare, Hash, Users, LogOut, Pencil, Paperclip, Square, Loader2, ArrowRightLeft, Clock, Info, Workflow, GitMerge, MessageSquareReply, MessageSquare, ListChecks, Goal, FlaskConical, CalendarClock, BookOpen, Bell, BellOff, AtSign, Plus, Search, Send, UserMinus, RotateCcw, Check, X, CircleAlert, CircleHelp, Hand } from 'lucide-react'
+import { ChevronRight, ChevronDown, Zap, FileText, MoreHorizontal, TerminalSquare, Hash, Users, LogOut, Pencil, Paperclip, Square, Loader2, ArrowRightLeft, Clock, Info, Workflow, GitMerge, MessageSquareReply, MessageSquare, SmilePlus, ListChecks, Goal, FlaskConical, CalendarClock, BookOpen, Bell, BellOff, AtSign, Plus, Search, Send, UserMinus, RotateCcw, Check, X, CircleAlert, CircleHelp, Hand } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { chatSocket } from '@/lib/chat-socket'
-import { api, type NotificationPrefs, type NotifyLevel, type ThreadView, type DmContact, type DmDirectoryAgent, type DmMessage, type DmPresence, type DmStep, type DmJob, type DmHandoff, type ChatFile, type ChatArtifactRef, type ChatRef, type TaskStatus, type DmThread, type RoomThread, type Member, type Msg, type RoomPerson, type RoomSummary, type Answering } from '@/lib/api'
+import { api, type NotificationPrefs, type NotifyLevel, type ThreadView, type DmContact, type DmDirectoryAgent, type DmMessage, type MessageReaction, type DmPresence, type DmStep, type DmJob, type DmHandoff, type ChatFile, type ChatArtifactRef, type ChatRef, type TaskStatus, type DmThread, type RoomThread, type Member, type Msg, type RoomPerson, type RoomSummary, type Answering } from '@/lib/api'
 
 /** Search people/agents by NAME first; a description match only ranks after every name match — otherwise
  *  typing "engin" lists half the fleet (anything whose blurb says "engineer") above the Engineer. */
@@ -239,15 +239,35 @@ function Media({ a }: { a: ChatArtifactRef }) {
 
 /** One row of the conversation. Consecutive messages from the same author within a few minutes are
  *  GROUPED: only the first carries the avatar + name, the rest sit flush under it with a hover time. */
+/** The one-tap set. Anything else a person wants is a message, not a reaction. */
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🙏', '👀', '✅', '😮']
+
 const MessageRow = memo(function MessageRow({ m, grouped, name, avatar, onThread, onAction, replying }: { /** changes when the avatar would draw differently — `avatar` itself is a fresh node every render */ avatarSig?: string; m: DmMessage; grouped: boolean; name: string; avatar: ReactNode; /** open this message's thread (absent inside a thread) */ onThread?: () => void; /** send one of the agent's quick replies — given only for the newest message, so stale ones can't be tapped */ onAction?: (text: string) => void; /** agents answering in this message's thread right now */ replying?: string[] }) {
   const { chatKey } = useContext(RefCtx)
+  // Reactions: what the server last sent, or — until it sends something newer — what my own tap returned.
+  // (A message that has scrolled off the newest page is not re-sent, so its strip lives on that answer.)
+  const sig = JSON.stringify(m.reactions ?? [])
+  const [tapped, setTapped] = useState<{ sig: string; list: MessageReaction[] } | null>(null)
+  const reactions = tapped && tapped.sig === sig ? tapped.list : m.reactions ?? []
+  const [picking, setPicking] = useState(false)
+  const canReact = m.seq > 0 && !m.pending
+  const react = async (emoji: string) => {
+    setPicking(false)
+    const r = await api.chatReact(chatKey, m.seq, emoji)
+    if (r.reactions) setTapped({ sig, list: r.reactions })
+  }
   const body = m.authorKind === 'agent'
     ? <div className="md max-w-none text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]} components={chatMd}>{m.body}</ReactMarkdown></div>
     : <div className="whitespace-pre-wrap break-words text-sm">{m.body}</div>
   return (
-    <div className={`group relative flex gap-3 px-5 hover:bg-muted/40 ${grouped ? 'py-0.5' : 'pb-0.5 pt-2'} ${m.pending ? 'opacity-60' : ''}`}>
-      {onThread && !m.pending && (
-        <button onClick={onThread} title="Reply in thread" aria-label="Reply in thread" className="absolute -top-2 right-5 hidden items-center gap-1 rounded-md border bg-background px-1.5 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground group-hover:flex"><MessageSquareReply className="h-3.5 w-3.5" /> Reply</button>
+    <div onMouseLeave={() => setPicking(false)} className={`group relative flex gap-3 px-5 hover:bg-muted/40 ${grouped ? 'py-0.5' : 'pb-0.5 pt-2'} ${m.pending ? 'opacity-60' : ''}`}>
+      {canReact && (
+        <div className={`absolute -top-2 right-5 z-10 items-center rounded-md border bg-background text-[11px] text-muted-foreground shadow-sm ${picking ? 'flex' : 'hidden group-hover:flex'}`}>
+          {picking
+            ? QUICK_REACTIONS.map((e) => <button key={e} onClick={() => react(e)} aria-label={`React with ${e}`} className="rounded px-1.5 py-0.5 text-base leading-6 transition hover:scale-125 hover:bg-muted">{e}</button>)
+            : <button onClick={() => setPicking(true)} title="Add a reaction" aria-label="Add a reaction" className="flex items-center rounded-md px-1.5 py-1 hover:text-foreground"><SmilePlus className="h-3.5 w-3.5" /></button>}
+          {onThread && !picking && <button onClick={onThread} title="Reply in thread" aria-label="Reply in thread" className="flex items-center gap-1 rounded-md border-l px-1.5 py-1 hover:text-foreground"><MessageSquareReply className="h-3.5 w-3.5" /> Reply</button>}
+        </div>
       )}
       <div className="w-9 shrink-0">
         {grouped
@@ -269,6 +289,17 @@ const MessageRow = memo(function MessageRow({ m, grouped, name, avatar, onThread
         {m.refs && <div className="mt-1.5 flex flex-col gap-1.5">{m.refs.map((r) => <RefCard key={`${r.kind}:${r.id}`} r={r} />)}</div>}
         {m.files && <div className="mt-1 flex flex-wrap gap-1">{m.files.map((f, i) => <span key={i} className="inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground"><Paperclip className="h-3 w-3" />{f}</span>)}</div>}
         {(m.steps || m.stepSum || m.took) && <Steps steps={m.steps ?? []} took={m.took} sum={m.stepSum} load={m.stepSum ? async () => (await api.chatSteps(chatKey, m.seq)).steps ?? [] : undefined} />}
+        {reactions.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {reactions.map((r) => (
+              <button key={r.emoji} onClick={() => react(r.emoji)} title={`${r.who.join(', ')} reacted with ${r.emoji}`} aria-pressed={!!r.mine}
+                className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-xs transition ${r.mine ? 'border-primary/50 bg-primary/10 text-primary' : 'bg-muted/40 text-muted-foreground hover:border-foreground/30'}`}>
+                <span className="text-sm leading-5">{r.emoji}</span><span className="tabular-nums">{r.n}</span>
+              </button>
+            ))}
+            <button onClick={() => setPicking(true)} title="Add a reaction" aria-label="Add a reaction" className="inline-flex h-[22px] items-center rounded-full border border-dashed px-1.5 text-muted-foreground hover:text-foreground"><SmilePlus className="h-3 w-3" /></button>
+          </div>
+        )}
         {onAction && m.actions && (
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {m.actions.map((a, i) => <button key={i} onClick={() => onAction(a)} className="rounded-full border border-primary/40 bg-primary/5 px-3 py-1 text-xs font-medium text-primary transition hover:bg-primary hover:text-primary-foreground">{a}</button>)}

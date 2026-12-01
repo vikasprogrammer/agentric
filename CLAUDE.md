@@ -542,7 +542,7 @@ Key modules:
   + humans co-author. Markdown on disk (`<home>/kb/<section>/<slug>.md`) + SQLite/FTS mirror, full
   **revision chain + revert**, auto-apply + audit (no gate). Agent tools `kb_search`/`kb_read`/`kb_write`/
   `kb_history`/`kb_revert`; console **Knowledge** page. See `docs/knowledge-base-plan.md`.
-- `src/edge/direct-messages.ts` + `src/state/chat-rooms.ts` — **Messages** (`#/chat`, `web/src/messages.tsx`):
+- `src/edge/direct-messages.ts` + `src/state/chat-rooms.ts` — **Chat** (`#/chat`, `web/src/messages.tsx`; the console label — it was "Messages" until v0.494.0, and the code still says so):
   DM an agent like a teammate. A ROOM owns its messages (`chat_rooms`/`chat_messages`/`chat_reads`); the
   governed session behind it is plumbing — warm-delivered, cold-resumed, or silently replaced with a recap
   (`term_sessions.dm_room` → `Session.dm` hides it from the lists). `sync` folds a whole turn into ONE
@@ -553,7 +553,7 @@ Key modules:
   as the sender. The same engine carries the comms primitives — inline cards, Stop (`interruptTurn`),
   `/bg` runs + reminders (`chat_jobs`), the `message_send` agent tool (DM, room or a thread in one; an automation's **Post results to** binds a
   run to a conversation via `term_sessions.chat_dest` and posts its `report` summary there; a reply to such a post is routed back to THAT run by `runBehind`/`runDeliver` and folded in by a `chat_jobs` `run` lane; agent messages can carry Library artifacts — auto-attached from the turn, or `[[show: art_…]]` — and showing one shares it with the conversation's people via `shownTo`), away-pings, agent→agent relay
-  capped at `MAX_AGENT_HOPS`. ⚠ Two things keep it alive with nobody looking: the scheduler tick calls
+  capped at `MAX_AGENT_HOPS`. People can put emoji **reactions** on a message (`chat_reactions`, `POST /api/chat/react`) — people only, never delivered to an agent, never unread. ⚠ Two things keep it alive with nobody looking: the scheduler tick calls
   `DirectMessages.sweep()`, and the page is PUSHED over `/api/chat/ws` (`src/edge/chat-socket.ts`,
   zero-dep; REST stays the fallback). See `docs/messages.md`; pinned by `scripts/direct-messages-test.cjs`.
 - `src/state/tasks.ts` — the **Tasks plane** (`os.tasks`): the shared, tenant-wide **work queue** humans +

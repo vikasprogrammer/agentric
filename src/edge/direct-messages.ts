@@ -114,7 +114,16 @@ export interface RoomSummary {
 export const THREAD_PAGE = 40;
 /** What a message's steps amount to, sent in place of the steps themselves (fetched when expanded). */
 export interface StepSum { /** tool calls, or every step when there were none */ n: number; failed: number }
-export type RoomMessage = ChatMessage & { authorName: string; authorIcon?: string; artifacts?: ChatArtifactRef[]; refs?: ChatRef[]; stepSum?: StepSum };
+/** One emoji on a message as a viewer sees it: how many people, who (first names), and whether they are one. */
+export interface MessageReaction { emoji: string; n: number; who: string[]; mine?: boolean }
+/** A reaction is ONE emoji — never text, so nothing typed can ride in on this route. */
+export function cleanEmoji(raw: unknown): string | null {
+  const e = String(raw ?? '').trim();
+  if (!e || e.length > 32 || !/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u200d\ufe0f\u{1f3fb}-\u{1f3ff}])+$/u.test(e)) return null;
+  const Seg = (Intl as unknown as { Segmenter?: new () => { segment(s: string): Iterable<unknown> } }).Segmenter;
+  return !Seg || [...new Seg().segment(e)].length === 1 ? e : null;
+}
+export type RoomMessage = ChatMessage & { reactions?: MessageReaction[]; authorName: string; authorIcon?: string; artifacts?: ChatArtifactRef[]; refs?: ChatRef[]; stepSum?: StepSum };
 export interface RoomThread {
   room: RoomSummary; messages: RoomMessage[];
   typing: { agent: string; label: string; steps: ChatStep[]; thread?: number | null; since?: number }[];
@@ -350,8 +359,8 @@ export class DirectMessages {
     return {
       agent, roomId: room.id, sessionId: room.sessionId, presence, typing,
       ...this.extras(room.id, room.sessionId ? [room.sessionId] : [], me),
-      threadView: opts.thread ? this.threadView(room.id, opts.thread) : undefined,
-      messages: this.rooms.messages(room.id, { after: opts.after, before: opts.before, limit: opts.limit ?? THREAD_PAGE }).map((m) => this.media(m)),
+      threadView: opts.thread ? this.threadView(room.id, opts.thread, me) : undefined,
+      messages: this.reacted(room.id, this.rooms.messages(room.id, { after: opts.after, before: opts.before, limit: opts.limit ?? THREAD_PAGE }).map((m) => this.media(m)), me),
       // Silence is the one thing a chat can't show: a session that died on launch leaves a sent message
       // with nobody to answer it. Say so, so the page can offer a retry instead of an endless wait.
       stalled: !!last && last.authorKind === 'member' && presence === 'away' && Date.now() - last.createdAt > STALL_MS,
@@ -889,10 +898,10 @@ export class DirectMessages {
     const d = this.describe(room, me);
     this.sweepJobs(roomId);
     if (opts.read) { this.rooms.markRead(roomId, me.id); watching.set(`${roomId}:${me.id}`, Date.now()); }
-    const messages: RoomMessage[] = this.rooms.messages(roomId, { before: opts.before, limit: opts.limit ?? THREAD_PAGE }).map((m) => this.named(m));
+    const messages: RoomMessage[] = this.reacted(roomId, this.rooms.messages(roomId, { before: opts.before, limit: opts.limit ?? THREAD_PAGE }).map((m) => this.named(m)), me);
     return {
       room: d.summary, messages, typing: d.typing, sessionIds: d.sessionIds, ...this.extras(roomId, d.sessionIds, me),
-      threadView: opts.thread ? this.threadView(roomId, opts.thread) : undefined,
+      threadView: opts.thread ? this.threadView(roomId, opts.thread, me) : undefined,
       peopleTyping: typingIn(roomId, me.id).map((id) => this.person(id).name.split(' ')[0]),
       deciding: ((f) => f && { thread: f.thread })(routing.get(roomId)),
       answering: ((a) => a && { id: a.id, agent: a.agent, prompt: a.prompt })(this.roomAsk(this.rooms.participants(roomId), me)),
@@ -1255,9 +1264,37 @@ export class DirectMessages {
     return room ? this.rooms.message(room.id, seq)?.steps ?? [] : undefined;
   }
 
-  private threadView(roomId: string, seq: number): ThreadView | null {
+  private threadView(roomId: string, seq: number, me: Member): ThreadView | null {
     const root = this.threadRoot(roomId, seq);
-    return root ? { root: this.named(root), replies: this.rooms.replies(roomId, seq).map((m) => this.named(m)) } : null;
+    if (!root) return null;
+    const [first, ...replies] = this.reacted(roomId, [this.named(root), ...this.rooms.replies(roomId, seq).map((m) => this.named(m))], me);
+    return { root: first, replies };
+  }
+
+  /** Stamp a page of messages with their reactions, as `me` sees them. One query for the page. */
+  private reacted<T extends ChatMessage>(roomId: string, msgs: T[], me: Member): (T & { reactions?: MessageReaction[] })[] {
+    const all = this.rooms.reactions(roomId, msgs.map((m) => m.seq));
+    if (!all.size) return msgs;
+    return msgs.map((m) => {
+      const list = all.get(m.seq);
+      return list ? { ...m, reactions: list.map((r) => ({ emoji: r.emoji, n: r.members.length, who: r.members.map((id) => (id === me.id ? 'You' : this.person(id).name.split(' ')[0])), ...(r.members.includes(me.id) ? { mine: true } : {}) })) } : m;
+    });
+  }
+
+  /**
+   * Add my emoji to a message, or take it back. People only: a reaction is never delivered to an agent
+   * and never counts as unread — it is an acknowledgement, not a turn.
+   */
+  react(me: Member, key: string, seq: number, raw: unknown): { ok: true; reactions: MessageReaction[] } | Fail {
+    const room = this.roomOf(me, key);
+    if (!room) return { ok: false, status: 404, error: 'conversation not found' };
+    const emoji = cleanEmoji(raw);
+    if (!emoji) return { ok: false, status: 400, error: 'a reaction is one emoji' };
+    const m = this.rooms.message(room.id, seq);
+    if (!m || m.authorKind === 'system') return { ok: false, status: 404, error: 'message not found' };
+    if (!this.rooms.toggleReaction(room.id, seq, me.id, emoji)) return { ok: false, status: 409, error: 'this message has as many different reactions as it can hold' };
+    chatBus.emit('changed', this.os);
+    return { ok: true, reactions: this.reacted(room.id, [m], me)[0].reactions ?? [] };
   }
 
   // ── Replies to an automation run ──

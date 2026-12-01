@@ -55,6 +55,10 @@ export interface ChatMessage {
   /** Tasks / goals / bets / KB pages the turn behind this message created or changed (ids, or `kb:<section>/<slug>`). */
   ent?: string[];
 }
+/** One emoji on a message, and the members who put it there (oldest first). */
+export interface ChatReaction { emoji: string; members: string[] }
+/** How many DIFFERENT emoji one message can carry — a strip, not a wall. */
+export const MAX_REACTIONS = 20;
 export type NotifyLevel = 'all' | 'mentions' | 'mute';
 
 export interface ChatJob {
@@ -327,6 +331,32 @@ export class ChatRoomStore {
   }
   setJobData(id: string, data: Record<string, unknown>): void { this.db.prepare('UPDATE chat_jobs SET data = ? WHERE id = ?').run(JSON.stringify(data), id); }
   setSummary(roomId: string, summary: string, seq: number): void { this.db.prepare('UPDATE chat_rooms SET summary = ?, summary_seq = ? WHERE id = ?').run(summary, seq, roomId); }
+  /** Add `memberId`'s `emoji` to a message, or take it back if it is already there. False = the message is full. */
+  toggleReaction(roomId: string, seq: number, memberId: string, emoji: string): boolean {
+    const gone = this.db.prepare('DELETE FROM chat_reactions WHERE room_id = ? AND seq = ? AND member_id = ? AND emoji = ?').run(roomId, seq, memberId, emoji);
+    if (Number(gone.changes) > 0) return true;
+    const kinds = this.db.prepare('SELECT COUNT(DISTINCT emoji) AS c FROM chat_reactions WHERE room_id = ? AND seq = ? AND emoji != ?').get<{ c: number }>(roomId, seq, emoji)?.c ?? 0;
+    if (kinds >= MAX_REACTIONS) return false;
+    this.db.prepare('INSERT INTO chat_reactions (room_id, seq, member_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)').run(roomId, seq, memberId, emoji, Date.now());
+    return true;
+  }
+
+  /** The reactions on these messages, by seq — one query for a whole page. */
+  reactions(roomId: string, seqs: number[]): Map<number, ChatReaction[]> {
+    const out = new Map<number, ChatReaction[]>();
+    const ids = seqs.filter((n) => Number.isInteger(n) && n > 0);
+    if (!ids.length) return out;
+    const rows = this.db.prepare(`SELECT seq, emoji, member_id FROM chat_reactions WHERE room_id = ? AND seq IN (${ids.map(() => '?').join(',')}) ORDER BY created_at, rowid`)
+      .all<{ seq: number; emoji: string; member_id: string }>(roomId, ...ids);
+    for (const r of rows) {
+      const list = out.get(r.seq) ?? [];
+      const hit = list.find((x) => x.emoji === r.emoji);
+      if (hit) hit.members.push(r.member_id); else list.push({ emoji: r.emoji, members: [r.member_id] });
+      out.set(r.seq, list);
+    }
+    return out;
+  }
+
   /** How many main-stream messages (not markers) came after `seq`. */
   countAfter(roomId: string, seq: number): number {
     return this.db.prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE room_id = ? AND thread_id IS NULL AND author_kind != 'system' AND seq > ?").get<{ c: number }>(roomId, seq)?.c ?? 0;
@@ -334,7 +364,7 @@ export class ChatRoomStore {
   finishJob(id: string, status: 'done' | 'failed' | 'cancelled'): void { this.db.prepare('UPDATE chat_jobs SET status = ?, finished_at = ? WHERE id = ?').run(status, Date.now(), id); }
 
   deleteRoom(roomId: string): void {
-    for (const t of ['chat_messages', 'chat_participants', 'chat_reads', 'chat_jobs']) this.db.prepare(`DELETE FROM ${t} WHERE room_id = ?`).run(roomId);
+    for (const t of ['chat_messages', 'chat_participants', 'chat_reads', 'chat_jobs', 'chat_reactions']) this.db.prepare(`DELETE FROM ${t} WHERE room_id = ?`).run(roomId);
     this.db.prepare("DELETE FROM chat_rooms WHERE id = ? AND kind = 'room'").run(roomId);
   }
 }
