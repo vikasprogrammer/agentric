@@ -394,7 +394,7 @@ Key modules:
   `mirror.ts` (`MirroredMemoryProvider`) which copies every write into that table — recall goes to the
   upgraded store, the self-learning loop keeps working. The `sqlite` backend IS the table (no wrap).
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
-  **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 71 always-on tools
+  **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 73 always-on tools
   + 13 conditional (chat-reply / egress / media / multi-org `github_token`, each exposed only when its
   env flag is set; full list in `docs/agent-mcp-tools.md`). Memory: `recall`/`remember`/`revise`/`forget` (recall returns each memory's id, the
   handle for revise/forget). Episodic self-query (the run-history companion to semantic memory):
@@ -409,7 +409,9 @@ Key modules:
   Both return the console `url` (`TerminalManager.sessionUrl`): the sessions route's detail is the TMUX name
   `aos-<id>`, so an agent-built `#/sessions/ses_…` used to land on a blank pane (the console now rewrites
   that form too). KB:
-  `kb_search`/`kb_read`/`kb_write`/`kb_history`/`kb_revert`. Operator/inbox:
+  `kb_search`/`kb_read`/`kb_write`/`kb_edit`/`kb_history`/`kb_revert` (`kb_edit` patches a page — anchored
+  edits / append-under-heading — so a small change to a big page never means retyping it; `kb_write` takes
+  `file` and refuses a rewrite that deletes most of a page; planner in `src/state/kb-edit.ts`). Operator/inbox:
   `ask`/`check_inbox`/`report`/`update`/`notify`/`publish`/`library_list` (session cards are
   **owner-scoped** — addressed to the run's `run_as`/spawner via the `sessionOwner` audience — so the
   Inbox default `mine` view isn't flooded; `notify({to,message})` is the escape hatch to loop in ONE
@@ -541,7 +543,7 @@ Key modules:
 - `src/state/kb.ts` — the **Knowledge Base plane** (`os.kb`): the shared, tenant-wide *living* wiki agents
   + humans co-author. Markdown on disk (`<home>/kb/<section>/<slug>.md`) + SQLite/FTS mirror, full
   **revision chain + revert**, auto-apply + audit (no gate). Agent tools `kb_search`/`kb_read`/`kb_write`/
-  `kb_history`/`kb_revert`; console **Knowledge** page. See `docs/knowledge-base-plan.md`.
+  `kb_edit`/`kb_history`/`kb_revert`; console **Knowledge** page. See `docs/knowledge-base-plan.md`.
 - `src/edge/direct-messages.ts` + `src/state/chat-rooms.ts` — **Chat** (`#/chat`, `web/src/messages.tsx`; the console label — it was "Messages" until v0.494.0, and the code still says so):
   DM an agent like a teammate. A ROOM owns its messages (`chat_rooms`/`chat_messages`/`chat_reads`); the
   governed session behind it is plumbing — warm-delivered, cold-resumed, or silently replaced with a recap

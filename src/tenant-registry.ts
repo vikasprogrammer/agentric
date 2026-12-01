@@ -800,8 +800,16 @@ function maybeHoldDelegate(tm: TerminalManager, os: AgentOS, notice: TaskNotice)
   const t = notice.task;
   if (t.status !== 'blocked' && t.status !== 'cancelled') return;
   if (!t.lastSessionId) return;
-  if (notice.by === t.assignee) return;               // the delegate parked itself — it already knows
   if (!tm.reachable(t.lastSessionId)) return;         // nothing running to interrupt (the PANE, not the row)
+  // A headless task with criteria runs under `/goal`, whose evaluator re-prompts at every stop until the
+  // condition holds — which a parked task never will. End the goal whoever parked it (the agent itself
+  // included). The prompt's stand-down clause covers the same ground from the evaluator's side.
+  const underGoal = !!t.criteria && t.mode !== 'interactive';
+  if (notice.by === t.assignee) {                     // the delegate parked itself — it already knows
+    if (underGoal) tm.clearSessionGoal(t.lastSessionId, notice.by);
+    return;
+  }
+  if (underGoal) tm.clearSessionGoal(t.lastSessionId, notice.by);
   const note = os.tasks.latestNote(t.id) || '(no reason given)';
   const who = notice.by.startsWith('agent:') ? notice.by.slice('agent:'.length) : (os.team.getMember(notice.by)?.name ?? 'a teammate');
   const verb = t.status === 'cancelled' ? 'CANCELLED' : 'put on HOLD';

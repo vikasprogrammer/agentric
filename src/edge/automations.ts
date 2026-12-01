@@ -525,8 +525,14 @@ export function buildTaskPrompt(
 ): string {
   const history = priorRunsBlock(t.id, opts.priorRuns);
   const buildBase = (converging: boolean) => {
+    // Under `/goal` the evaluator re-prompts at every stop until the condition holds — and this whole base
+    // is part of the condition. Without the stand-down clause a task parked on HOLD (by a manager, or by
+    // the agent itself) could never satisfy it, so the evaluator kept re-prompting a dozen-plus times until
+    // a human cleared the goal by hand (globex, tsk_71b703ea, 2026-12-01). `maybeHoldDelegate` also sends
+    // `/goal clear`; this clause is what makes the evaluator agree even before that keystroke lands.
     const close = converging
-      ? `When you have satisfied the goal above, call task_update({ id: "${t.id}", status: "done", note: "<what you did>" }) in that same turn.\n`
+      ? `When you have satisfied the goal above, call task_update({ id: "${t.id}", status: "done", note: "<what you did>" }) in that same turn.\n` +
+        `The goal is ALSO finished — stop working and end your turn — once this task is blocked, put on HOLD or cancelled, whether you set that with task_update or a teammate's hold/cancel message tells you so.\n`
       : `When finished, call task_update({ id: "${t.id}", status: "done", note: "<what you did>" }).\n`;
     // Resuming your OWN transcript: the full task context and everything you already did is above in this
     // same conversation, so re-stating the body would just be noise — orient to "continue and finish".

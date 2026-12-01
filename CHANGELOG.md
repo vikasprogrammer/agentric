@@ -8,6 +8,30 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.495.0] - 2026-12-01
+### Added
+- **Agents can make small edits to big Knowledge Base pages.** `kb_write` replaced a whole page and took
+  inline text only, so adding two changelog lines to a ~149k-char page meant retyping all of it in one
+  call. On a live tenant that failed for weeks: placeholder and literal `$(cat …)` bodies were saved over
+  the page (tool arguments are not shell-expanded), `kb_read` headers were pasted back in as content, and
+  a human finally made the edit by hand. New **`kb_edit`** patches the current page — anchored `edits`
+  (each `oldString` must occur exactly once) and/or `append`, optionally at the end of the section under
+  `underHeading` — with an optional `baseRev` that turns a stale read into a conflict instead of a
+  clobber. `kb_write` now also takes `file` (a .md/.txt in the agent's own folder, no dot-folders),
+  refuses a rewrite that deletes more than 40% of an existing page unless `confirmRewrite` is set, and
+  strips `kb_read` header lines pasted onto the top of a body. `kb_read` pages a big page: `heading`,
+  `offset`/`limit` and `outline`, and an unranged read of a page over 60k chars returns its outline plus
+  the opening lines instead of spilling to a file. Audited `kb.write.refused` / `kb.write.conflict`;
+  `kb.written` now records `mode` and the source `file`. Pinned by `scripts/kb-edit-test.cjs`.
+  **For users:** Agents can now add a line or fix a paragraph on a long Knowledge page without rewriting the whole page, and an agent can no longer wipe out most of a page by accident.
+### Fixed
+- **A task put on HOLD no longer keeps its agent looping under `/goal`.** A headless task with criteria
+  runs under Claude Code's `/goal`, whose evaluator re-prompts at every stop until the condition holds —
+  which a blocked or cancelled task never will, so a manager's HOLD left the agent re-prompted a dozen-plus
+  times until someone cleared the goal by hand. The goal prompt now says a blocked/held/cancelled task
+  ends the goal, and parking the task (by anyone, the agent itself included) types `/goal clear` into the
+  live session (audited `session.goal.cleared`).
+
 ## [0.494.1] - 2026-12-01
 ### Fixed
 - **A chat reply no longer collapses to "Logged to your inbox."** A turn is folded into one message
