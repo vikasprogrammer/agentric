@@ -831,6 +831,21 @@ console.log('\n\x1b[1m14c) notifications: mentions, levels, and who gets pinged 
   dms.roomSend(A, rid, '@dave are you there?');
   assert(pings.length === before, 'a muted room never pings, even on a mention');
   assert(dms.setNotify(aos.team.getMember(bob.id), rid, 'mute').ok === false, 'you cannot set a level on a room you are not in');
+  // folding: a sign-off after the answer must not replace the answer
+  {
+    const { foldReply } = require(path.join(ROOT, 'dist/edge/direct-messages.js'));
+    const say = (text) => ({ kind: 'assistant', text, ts: 1 });
+    const act = (label) => ({ kind: 'activity', label, status: 'ok', ts: 1 });
+    const long = 'Measured against the list, the gaps are in five places. '.repeat(10).trim();
+    const f1 = foldReply([act('Ran a command'), say(long), act('Posted an update'), say('Logged to your inbox.')]);
+    assert(f1.body === long + '\n\nLogged to your inbox.' && f1.steps.every((x) => x.t === 'do') && f1.steps.length === 2, 'an answer followed by a report and a one-line sign-off is shown as the answer', f1.body.slice(-60));
+    const f2 = foldReply([say(long), ...Array.from({ length: 8 }, () => act('Ran a command')), say('Done.')]);
+    assert(f2.body === 'Done.' && f2.steps.some((x) => x.t === 'say'), 'an up-front plan followed by real work is still narration');
+    const f3 = foldReply([say('Checking the numbers.'), act('Ran a command'), say('All good.')]);
+    assert(f3.body === 'All good.', 'a short line before a short line changes nothing');
+    const f4 = foldReply([say(long), act('Posted an update'), say(long + ' And more.')]);
+    assert(f4.body === long + ' And more.', 'a long final answer stands alone');
+  }
   // reactions — an acknowledgement, not a turn
   {
     const rr = dms.createRoom(A, { name: 'reacts', members: [C.id, D.id], agents: [] }).id;

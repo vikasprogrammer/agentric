@@ -1750,16 +1750,41 @@ export function splitActions(text: string): { body: string; actions?: string[] }
   return actions.length && body ? { body, actions } : { body: text };
 }
 
-/** Collapse one agent turn into a message: the LAST prose is what was said; the rest is how it got there. */
-function foldReply(turns: ChatTurn[]): { body: string; steps: ChatStep[]; at: number; art?: string[]; ent?: string[] } | null {
+/** A closing line this short is a sign-off, not an answer … */
+const SIGNOFF_CHARS = 160;
+/** … when the prose just before it is this long … */
+const ANSWER_CHARS = 400;
+/** … and no more than this many tool calls sit between them (answer → `report` → "Logged to your inbox."). */
+const SIGNOFF_GAP = 3;
+
+/**
+ * Collapse one agent turn into a message: the LAST prose is what was said; the rest is how it got there.
+ *
+ * One exception, taken from live conversations: an agent that writes its whole answer, files a `report`,
+ * then closes with "Logged to your inbox." has its ANSWER as the second-to-last prose. Taking the last
+ * line alone showed the person a pointer to somewhere else and buried the answer in a step clipped to
+ * `STEP_CHARS`. So a short closing line directly after a long one keeps both, answer first. Deliberately
+ * narrow — an up-front plan followed by twenty tool calls and "Done." is still narration.
+ */
+export function foldReply(turns: ChatTurn[]): { body: string; steps: ChatStep[]; at: number; art?: string[]; ent?: string[] } | null {
   let lastSay = -1;
   for (let k = turns.length - 1; k >= 0; k--) { const t = turns[k]; if (t.kind === 'assistant' && t.text.trim()) { lastSay = k; break; } }
   if (lastSay < 0) return null; // tool calls with nothing said — nothing to show as a message
   const reply = turns[lastSay];
+  let answer = -1;
+  if ((reply as { text: string }).text.trim().length <= SIGNOFF_CHARS) {
+    let gap = 0;
+    for (let k = lastSay - 1; k >= 0 && gap <= SIGNOFF_GAP; k--) {
+      const t = turns[k];
+      if (t.kind === 'activity') { gap++; continue; }
+      if (t.kind === 'assistant' && t.text.trim()) { if (t.text.trim().length >= ANSWER_CHARS) answer = k; break; }
+    }
+  }
   const art = [...new Set(turns.flatMap((t) => (t.kind === 'activity' && t.status === 'ok' ? t.artifactIds ?? [] : [])))];
   // What the turn created or changed: tasks / goals / bets by id, KB pages by `kb:<section>/<slug>`.
   const ent = [...new Set(turns.flatMap((t) => (t.kind === 'activity' && t.status === 'ok' ? [...(t.entityIds ?? []), ...(t.kbRefs ?? []).map((k) => `kb:${k.section}/${k.slug}`)] : [])))];
-  return { body: (reply as { text: string }).text.trim(), steps: stepsOf(turns.filter((_, k) => k !== lastSay)), at: reply.ts || Date.now(), art: art.length ? art : undefined, ent: ent.length ? ent : undefined };
+  const said = (k: number) => (turns[k] as { text: string }).text.trim();
+  return { body: answer >= 0 ? `${said(answer)}\n\n${said(lastSay)}` : said(lastSay), steps: stepsOf(turns.filter((_, k) => k !== lastSay && k !== answer)), at: reply.ts || Date.now(), art: art.length ? art : undefined, ent: ent.length ? ent : undefined };
 }
 
 function stepsOf(turns: ChatTurn[]): ChatStep[] {
