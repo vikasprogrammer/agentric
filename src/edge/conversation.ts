@@ -266,7 +266,7 @@ function friendlyTool(name: string, input: Record<string, unknown>): { label: st
   if (/^slack_/.test(bare)) return { label: 'Sent a Slack message', detail: clip(input.text ?? input.message ?? input.channel) };
   if (/^discord_/.test(bare)) return { label: 'Sent a Discord message', detail: clip(input.content ?? input.message) };
   if (/^(remember|recall|revise|forget)$/.test(bare)) return { label: 'Used its memory' };
-  if (bare === 'kb_write') return { label: 'Updated the knowledge base', detail: clip(input.title ?? input.slug) };
+  if (bare === 'kb_write' || bare === 'kb_edit') return { label: 'Updated the knowledge base', detail: clip(input.title ?? input.slug) };
   if (/^kb_/.test(bare)) return { label: 'Used the knowledge base', detail: clip(input.query ?? input.slug ?? input.title) };
   if (/^task_/.test(bare)) return { label: 'Updated the task board', detail: clip(input.title) };
   if (bare === 'app_create') return { label: 'Built an app', detail: clip(input.name ?? input.id) };
@@ -296,7 +296,7 @@ export function extractEntityIds(text: string): string[] { return [...new Set(te
  *  keys (section/slug, app id) live in the input, so unlike artifact ids we needn't parse the result text.
  *  Attached to the activity card at tool_use time and cleared if the tool_result comes back an error. */
 function refsFromInput(bare: string, input: Record<string, unknown>): { kbRefs?: { section: string; slug: string }[]; appIds?: string[] } {
-  if (bare === 'kb_write') {
+  if (bare === 'kb_write' || bare === 'kb_edit') {
     const section = typeof input.section === 'string' ? input.section.trim() : '';
     const slug = typeof input.slug === 'string' ? input.slug.trim() : '';
     if (section && slug) return { kbRefs: [{ section, slug }] };

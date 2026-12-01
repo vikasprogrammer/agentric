@@ -12,6 +12,7 @@
  * transport), and uses the global `fetch`. Spawned by claude with AOS_URL/SESSION/AGENT in env.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { kbOutline, kbSection } from '../state/kb-edit';
 
 const AOS_URL = (process.env.AOS_URL || 'http://127.0.0.1:3010').replace(/\/$/, '');
 // The base for absolute console deep-links agents hand to a human. Prefer AOS_PUBLIC_URL — the tenant's
@@ -502,7 +503,12 @@ const TOOLS = [
   },
   {
     name: 'kb_read',
-    description: 'Open a knowledge-base page by section + slug (from kb_search results) and read its full markdown.',
+    description:
+      'Open a knowledge-base page by section + slug (from kb_search results) and read its markdown. A big page ' +
+      'comes back as an outline (headings with line numbers) plus its opening lines — then read just the part ' +
+      'you need with `heading` (one section) or `offset`/`limit` (a line range). The lines above the body ' +
+      'fence are tool output, not page content: never paste them back into kb_write. To change part of a ' +
+      'page, use kb_edit rather than rewriting it.',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -510,6 +516,10 @@ const TOOLS = [
       properties: {
         section: { type: 'string', description: 'The page\'s section (folder path), e.g. "engineering" or "engineering/backend".' },
         slug: { type: 'string', description: 'The page\'s slug, e.g. "deploy-runbook".' },
+        heading: { type: 'string', description: 'Optional: return only the section under this heading (text, without the #s).' },
+        offset: { type: 'number', minimum: 1, description: 'Optional: first line to return (1-based).' },
+        limit: { type: 'number', minimum: 1, maximum: 5000, description: 'Optional: how many lines to return (default 400 when offset is set).' },
+        outline: { type: 'boolean', description: 'Optional: return only the heading outline with line numbers.' },
       },
       required: ['section', 'slug'],
     },
@@ -517,10 +527,14 @@ const TOOLS = [
   {
     name: 'kb_write',
     description:
-      'Create or update a KNOWLEDGE-BASE page — durable, company-wide knowledge others reuse (a runbook, a ' +
-      'decision + rationale, a convention, an established fact). Search first (kb_search) and edit in place ' +
-      'rather than duplicate; changes are versioned and revertable. Shared canonical knowledge, NOT private ' +
-      'run notes (use remember for those).',
+      'Create a KNOWLEDGE-BASE page, or replace one wholesale — durable, company-wide knowledge others reuse (a ' +
+      'runbook, a decision + rationale, a convention, an established fact). Search first (kb_search) and edit ' +
+      'in place rather than duplicate; changes are versioned and revertable. To change PART of an existing page ' +
+      '(add a line, fix a paragraph, append a changelog entry) use kb_edit instead — it sends only the change. ' +
+      'For a long body, write it to a .md file in your working folder and pass `file` (arguments are NOT ' +
+      'shell-expanded: `$(cat x)` would be saved literally). A replacement that deletes most of an existing ' +
+      'page is refused unless confirmRewrite is true. Shared canonical knowledge, NOT private run notes (use ' +
+      'remember for those).',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -528,11 +542,45 @@ const TOOLS = [
         section: { type: 'string', description: 'Section/folder path, e.g. "engineering" or "engineering/backend" (lowercased, url-safe; nest sub-folders with "/"). Reuse an existing folder (kb_search lists them) rather than inventing a new one.' },
         slug: { type: 'string', description: 'Page slug, e.g. "deploy-runbook" (identifies the page; created if absent).' },
         title: { type: 'string', description: 'Human title (required when creating a new page).' },
-        body: { type: 'string', description: 'The full page markdown. Link related pages with [[section/slug]].' },
+        body: { type: 'string', description: 'The full page markdown. Link related pages with [[section/slug]]. Pass this OR file.' },
+        file: { type: 'string', description: 'Path to a .md/.markdown/.txt file inside your working folder whose contents become the full page. Pass this OR body.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Short labels for search/grouping.' },
         summary: { type: 'string', description: 'One line: what changed (stored on the revision).' },
+        baseRev: { type: 'number', minimum: 0, description: 'Optional: the rev you read (from kb_read). If the page has moved on since, the write is refused as a conflict instead of clobbering someone else\'s edit.' },
+        confirmRewrite: { type: 'boolean', description: 'Set true only when you deliberately mean to delete most of an existing page.' },
       },
-      required: ['section', 'slug', 'body'],
+      required: ['section', 'slug'],
+    },
+  },
+  {
+    name: 'kb_edit',
+    description:
+      'Make a SMALL change to an existing knowledge-base page without resending it: anchored replacements ' +
+      '(`edits`, each oldString must appear exactly once — copy it from kb_read, whitespace counts) and/or ' +
+      '`append` text at the end of the page or at the end of the section under `underHeading` (e.g. add a ' +
+      'changelog line under "Changelog"). Works on pages of any size. Versioned and revertable like kb_write.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        section: { type: 'string', description: 'The page\'s section (folder path).' },
+        slug: { type: 'string', description: 'The page\'s slug.' },
+        edits: {
+          type: 'array',
+          description: 'Replacements applied in order. Each oldString must occur exactly once on the page.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { oldString: { type: 'string' }, newString: { type: 'string' } },
+            required: ['oldString', 'newString'],
+          },
+        },
+        append: { type: 'string', description: 'Markdown to add — at the end of the page, or at the end of the underHeading section.' },
+        underHeading: { type: 'string', description: 'Optional: heading text (without #s) whose section the append goes at the end of.' },
+        baseRev: { type: 'number', minimum: 0, description: 'Optional: the rev you read; a mismatch is refused as a conflict.' },
+        summary: { type: 'string', description: 'One line: what changed (stored on the revision).' },
+      },
+      required: ['section', 'slug'],
     },
   },
   {
@@ -2740,6 +2788,11 @@ async function kbSearch(args: Record<string, unknown>): Promise<string> {
     .join('\n') + '\n(Use kb_read with a section + slug to open a page.)' + folders;
 }
 
+/** Above this many chars an unranged kb_read returns the outline + opening lines instead of the whole page
+ *  (Claude Code spills an MCP result over ~25k tokens to a file, which then has to be read in chunks). */
+const KB_READ_FULL_MAX = 60_000;
+const KB_READ_HEAD_LINES = 150;
+
 async function kbRead(args: Record<string, unknown>): Promise<string> {
   const u = new URL(AOS_URL + '/api/kb/read');
   u.searchParams.set('session', SESSION);
@@ -2750,24 +2803,87 @@ async function kbRead(args: Record<string, unknown>): Promise<string> {
   const data = (await res.json()) as { page?: KbPageLite };
   const p = data.page;
   if (!p) return 'Page not found.';
-  return `# ${p.title}  (${p.section}/${p.slug}, rev ${p.rev})\n${kbLink(p.section, p.slug)}\n${p.tags?.length ? `tags: ${p.tags.join(', ')}\n` : ''}\n${p.body ?? ''}`;
+  const body = p.body ?? '';
+  const lines = body.split('\n');
+  // Header lines are tool output — the fence marks where page content starts, and the server strips
+  // these lines if they are ever pasted back into kb_write.
+  const header = (part: string) =>
+    `[kb page ${p.section}/${p.slug} · rev ${p.rev} · "${p.title}"${p.tags?.length ? ` · tags: ${p.tags.join(', ')}` : ''} · ${lines.length} lines, ${body.length} chars]\n` +
+    `${kbLink(p.section, p.slug)}\n` +
+    `──── ${part} — content starts below this line ────\n`;
+  const outlineText = () => {
+    const o = kbOutline(body);
+    return o.length ? o.map((h) => `${'  '.repeat(h.level - 1)}L${h.line}  ${'#'.repeat(h.level)} ${h.text}`).join('\n') : '(no headings)';
+  };
+  if (args.outline === true) return header('outline (not content)') + outlineText();
+  if (typeof args.heading === 'string' && args.heading.trim()) {
+    const sec = kbSection(body, args.heading);
+    if ('error' in sec) return header('outline (not content)') + `${sec.error}. Headings:\n` + outlineText();
+    return header(`section "${args.heading.trim()}" from line ${sec.startLine}`) + sec.text;
+  }
+  if (typeof args.offset === 'number' || typeof args.limit === 'number') {
+    const start = Math.max(1, Math.floor(typeof args.offset === 'number' ? args.offset : 1));
+    const n = Math.max(1, Math.floor(typeof args.limit === 'number' ? args.limit : 400));
+    const slice = lines.slice(start - 1, start - 1 + n);
+    const end = start - 1 + slice.length;
+    const more = end < lines.length ? `\n──── more: lines ${end + 1}–${lines.length} (kb_read offset: ${end + 1}) ────` : '';
+    return header(`lines ${start}–${end} of ${lines.length}`) + slice.join('\n') + more;
+  }
+  if (body.length > KB_READ_FULL_MAX) {
+    return header(`page is large: outline + lines 1–${Math.min(KB_READ_HEAD_LINES, lines.length)}`) +
+      `Outline (line numbers for offset):\n${outlineText()}\n\n` +
+      `Read a part with kb_read({ heading }) or kb_read({ offset, limit }). Change it with kb_edit — never rewrite a page this size.\n` +
+      `──── lines 1–${Math.min(KB_READ_HEAD_LINES, lines.length)} ────\n` +
+      lines.slice(0, KB_READ_HEAD_LINES).join('\n');
+  }
+  return header('page body') + body;
 }
 
-async function kbWrite(args: Record<string, unknown>): Promise<string> {
-  if (!args.section || !args.slug || args.body === undefined) return 'kb_write needs a section, a slug, and a body.';
+type KbWriteResp = { ok?: boolean; section?: string; slug?: string; rev?: number; mode?: string; chars?: number; notes?: string[]; error?: string; conflict?: boolean };
+
+async function kbPost(payload: Record<string, unknown>): Promise<KbWriteResp> {
   const res = await fetch(AOS_URL + '/api/kb/write', {
     method: 'POST',
     headers: H({ 'content-type': 'application/json' }),
-    body: JSON.stringify({
-      session: SESSION, section: String(args.section), slug: String(args.slug),
-      title: args.title !== undefined ? String(args.title) : undefined, body: String(args.body),
-      tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
-      summary: args.summary !== undefined ? String(args.summary) : undefined,
-    }),
+    body: JSON.stringify({ session: SESSION, ...payload }),
   });
-  const data = (await res.json()) as { ok?: boolean; section?: string; slug?: string; rev?: number; error?: string };
-  if (!data.ok) return `Could not write the page: ${data.error ?? 'unknown error'}`;
-  return `Saved ${data.section}/${data.slug} (rev ${data.rev}). The change is versioned — any edit is revertable.\nOpen it: ${kbLink(data.section!, data.slug!)}`;
+  return (await res.json()) as KbWriteResp;
+}
+
+function kbSaved(d: KbWriteResp): string {
+  const notes = d.notes?.length ? `\nNote: ${d.notes.join('; ')}.` : '';
+  return `Saved ${d.section}/${d.slug} (rev ${d.rev}, ${d.chars} chars). The change is versioned — any edit is revertable.${notes}\nOpen it: ${kbLink(d.section!, d.slug!)}`;
+}
+
+async function kbWrite(args: Record<string, unknown>): Promise<string> {
+  const hasFile = typeof args.file === 'string' && args.file.trim() !== '';
+  if (!args.section || !args.slug || (args.body === undefined && !hasFile)) return 'kb_write needs a section, a slug, and a body (or a file). To change part of a page, use kb_edit.';
+  const d = await kbPost({
+    section: String(args.section), slug: String(args.slug),
+    title: args.title !== undefined ? String(args.title) : undefined,
+    body: args.body !== undefined ? String(args.body) : undefined,
+    file: hasFile ? String(args.file) : undefined,
+    tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+    summary: args.summary !== undefined ? String(args.summary) : undefined,
+    baseRev: typeof args.baseRev === 'number' ? args.baseRev : undefined,
+    confirmRewrite: args.confirmRewrite === true ? true : undefined,
+  });
+  if (!d.ok) return `Could not write the page: ${d.error ?? 'unknown error'}`;
+  return kbSaved(d);
+}
+
+async function kbEdit(args: Record<string, unknown>): Promise<string> {
+  if (!args.section || !args.slug) return 'kb_edit needs a section and a slug.';
+  if (args.edits === undefined && (typeof args.append !== 'string' || !args.append.trim())) return 'kb_edit needs edits and/or append.';
+  const d = await kbPost({
+    section: String(args.section), slug: String(args.slug),
+    edits: args.edits, append: typeof args.append === 'string' ? args.append : undefined,
+    underHeading: typeof args.underHeading === 'string' ? args.underHeading : undefined,
+    baseRev: typeof args.baseRev === 'number' ? args.baseRev : undefined,
+    summary: args.summary !== undefined ? String(args.summary) : undefined,
+  });
+  if (!d.ok) return `Could not edit the page: ${d.error ?? 'unknown error'}${d.conflict ? '' : ' — nothing was changed.'}`;
+  return kbSaved(d);
 }
 
 interface KbRevLite { rev: number; author: string; summary?: string; title: string; createdAt: number }
@@ -4009,6 +4125,7 @@ async function handle(req: JsonRpc): Promise<void> {
         : name === 'kb_search' ? await kbSearch(args)
         : name === 'kb_read' ? await kbRead(args)
         : name === 'kb_write' ? await kbWrite(args)
+        : name === 'kb_edit' ? await kbEdit(args)
         : name === 'kb_history' ? await kbHistory(args)
         : name === 'kb_revert' ? await kbRevert(args)
         : name === 'ask_human' || name === 'ask' ? await ask(args)

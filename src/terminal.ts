@@ -6860,6 +6860,24 @@ export class TerminalManager {
     return { reloaded };
   }
 
+  /**
+   * End a live session's `/goal` early by typing `/goal clear` into its pane — for a task that was parked
+   * (blocked/HOLD/cancelled), where the convergence condition can no longer be met and the evaluator would
+   * otherwise re-prompt at every stop. Not a model turn (a slash command), so it doesn't mark the session
+   * busy. A mid-turn claude queues it and runs it at the turn boundary; on a claude without `/goal`, or a
+   * session with no goal, it is a no-op. Returns whether the keystrokes were delivered.
+   */
+  clearSessionGoal(sessionId: string, by: string): boolean {
+    if (!claudeSupportsGoal()) return false;
+    const row = this.db.prepare('SELECT agent, tmux, run_as, spawned_by FROM term_sessions WHERE id = ?')
+      .get<{ agent: string; tmux: string; run_as: string | null; spawned_by: string | null }>(sessionId);
+    if (!row || !this.reachable(sessionId) || this.launching.has(sessionId)) return false;
+    this.noteServerText(sessionId, '/goal clear');
+    const ok = this.backend.injectText(this.spaceFor(row.run_as ?? row.spawned_by), row.tmux, '/goal clear', true);
+    this.audit(sessionId, row.agent, 'session.goal.cleared', { by, delivered: ok });
+    return ok;
+  }
+
   say(sessionId: string, body: string): void {
     const s = this.db.prepare('SELECT agent FROM term_sessions WHERE id = ?').get<{ agent: string }>(sessionId);
     if (!s) return;

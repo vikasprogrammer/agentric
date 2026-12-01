@@ -98,6 +98,7 @@ import { Improver, proposalSlug, IMPROVER_ID } from './edge/improver';
 import { planMemoryCleanup, applyMemoryCleanup, cleanupOpts } from './edge/memory-cleanup';
 import { SkillScout, SCOUT_ID } from './edge/skill-scout';
 import { planKbTidy, applyKbTidy } from './edge/kb-tidy';
+import { planKbWrite, readKbSourceFile } from './state/kb-edit';
 import { planTaskReconcile, applyTaskReconcile } from './edge/task-reconcile';
 import { planTaskHygiene, applyTaskHygiene } from './edge/task-hygiene';
 import { planLibraryTidy, applyLibraryTidy } from './edge/library-tidy';
@@ -2132,22 +2133,43 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (page) os.kb.recordRead(page.id); // an agent opened it — bump the fetch counter (auto-archive signal)
     return sendJson(res, page ? 200 : 404, page ? { page } : { error: 'page not found' });
   }
+  // One route for both write shapes: `kb_write` (body | file → full replacement, shrink-guarded) and
+  // `kb_edit` (edits/append → a patch against the CURRENT page). Planned in `state/kb-edit.ts`.
   if (method === 'POST' && p === '/api/kb/write') {
     const b = await readBody(req);
     const session = String(b.session || '');
     const agent = tm.sessionAgent(session);
     if (!agent) return sendJson(res, 404, { error: 'unknown session' });
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
-    if (!b.section || !b.slug || b.body === undefined) return sendJson(res, 400, { error: 'section, slug and body are required' });
+    if (!b.section || !b.slug) return sendJson(res, 400, { error: 'section and slug are required' });
     try {
+      let body: unknown = b.body;
+      let fromFile: string | undefined;
+      if (b.file !== undefined && b.file !== null && String(b.file).trim()) {
+        if (body !== undefined && body !== null) return sendJson(res, 200, { ok: false, error: 'pass either body or file, not both' });
+        const dir = os.agents.get(agent)?.dir;
+        if (!dir) return sendJson(res, 200, { ok: false, error: 'agent has no working folder' });
+        const f = readKbSourceFile(dir, String(b.file));
+        if (!f.ok) return sendJson(res, 200, { ok: false, error: f.error });
+        body = f.body; fromFile = f.rel;
+      }
+      const current = os.kb.read(os.tenant, String(b.section), String(b.slug));
+      const plan = planKbWrite(current ? { body: current.body, rev: current.rev } : null, {
+        body, edits: b.edits, append: b.append, underHeading: b.underHeading, baseRev: b.baseRev, confirmRewrite: b.confirmRewrite,
+      });
+      if (!plan.ok) {
+        if (plan.conflict) os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'kb.write.conflict', data: { section: String(b.section), slug: String(b.slug), baseRev: b.baseRev, rev: current?.rev ?? 0 } });
+        else if (/^refused:/.test(plan.error)) os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'kb.write.refused', data: { section: String(b.section), slug: String(b.slug), rev: current?.rev ?? 0, bytesBefore: current?.body.length ?? 0 } });
+        return sendJson(res, 200, { ok: false, error: plan.error, conflict: plan.conflict ?? false, rev: current?.rev ?? 0 });
+      }
       const page = os.kb.write({
         tenant: os.tenant, section: String(b.section), slug: String(b.slug),
-        title: typeof b.title === 'string' ? b.title : undefined, body: String(b.body),
+        title: typeof b.title === 'string' ? b.title : undefined, body: plan.body,
         tags: Array.isArray(b.tags) ? b.tags.map(String) : undefined,
         summary: typeof b.summary === 'string' ? b.summary : undefined, author: `agent:${agent}`,
       });
-      os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'kb.written', data: { id: page.id, section: page.section, slug: page.slug, rev: page.rev } });
-      return sendJson(res, 200, { ok: true, id: page.id, rev: page.rev, section: page.section, slug: page.slug });
+      os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'kb.written', data: { id: page.id, section: page.section, slug: page.slug, rev: page.rev, mode: plan.mode, bytesBefore: current?.body.length ?? 0, bytesAfter: plan.body.length, ...(fromFile ? { file: fromFile } : {}) } });
+      return sendJson(res, 200, { ok: true, id: page.id, rev: page.rev, section: page.section, slug: page.slug, mode: plan.mode, chars: plan.body.length, notes: plan.notes });
     } catch (e) {
       return sendJson(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
     }
