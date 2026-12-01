@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.494.1] - 2026-12-01
+### Fixed
+- **A chat reply no longer collapses to "Logged to your inbox."** A turn is folded into one message
+  whose body is the LAST prose the agent wrote. An agent that writes its whole answer, files a `report`,
+  then closes with a one-line pointer therefore showed only the pointer, with the answer demoted to a
+  step clipped at 1,500 characters — the person had to ask "can't see this" to get it re-sent.
+  `foldReply` now keeps both when a short closing line (≤160 chars) directly follows a long one (≥400)
+  with at most three tool calls between them. Narrow on purpose: an up-front plan followed by real work
+  and "Done." is still narration. Messages already stored are not rewritten.
+  **For users:** When an agent finishes an answer in Chat and then adds a short closing line, you now see the full answer instead of only that last line.
+
 ## [0.494.0] - 2026-12-01
 ### Added
 - **Reactions on messages, and the page is now called Chat.** People in a conversation can put an emoji
