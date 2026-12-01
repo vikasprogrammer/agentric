@@ -831,6 +831,32 @@ console.log('\n\x1b[1m14c) notifications: mentions, levels, and who gets pinged 
   dms.roomSend(A, rid, '@dave are you there?');
   assert(pings.length === before, 'a muted room never pings, even on a mention');
   assert(dms.setNotify(aos.team.getMember(bob.id), rid, 'mute').ok === false, 'you cannot set a level on a room you are not in');
+  // reactions — an acknowledgement, not a turn
+  {
+    const rr = dms.createRoom(A, { name: 'reacts', members: [C.id, D.id], agents: [] }).id;
+    const msg = dms.roomSend(A, rr, 'shipping at noon').message;
+    dms.roomThread(C, rr, { read: true });
+    const pingsBefore = pings.length;
+    const r1 = dms.react(C, rr, msg.seq, '👍');
+    assert(r1.ok && r1.reactions.length === 1 && r1.reactions[0].n === 1 && r1.reactions[0].mine === true && r1.reactions[0].who.join() === 'You', 'a person can react to a message');
+    dms.react(D, rr, msg.seq, '👍'); dms.react(D, rr, msg.seq, '🎉');
+    const seenA = dms.roomThread(A, rr).messages.find((m) => m.seq === msg.seq).reactions;
+    assert(seenA.length === 2 && seenA[0].emoji === '👍' && seenA[0].n === 2 && !seenA[0].mine && seenA[0].who.join() === 'Carol,Dave' && seenA[1].emoji === '🎉', 'everyone in the room sees who reacted, oldest emoji first', JSON.stringify(seenA));
+    assert(dms.roomThread(C, rr).messages.find((m) => m.seq === msg.seq).reactions[0].mine === true, 'and each viewer sees which are their own');
+    assert(dms.roomList(A).find((r) => r.id === rr).unread === 0 && pings.length === pingsBefore, 'a reaction is never unread and pings nobody');
+    const off = dms.react(C, rr, msg.seq, '👍');
+    assert(off.ok && off.reactions[0].n === 1 && !off.reactions[0].mine, 'tapping it again takes it back');
+    assert(dms.react(C, rr, msg.seq, 'lol').ok === false && dms.react(C, rr, msg.seq, '👍👍').ok === false && dms.react(C, rr, msg.seq, '<b>').ok === false, 'a reaction is one emoji — never text');
+    assert(dms.react(C, rr, msg.seq, '👍🏽').ok && dms.react(C, rr, msg.seq, '❤️').ok, 'a skin tone or a variation selector is still one emoji');
+    assert(dms.react(aos.team.getMember(bob.id), rr, msg.seq, '👍').ok === false, 'someone outside the room cannot react');
+    assert(dms.react(C, rr, 999999, '👍').ok === false, 'nor can anyone react to a message that is not in the conversation');
+    dms.roomSend(C, rr, 'on it', { thread: msg.seq });
+    const reply = dms.roomThread(A, rr, { thread: msg.seq }).threadView.replies[0];
+    dms.react(A, rr, reply.seq, '✅');
+    assert(dms.roomThread(C, rr, { thread: msg.seq }).threadView.replies[0].reactions[0].emoji === '✅', 'a reply in a thread carries reactions too');
+    for (const e of ['😀','😁','😂','🤣','😃','😄','😅','😆','😉','😊','😋','😎','😍','😘','🥰','😗','😙','😚','🙂','🤗','🤩']) dms.react(A, rr, msg.seq, e);
+    assert(dms.roomThread(A, rr).messages.find((m) => m.seq === msg.seq).reactions.length === 20, 'one message holds at most 20 different emoji');
+  }
   // person-to-person: two people, no agent — every message counts
   const dm2 = dms.createRoom(A, { members: [D.id], agents: [] }).id;
   dms.roomSend(A, dm2, 'got a minute?');

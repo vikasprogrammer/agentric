@@ -564,6 +564,15 @@ function migrate(db: Db): void {
       last_read_seq INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (room_id, member_id)
     );
+    -- Emoji reactions: one row per (message, member, emoji). People only — an agent is never woken by one.
+    CREATE TABLE IF NOT EXISTS chat_reactions (
+      room_id    TEXT NOT NULL,
+      seq        INTEGER NOT NULL,
+      member_id  TEXT NOT NULL,
+      emoji      TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (room_id, seq, member_id, emoji)
+    );
 
     -- The deliverables gallery: artifacts agents explicitly publish (a PDF/Markdown/image now;
     -- a multi-file site/app later). Each row is a snapshot copied into <home>/artifacts/<id>/.

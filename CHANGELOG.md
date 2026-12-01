@@ -8,6 +8,19 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.494.0] - 2026-12-01
+### Added
+- **Reactions on messages, and the page is now called Chat.** People in a conversation can put an emoji
+  on any message or thread reply and take it back by tapping it again (`chat_reactions`, one row per
+  message/member/emoji; `POST /api/chat/react`). Every thread read stamps the strip per viewer in one
+  query per page. A reaction is deliberately not a turn: it is never delivered to an agent, never counts
+  as unread and pings nobody. The route takes exactly one emoji (`cleanEmoji`) — never text — and a
+  message holds at most 20 different ones. Separately, the console label **Messages** became **Chat**
+  (nav, page title, the Cockpit launch toggle, automation "Post results to" help, and the two
+  agent-facing strings that named the page). Label only: the `#/chat` route, the `chat_*` tables and the
+  file names are unchanged. Pinned by section 14c of `scripts/direct-messages-test.cjs`.
+  **For users:** Messages is now called Chat, and you can react to any message with an emoji — hover a message and tap the smiley. [Open Chat](#/chat)
+
 ## [0.493.0] - 2026-11-30
 ### Added
 - **Finished sessions are archived automatically by age.** The declutter tile only helped a tenant whose

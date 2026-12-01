@@ -1,6 +1,10 @@
-# Messages — direct messages with agents
+# Chat — direct messages with agents
 
-The console's **Messages** page (`#/chat`) lets a member talk to an agent the way they talk to a
+> The page is labelled **Chat** in the console (it was "Messages" until v0.494.0). Only the label moved:
+> the route (`#/chat`), the tables (`chat_*`), the code (`direct-messages.ts`, `messages.tsx`) and this
+> file's name are unchanged, and the rest of this document still says "Messages" where it means the engine.
+
+The console's **Chat** page (`#/chat`) lets a member talk to an agent the way they talk to a
 teammate: a contact list, one endless conversation per contact, presence, unread counts. No sessions,
 terminals or runs appear on the page.
 
@@ -320,3 +324,17 @@ not a pager), so the owner of a run that reports into a room is no longer DM'd w
 - Reactions, search, inline image previews for attachments.
 - An agent choosing WHERE to reply: a reply always goes where the message it answers was said (thread →
   that thread, main → main). An agent cannot open a thread or move an answer out of one.
+
+## Reactions
+
+Anyone in a conversation can put an emoji on a message (main stream or a thread reply) and take it back
+by tapping it again. `chat_reactions` holds one row per `(room, message, member, emoji)`;
+`POST /api/chat/react { key, seq, emoji }` toggles it, and every thread read stamps `reactions` on its
+messages per viewer (`n`, first names in `who`, `mine`) with one query per page.
+
+- **People only, and never a turn.** A reaction is not delivered to an agent, does not wake one, is not
+  unread and pings nobody — it is an acknowledgement.
+- **One emoji, never text.** `cleanEmoji` accepts a single pictographic grapheme (skin tones and
+  variation selectors included) and nothing else, so nothing typed rides in on this route. A message
+  holds at most `MAX_REACTIONS` (20) different emoji.
+- The page offers eight one-tap emoji; the route accepts any single emoji.
