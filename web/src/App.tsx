@@ -7116,7 +7116,7 @@ const OUTCOME_STYLE: Record<Verdict, { cls: string; label: string }> = {
 const RESOLUTION_ROLE = (status: string | undefined): StatusRole =>
   status === 'approved' || status === 'fulfilled' ? 'ok'
     : status === 'rejected' ? 'failed'
-      : status === 'cancelled' ? 'inactive'
+      : status === 'cancelled' || status === 'superseded' ? 'inactive'
         : 'needsHuman';   // 'open'/'pending' — still yours to decide
 /** The chip a resolved decision card carries. `word` is the type's own verb ("installed", "granted"). */
 function ResolutionChip({ status, word }: { status?: string; word: string }) {
@@ -7695,7 +7695,7 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
       : <Badge variant="outline" className="border-violet-300 px-1.5 py-0 text-[10px] font-normal text-violet-700">review in Automations</Badge>
   } else if (m.type === 'agent.update.proposed') {
     Icon = Pencil; iconCls = 'text-violet-600'; highlight = m.status === 'open'
-    const resolved = m.status === 'approved' ? 'applied' : m.status === 'rejected' ? 'rejected' : ''
+    const resolved = m.status === 'approved' ? 'applied' : m.status === 'rejected' ? 'rejected' : m.status === 'superseded' ? 'replaced by a newer one' : ''
     const tgt = (m.args as { target?: string } | undefined)?.target
     verb = tgt ? `proposed an edit to ${tgt}` : 'proposed an agent edit'; detail = m.body
     badge = resolved
@@ -16509,9 +16509,11 @@ function AgentUpdateProposalsCard({ agentId, onApplied }: { agentId: string; onA
     setTimeout(() => setHint(''), 3000)
   }
   if (!props || props.length === 0) return null // silent for non-owners and when nothing is pending
-  // Two+ cards rewriting the same prompt collide by construction: each holds a FULL replacement, so the
-  // second approval undoes the first. Name that up front rather than letting the reviewer discover it.
+  // A patch card is re-applied to the current prompt on approval, so several of them coexist. A FULL
+  // replacement can't be: it holds the whole prompt as it stood, so approving it after any other prompt edit
+  // undoes that edit. Name that up front rather than letting the reviewer discover it.
   const promptCards = props.filter((pr) => 'claudeMd' in pr.fields).length
+  const replaceCards = props.filter((pr) => 'claudeMd' in pr.fields && !pr.patch).length
   const FIELD_LABEL: Record<string, string> = { description: 'description', claudeMd: 'CLAUDE.md (system prompt)', category: 'category', model: 'model', effort: 'effort', icon: 'icon', examplePrompts: 'starter prompts' }
   return (
     <Card className="border-violet-300 bg-violet-50/40">
@@ -16520,9 +16522,9 @@ function AgentUpdateProposalsCard({ agentId, onApplied }: { agentId: string; onA
           <div className="flex items-center gap-2 text-xs font-medium text-violet-800"><Pencil className="h-3.5 w-3.5" /> Proposed edits from other agents ({props.length})</div>
           {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
         </div>
-        {promptCards > 1 && (
+        {promptCards > 1 && replaceCards > 0 && (
           <div className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-            {promptCards} of these rewrite the CLAUDE.md, and each carries the <em>whole</em> prompt as it stood when proposed. Approving more than one replaces the earlier one’s text. Approve the best, reject the rest, and let their authors redo them against the new prompt.
+            {replaceCards === 1 ? 'One of these replaces' : `${replaceCards} of these replace`} the <em>whole</em> CLAUDE.md as it stood when proposed, so approving it after another prompt edit undoes that edit. Edits written as patches are re-applied to the current prompt and don’t collide.
           </div>
         )}
         {warn && <div className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">⚠ {warn}</div>}
@@ -16535,8 +16537,12 @@ function AgentUpdateProposalsCard({ agentId, onApplied }: { agentId: string; onA
                 <Bot className="h-3 w-3 shrink-0" /><span className="font-medium text-foreground">{pr.agent}</span>
                 <span>· {new Date(pr.createdAt).toLocaleString()}</span>
                 {pr.stale && <Badge variant="outline" className="border-amber-400 px-1.5 py-0 text-[10px] font-normal text-amber-800">out of date</Badge>}
+                {pr.conflict && <Badge variant="outline" className="border-red-400 px-1.5 py-0 text-[10px] font-normal text-red-800">no longer applies</Badge>}
+                {pr.rebased && <Badge variant="outline" className="border-sky-400 px-1.5 py-0 text-[10px] font-normal text-sky-800">updated to current prompt</Badge>}
               </div>
               {pr.stale && <div className="text-[11px] text-amber-800">The CLAUDE.md changed after this was written — applying it replaces that newer text with the “Proposed” side below.</div>}
+              {pr.conflict && <div className="text-[11px] text-red-800">The CLAUDE.md changed after this was written and the edit no longer fits it ({pr.conflict}). Reject it; {pr.agent} can propose it again.</div>}
+              {pr.rebased && <div className="text-[11px] text-sky-800">The CLAUDE.md changed after this was written. The edit has been re-applied to the current text — “Proposed” below is what approving writes, newer changes included.</div>}
               {pr.rationale && <div className="text-sm">{pr.rationale}</div>}
               <div className="flex flex-wrap gap-1">
                 {keys.map((k) => <Badge key={k} variant="outline" className="px-1.5 py-0 text-[10px] font-normal">{FIELD_LABEL[k] ?? k}</Badge>)}
@@ -16558,9 +16564,9 @@ function AgentUpdateProposalsCard({ agentId, onApplied }: { agentId: string; onA
                 </div>
               )}
               <div className="flex items-center gap-2 pt-1">
-                {/* On a stale card the safe move is Reject, so that is the one that carries the weight. */}
-                <Button size="sm" variant={pr.stale ? 'outline' : 'default'} disabled={!!busy} onClick={() => act(pr.id, true)}>Approve & apply</Button>
-                <Button size="sm" variant={pr.stale ? 'default' : 'outline'} disabled={!!busy} onClick={() => act(pr.id, false)}>Reject</Button>
+                {/* On a stale card the safe move is Reject, so that is the one that carries the weight; a conflicting one can't be approved at all. */}
+                <Button size="sm" variant={pr.stale || pr.conflict ? 'outline' : 'default'} disabled={!!busy || !!pr.conflict} onClick={() => act(pr.id, true)}>Approve & apply</Button>
+                <Button size="sm" variant={pr.stale || pr.conflict ? 'default' : 'outline'} disabled={!!busy} onClick={() => act(pr.id, false)}>Reject</Button>
               </div>
             </div>
           )

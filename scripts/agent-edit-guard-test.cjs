@@ -29,7 +29,7 @@ delete process.env.AGENT_OS_SECRET_KEY;
 let pass = 0, fail = 0;
 const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${name}`)) : (fail++, console.log(`  \x1b[31m✗ ${name}\x1b[0m${d !== undefined ? ' — ' + JSON.stringify(d).slice(0, 400) : ''}`));
 
-const { resolveClaudeMd, assessClaudeMdEdit, assessClaudeMdSize, CLAUDE_MD_BUDGET, contentHash } = require(path.join(ROOT, 'dist/state/agent-edit.js'));
+const { resolveClaudeMd, assessClaudeMdEdit, assessClaudeMdSize, CLAUDE_MD_BUDGET, contentHash, rebaseProposal, claudeMdPatchOf } = require(path.join(ROOT, 'dist/state/agent-edit.js'));
 
 const PROMPT = [
   '# Release orchestrator',
@@ -126,6 +126,26 @@ console.log('\n\x1b[1m2b) the size budget — self-improvement only appends\x1b[
   assert(!s4.over && /consolidate/.test(s4.note), 'near the budget a successful edit carries a consolidate note', s4);
   const s5 = assessClaudeMdSize('a', 'small prompt');
   assert(!s5.over && !s5.note, 'a normal-sized prompt gets no note at all', s5);
+}
+
+console.log('\n\x1b[1m2c) rebasing a queued proposal onto a prompt that moved\x1b[0m');
+{
+  // Two cards written against the SAME base; the first is approved, then the second is rebased.
+  const a = { claudeMdAppend: '## Shipping\n\nHand off.' };
+  const b = { claudeMdEdits: [{ oldString: 'Never force-push.', newString: 'Never force-push, ever.' }] };
+  const cardOf = (req) => ({ fields: { claudeMd: resolveClaudeMd(PROMPT, req).text }, baseHash: contentHash(PROMPT), patch: claudeMdPatchOf(req) });
+  const afterA = resolveClaudeMd(PROMPT, a).text;
+  assert(rebaseProposal(PROMPT, cardOf(b)).kind === 'current', 'an unmoved prompt applies the card as written');
+  const rb = rebaseProposal(afterA, cardOf(b));
+  assert(rb.kind === 'rebased' && rb.text.includes('Never force-push, ever.') && rb.text.includes('## Shipping'),
+    'a patch card re-applies on top of the edit that landed first — BOTH survive', rb);
+  const clash = rebaseProposal(resolveClaudeMd(PROMPT, b).text, cardOf({ claudeMdEdits: [{ oldString: 'Never force-push.', newString: 'Do not force-push.' }] }));
+  assert(clash.kind === 'conflict' && /not found/.test(clash.error) && !/agent_get/.test(clash.error),
+    'a patch whose anchor the other edit changed is a conflict, never a guess', clash);
+  const full = rebaseProposal(afterA, { fields: { claudeMd: 'whole new thing' }, baseHash: contentHash(PROMPT) });
+  assert(full.kind === 'stale', 'a full replacement on a moved prompt is still stale (it would revert the newer text)', full);
+  assert(rebaseProposal(afterA, { fields: { description: 'x' }, baseHash: contentHash(PROMPT) }).kind === 'none', 'a card that touches no prompt has nothing to rebase');
+  assert(claudeMdPatchOf({ claudeMd: 'x' }) === undefined && claudeMdPatchOf({}) === undefined, 'only a patch request yields a stored patch');
 }
 
 console.log('\n\x1b[1m3) the self-edit route end to end (agent_get → agent_update)\x1b[0m');
@@ -281,6 +301,74 @@ console.log('\n\x1b[1m3) the self-edit route end to end (agent_get → agent_upd
   const bigProp = tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'a huge addition', claudeMdAppend: 'q'.repeat(CLAUDE_MD_BUDGET) });
   assert(!bigProp.ok && bigProp.overBudget && new RegExp(TARGET).test(bigProp.error), 'a proposal that grows the target past the budget is refused', bigProp);
   assert(tm.openAgentUpdateProposals().length === openBefore2 && !diskOf(TARGET).includes('qqqq'), 'and neither applies nor queues a card');
+
+  console.log('\n\x1b[1m5) two proposals back to back — rebase on approval, newest replaces older\x1b[0m');
+  // Everything below waits for a human, so the approve route is what's under test.
+  aos.settings.setAgentProposalTrust({ minMaturity: 0, autoApplyAt: 0, autoApply: false }, 'test');
+  const EDITOR2 = mk('second-editor', '# Second\n\n## Method\n\nHelp.\n');
+  const session2 = tm.createSession(EDITOR2, 'edit test 2', 'task');
+  const list = () => fetch(base + '/api/agents/proposals', { headers: { cookie } }).then((r) => r.json()).then((j) => j.proposals);
+  const approve = (id) => fetch(base + `/api/agents/proposals/${id}/approve`, { method: 'POST', headers: { cookie } }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
+  const cardFor = async (re) => (await list()).find((c) => re.test(c.rationale || ''));
+
+  // Two agents patch DIFFERENT sections of the same prompt, both against the same base.
+  tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'tighten boundaries', claudeMdEdits: [{ oldString: 'Never force-push.', newString: 'Never force-push, under any circumstances.' }] });
+  tm.proposeAgentUpdate(session2.id, EDITOR2, { id: TARGET, rationale: 'add review rule', claudeMdAppend: '## Review\n\nEvery PR gets a second reader.' });
+  const c1 = await cardFor(/tighten boundaries/), c2 = await cardFor(/add review rule/);
+  assert(c1 && c2 && c1.patch && c2.patch && !c1.stale && !c2.stale, 'both cards are patches, neither out of date yet', { c1, c2 });
+  const a1 = await approve(c1.id);
+  assert(a1.ok && !a1.rebased, 'the first applies as written', a1);
+  const c2now = await cardFor(/add review rule/);
+  assert(c2now.rebased && !c2now.stale && c2now.fields.claudeMd.includes('under any circumstances'),
+    'the second now shows as rebased, its preview including the first edit', c2now);
+  const a2 = await approve(c2.id);
+  assert(a2.ok && a2.rebased && !a2.staleBase && !a2.warning, 'approving the second rebases it — no clobber warning', a2);
+  assert(diskOf(TARGET).includes('under any circumstances') && diskOf(TARGET).includes('## Review') && diskOf(TARGET).includes('## Escalation'),
+    'BOTH edits survive (the bug: the second used to revert the first)', diskOf(TARGET));
+
+  // Two patches to the SAME line: the second can't be rebased, and approving it is refused, not guessed.
+  tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'reword gate', claudeMdEdits: [{ oldString: 'Never skip the test gate.', newString: 'The test gate is mandatory.' }] });
+  tm.proposeAgentUpdate(session2.id, EDITOR2, { id: TARGET, rationale: 'gate wording too', claudeMdEdits: [{ oldString: 'Never skip the test gate.', newString: 'Always run the test gate.' }] });
+  const g1 = await cardFor(/reword gate/), g2 = await cardFor(/gate wording too/);
+  await approve(g1.id);
+  const g2now = await cardFor(/gate wording too/);
+  assert(g2now.conflict && /not found/.test(g2now.conflict), 'a patch whose anchor changed is listed as a conflict', g2now);
+  const beforeConflict = diskOf(TARGET);
+  const ag2 = await approve(g2.id);
+  assert(!ag2.ok && ag2.conflict && /propose it again/.test(ag2.error), 'approving it is refused with a re-propose instruction', ag2);
+  assert(diskOf(TARGET) === beforeConflict, 'and nothing was written');
+  assert((await cardFor(/gate wording too/)), 'the card stays open for the owner to reject');
+  await fetch(base + `/api/agents/proposals/${g2.id}/reject`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
+
+  // A FULL replacement on a moved prompt keeps the old behaviour: it applies, with a warning.
+  const fullBase = diskOf(TARGET);
+  tm.proposeAgentUpdate(session2.id, EDITOR2, { id: TARGET, rationale: 'full rewrite', claudeMd: fullBase + '\n## Tail\n\nend.\n' });
+  tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'small append', claudeMdAppend: '## Note\n\nhi.' });
+  await approve((await cardFor(/small append/)).id);
+  const fr = await cardFor(/full rewrite/);
+  assert(fr.stale && !fr.patch && !fr.rebased, 'a full replacement on a moved prompt is still flagged out of date', fr);
+  const afr = await approve(fr.id);
+  assert(afr.ok && afr.staleBase && afr.warning, 'and still applies with the clobber warning (item 3 left as-is)', afr);
+
+  // Same proposer, same target, twice: the newer card withdraws the older.
+  const p1 = tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'idea one', claudeMdAppend: '## One\n\nfirst idea.' });
+  const p1card = await cardFor(/idea one/);
+  const p2 = tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'idea two', claudeMdAppend: '## Two\n\nsecond idea.' });
+  assert(p1.ok && !p1.superseded, 'the first proposal supersedes nothing', p1);
+  assert(p2.ok && p2.outcome === 'pending_approval' && p2.superseded === 1 && /REPLACES your earlier pending proposal/.test(p2.message),
+    'the second withdraws the first, and says so to the agent', p2);
+  const mine = (await list()).filter((c) => c.agent === EDITOR && c.target === TARGET);
+  assert(mine.length === 1 && /idea two/.test(mine[0].rationale), 'only the newest is left in the review list', mine.map((c) => c.rationale));
+  const row = aos.db.prepare('SELECT status FROM messages WHERE id = ?').get(p1card.id);
+  assert(row.status === 'superseded', 'the older card is marked superseded (the inbox shows "replaced by a newer one")', row);
+  const late = await approve(p1card.id);
+  assert(late.status === 409 && /newer proposal/.test(late.error), 'approving the withdrawn card is refused, pointing at the newer one', late);
+  const dup = tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'idea two again', claudeMdAppend: '## Two\n\nsecond idea.' });
+  assert(!dup.ok && /identical/.test(dup.error), 'an identical re-proposal is still refused, and does not withdraw the pending one', dup);
+  assert((await list()).some((c) => /idea two/.test(c.rationale || '')), 'the pending card survives the refused duplicate');
+  // A different proposer's card for the same target is NOT withdrawn — only your own are.
+  tm.proposeAgentUpdate(session2.id, EDITOR2, { id: TARGET, rationale: 'other agent idea', claudeMdAppend: '## Three\n\nthird.' });
+  assert((await list()).filter((c) => c.target === TARGET).length === 2, "another agent's proposal sits alongside, untouched");
 
   server.close();
   console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m`);

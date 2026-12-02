@@ -161,6 +161,52 @@ export function resolveClaudeMd(current: string, req: ClaudeMdRequest): { ok: tr
   return { ok: true, text };
 }
 
+/** The PATCH half of a CLAUDE.md request, as stored on a review card so it can be re-applied later. */
+export interface ClaudeMdPatch { claudeMdEdits?: ClaudeMdEdit[]; claudeMdAppend?: string }
+
+/**
+ * Extract the patch a request expressed, or `undefined` when it wasn't one (a full `claudeMd` replacement,
+ * or no CLAUDE.md change at all). Call only after {@link resolveClaudeMd} accepted the request, so the shapes
+ * are already validated.
+ */
+export function claudeMdPatchOf(req: ClaudeMdRequest): ClaudeMdPatch | undefined {
+  if (req.claudeMd !== undefined) return undefined;
+  const patch: ClaudeMdPatch = {};
+  if (Array.isArray(req.claudeMdEdits)) {
+    patch.claudeMdEdits = req.claudeMdEdits.map((e) => ({ oldString: String((e as Partial<ClaudeMdEdit>)?.oldString ?? ''), newString: String((e as Partial<ClaudeMdEdit>)?.newString ?? '') }));
+  }
+  if (req.claudeMdAppend !== undefined) patch.claudeMdAppend = String(req.claudeMdAppend ?? '');
+  return patch.claudeMdEdits || patch.claudeMdAppend !== undefined ? patch : undefined;
+}
+
+/** What approving a queued CLAUDE.md proposal would write, given the target's text NOW. */
+export type ProposalRebase =
+  | { kind: 'none' }                       // the card doesn't touch CLAUDE.md
+  | { kind: 'current'; text: string }      // the prompt hasn't moved — the card's text applies as written
+  | { kind: 'rebased'; text: string }      // it moved, and the card's patch re-applied cleanly on top
+  | { kind: 'conflict'; error: string }    // it moved, and the patch no longer applies (its anchor changed)
+  | { kind: 'stale'; text: string };       // it moved, and the card is a full replacement — applying it reverts the newer text
+
+/**
+ * Rebase a queued proposal onto the target's current CLAUDE.md.
+ *
+ * A card's `fields.claudeMd` is the WHOLE prompt, resolved when the agent proposed it. If another edit lands
+ * while the card waits (a second proposal approved first, an owner's own edit), approving the card as written
+ * silently reverts that edit. A card that was expressed as a patch keeps the patch alongside, so it is
+ * re-applied to the CURRENT text instead: two patches to different sections both survive, and a patch whose
+ * anchor the other edit changed is a conflict to re-propose — never a clobber. Only a deliberate full
+ * replacement (or a card written before patches were stored) still comes back `stale`.
+ */
+export function rebaseProposal(current: string, card: { fields: Record<string, unknown>; baseHash?: string; patch?: ClaudeMdPatch }): ProposalRebase {
+  if (!('claudeMd' in card.fields)) return { kind: 'none' };
+  const asWritten = String(card.fields.claudeMd ?? '');
+  if (!card.baseHash || contentHash(current) === card.baseHash) return { kind: 'current', text: asWritten };
+  if (!card.patch) return { kind: 'stale', text: asWritten };
+  const r = resolveClaudeMd(current, card.patch);
+  if (!r.ok) return { kind: 'conflict', error: r.error.replace(/ Read it with agent_get first — your copy is stale\./, '') };
+  return { kind: 'rebased', text: r.text ?? current };
+}
+
 /**
  * Score a CLAUDE.md rewrite for accidental destruction. Deleting most of a prompt, or losing a section
  * heading that was there before, is the single strongest signal of a caller that submitted a FRAGMENT

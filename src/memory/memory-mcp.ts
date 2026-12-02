@@ -1763,6 +1763,10 @@ const TOOLS = [
       "workspace floor the proposal is refused; in the middle it waits in an owner's inbox and changes " +
       'nothing until they approve; at the top it applies IMMEDIATELY with the owner notified afterwards — ' +
       'except that a destructive rewrite or your first-ever edit of that agent always waits for a human. ' +
+      'You get ONE pending proposal per target: a new one withdraws your earlier pending one for that agent, ' +
+      'so put everything you still want into the newest. A patch (claudeMdEdits/claudeMdAppend) is re-applied ' +
+      'to the target\'s prompt as it stands when an owner approves, so it survives other edits landing first; ' +
+      'a full claudeMd does not. ' +
       'The reply states plainly which of those happened; report that, not what you expected.',
     inputSchema: {
       type: 'object',
