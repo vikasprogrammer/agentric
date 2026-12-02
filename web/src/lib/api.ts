@@ -1131,7 +1131,7 @@ export interface Msg {
   agent: string
   title: string
   body: string
-  status: 'open' | 'pending' | 'approved' | 'rejected' | 'answered' | 'cancelled' | 'fulfilled'
+  status: 'open' | 'pending' | 'approved' | 'rejected' | 'answered' | 'cancelled' | 'fulfilled' | 'superseded'
   approvalId?: string
   capability?: string
   args?: unknown
@@ -1254,6 +1254,13 @@ export interface AgentUpdateProposal {
    *  that newer change. Set by the server per card — the reviewer's cue to reject it and let the proposer
    *  redo the edit on the current text. Only ever true for a `claudeMd` proposal. */
   stale?: boolean
+  /** The card was written as a patch (claudeMdEdits/claudeMdAppend), so approving it re-applies the patch to
+   *  the CURRENT prompt rather than writing the text it was resolved to — it can't revert a newer edit. */
+  patch?: boolean
+  /** The prompt moved and the patch re-applied cleanly; `fields.claudeMd` is the rebased text approving writes. */
+  rebased?: boolean
+  /** The prompt moved and the patch no longer applies (its anchor changed) — why. Approving is refused. */
+  conflict?: string
   createdAt: number
 }
 export interface GoalUpdateProposal {
@@ -2331,7 +2338,7 @@ export const api = {
   // `staleBase`/`warning`: the target's CLAUDE.md had moved since this edit was proposed, so applying it
   // replaced that newer text. Surface the warning — it is the only notice the reviewer gets that an earlier
   // approval was just undone (rev is revertable from the agent's History).
-  approveAgentUpdateProposal: (id: string) => call<{ ok: boolean; target?: string; rev?: number; staleBase?: boolean; warning?: string; error?: string }>('POST', `/api/agents/proposals/${id}/approve`),
+  approveAgentUpdateProposal: (id: string) => call<{ ok: boolean; target?: string; rev?: number; staleBase?: boolean; rebased?: boolean; conflict?: boolean; warning?: string; error?: string }>('POST', `/api/agents/proposals/${id}/approve`),
   rejectAgentUpdateProposal: (id: string, note?: string) => call<{ ok: boolean; error?: string }>('POST', `/api/agents/proposals/${id}/reject`, { note }),
   goalUpdateProposals: (goal?: string) => call<{ proposals: GoalUpdateProposal[]; canApprove?: boolean; error?: string }>('GET', '/api/goals/proposals' + (goal ? '?goal=' + encodeURIComponent(goal) : '')),
   approveGoalUpdateProposal: (id: string) => call<{ ok: boolean; goalId?: string; status?: GoalStatus; error?: string }>('POST', `/api/goals/proposals/${id}/approve`),

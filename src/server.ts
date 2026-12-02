@@ -129,7 +129,7 @@ import { MAX_LIVE_BETS, MAX_LIVE_BETS_CEILING, resolveLiveBetCap } from './state
 import { AgentConfigSnapshot } from './state/agent-revisions';
 import { FeedFilter } from './state/feed';
 import { computeAgentStats, computeAgentStat } from './state/agent-stats';
-import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, contentHash, diffStat, manifestToSnapshot, onDiskManifest, readAgentSnapshot, resolveClaudeMd } from './state/agent-edit';
+import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, contentHash, diffStat, manifestToSnapshot, onDiskManifest, readAgentSnapshot, rebaseProposal, resolveClaudeMd } from './state/agent-edit';
 
 /** Sum busy + idle CPU tick counters across all cores (for a sampled utilization %). */
 function cpuTicks(): { idle: number; total: number } {
@@ -3622,19 +3622,28 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   if (method === 'GET' && p === '/api/agents/proposals') {
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
     const target = url.searchParams.get('target') || undefined;
-    // Stamp `stale` on every card whose pinned baseHash no longer matches the target's CLAUDE.md. Several
-    // agents proposing on ONE target is normal (the 10-card cap is per-proposer, and only an identical delta
-    // from the same proposer is deduped), and each card carries a FULL replacement prompt — so approving a
-    // second one silently reverts the first. The approve route already detects that and warns; surfacing it
-    // in the LIST is what lets a reviewer avoid the clobber instead of being told about it afterwards.
+    // Show every card as it would apply NOW. Several agents proposing on ONE target is normal (the cap is
+    // per-proposer), and a card's `claudeMd` is the whole prompt as it stood when proposed. A card written as
+    // a patch is re-applied to the current text (`rebased`, and `fields.claudeMd` becomes what approving would
+    // actually write, so the before→after view tells the truth); a patch whose anchor moved is a `conflict`
+    // the approve route refuses; only a full replacement on a moved prompt is `stale` — approving it reverts
+    // the newer text. Surfacing that in the LIST lets a reviewer avoid a clobber instead of hearing about it.
     const claudeMdNow = new Map<string, string>();
-    const proposals = tm.openAgentUpdateProposals(target).map((pr) => {
-      if (!pr.baseHash || !('claudeMd' in pr.fields)) return { ...pr, stale: false };
+    const proposals = tm.openAgentUpdateProposals(target).map(({ patch, ...pr }) => {
+      if (!('claudeMd' in pr.fields)) return { ...pr, patch: false, stale: false };
       if (!claudeMdNow.has(pr.target)) {
         const ag = os.agents.get(pr.target);
         claudeMdNow.set(pr.target, ag ? readAgentSnapshot(ag).claudeMd : '');
       }
-      return { ...pr, stale: contentHash(claudeMdNow.get(pr.target) ?? '') !== pr.baseHash };
+      const rb = rebaseProposal(claudeMdNow.get(pr.target) ?? '', { ...pr, patch });
+      return {
+        ...pr,
+        ...(rb.kind === 'rebased' ? { fields: { ...pr.fields, claudeMd: rb.text } } : {}),
+        patch: !!patch,
+        stale: rb.kind === 'stale',
+        rebased: rb.kind === 'rebased',
+        ...(rb.kind === 'conflict' ? { conflict: rb.error } : {}),
+      };
     });
     return sendJson(res, 200, { proposals, canApprove: true });
   }
@@ -3644,6 +3653,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!os.paths) return sendJson(res, 200, { ok: false, error: 'editing agents requires a data home' });
     const card = tm.agentUpdateProposalCard(agUpdApprove[1]);
     if (!card) return sendJson(res, 404, { error: 'no such agent-edit proposal' });
+    if (card.status === 'superseded') return sendJson(res, 409, { error: `${card.agent} replaced this with a newer proposal for "${card.target}" — review that one instead` });
     if (card.status !== 'open') return sendJson(res, 409, { error: 'this proposal was already resolved' });
     if (!os.team.canRun(me, card.target)) return sendJson(res, 403, { error: `you cannot run "${card.target}", so you cannot approve edits to it` });
     const editable = agentEditable(os, card.target);
@@ -3652,19 +3662,33 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       if (!os.agents.get(card.target)) { tm.setAgentUpdateProposalStatus(card.id, 'rejected'); return sendJson(res, 200, { ok: false, error: `target agent "${card.target}" no longer exists` }); }
       return sendJson(res, 200, { ok: false, error: editable.error });
     }
-    const f = card.fields; // the proposed field delta (only present keys are applied — same shape as the self-edit body)
-    // A card carries a FULL replacement text resolved when it was proposed. If the target's prompt moved
-    // while the card sat in the queue, approving it silently reverts that later change — so say so rather
-    // than blocking (the owner may well still want it, and the revision is revertable either way).
-    const staleBase = !!(card.baseHash && 'claudeMd' in f && contentHash(readAgentSnapshot(editable.ag).claudeMd) !== card.baseHash);
+    let f = card.fields; // the proposed field delta (only present keys are applied — same shape as the self-edit body)
+    // A card carries the full text resolved when it was proposed. If the target's prompt moved while the card
+    // sat in the queue, a PATCH card is re-applied to the current text (see rebaseProposal) — and refused when
+    // its anchor no longer exists, since guessing would be the clobber this exists to stop. A FULL-replacement
+    // card on a moved prompt still applies as written, with a warning (the owner may well still want it, and
+    // the revision is revertable either way).
+    const nowText = readAgentSnapshot(editable.ag).claudeMd;
+    const rb = rebaseProposal(nowText, card);
+    if (rb.kind === 'conflict') {
+      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'agent.update.proposal.conflict', data: { target: card.target, proposer: card.agent, by: me.email, error: rb.error } });
+      return sendJson(res, 200, { ok: false, conflict: true, error: `"${card.target}"'s CLAUDE.md changed after ${card.agent} proposed this, and the edit no longer applies (${rb.error}). Nothing was changed — reject it and let ${card.agent} propose it again against the current prompt.` });
+    }
+    if (rb.kind === 'rebased') {
+      const size = assessClaudeMdSize(nowText, rb.text);
+      if (size.over) return sendJson(res, 200, { ok: false, error: `re-applied to the current prompt, this edit would grow "${card.target}"'s CLAUDE.md to ${size.chars} chars, over the ${size.budget}-char budget. Nothing was changed.` });
+      f = { ...f, claudeMd: rb.text };
+    }
+    const staleBase = rb.kind === 'stale';
+    const rebased = rb.kind === 'rebased';
     // Author = the approving owner; the summary preserves who proposed it, so the revision log names both
     // parties. Shares one write path with the auto-apply tier (see src/state/agent-edit.ts).
     const applied = applyAgentEdit(os, editable.ag, f, { summary: `proposed by ${card.agent}, approved by ${me.email}`, author: me.email });
     if (!applied.ok) return sendJson(res, 200, { ok: false, error: applied.error });
     const rev = applied.rev;
     tm.setAgentUpdateProposalStatus(card.id, 'approved');
-    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'agent.update.proposal.approved', data: { target: card.target, proposer: card.agent, by: me.email, fields: Object.keys(f), claudeMd: 'claudeMd' in f, staleBase, rev } });
-    return sendJson(res, 200, { ok: true, target: card.target, rev, staleBase, ...(staleBase ? { warning: `"${card.target}"'s CLAUDE.md changed after this edit was proposed, so applying it replaced that newer text. Rev ${rev} is revertable from the agent's History.` } : {}) });
+    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'agent.update.proposal.approved', data: { target: card.target, proposer: card.agent, by: me.email, fields: Object.keys(f), claudeMd: 'claudeMd' in f, staleBase, rebased, rev } });
+    return sendJson(res, 200, { ok: true, target: card.target, rev, staleBase, rebased, ...(staleBase ? { warning: `"${card.target}"'s CLAUDE.md changed after this edit was proposed, so applying it replaced that newer text. Rev ${rev} is revertable from the agent's History.` } : {}) });
   }
   const agUpdReject = p.match(/^\/api\/agents\/proposals\/([\w.-]+)\/reject$/);
   if (method === 'POST' && agUpdReject) {

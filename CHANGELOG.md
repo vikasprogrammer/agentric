@@ -8,6 +8,28 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.496.0] - 2026-12-02
+### Fixed
+- **Approving two agent-edit proposals in a row no longer undoes the first.** A cross-agent
+  `agent_propose_update` card stored the target's WHOLE new CLAUDE.md, worked out when it was proposed, even
+  when the agent sent a small patch. So approving card A and then card B wrote B's copy of the prompt, which
+  predated A, and A's change silently disappeared (the console warned, but only after the fact). A card
+  written as a patch (`claudeMdEdits`/`claudeMdAppend`) now also keeps the patch, and approval re-applies it
+  to the prompt as it stands at that moment (`rebaseProposal` in `src/state/agent-edit.ts`): two patches to
+  different sections both survive, and a patch whose anchor the other edit changed is refused as a
+  `conflict` ("reject it and let the agent re-propose") rather than guessed. The review list shows each card
+  as it would apply NOW: "updated to current prompt", "no longer applies" (Approve disabled), or, for a full
+  `claudeMd` replacement on a moved prompt, the existing "out of date" warning, which is unchanged.
+### Changed
+- **One pending edit proposal per agent, per target.** A newer `agent_propose_update` for the same target
+  withdraws that proposer's older open card (status `superseded`, audited
+  `agent.update.proposal.superseded`), mirroring `skill_propose`. The reply tells the agent, so it can fold
+  anything the old card had into the new one; another agent's cards are untouched, an identical re-proposal
+  is still refused, and the 10-open cap now counts only other targets. Approving a withdrawn card returns
+  409 pointing at the newer one.
+  **For admins:** when several agents propose edits to the same agent, approving them one after another
+  now keeps all of them, and an agent that changes its mind leaves you one card to review instead of two.
+
 ## [0.495.0] - 2026-12-01
 ### Added
 - **Agents can make small edits to big Knowledge Base pages.** `kb_write` replaced a whole page and took

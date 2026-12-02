@@ -80,25 +80,40 @@ const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${
   assert(card2 && card2.status === 'approved', 'and the card leaves "Needs you" for Activity', card2 && card2.status);
   assert(fs.readFileSync(path.join(aos.paths.userAgents, TARGET, 'CLAUDE.md'), 'utf8').includes('## Shipping'), 'the edit really landed');
 
-  console.log('\n\x1b[1m4) two cards on one target — the second is flagged stale BEFORE it is approved\x1b[0m');
-  // Several agents proposing on ONE agent is allowed by design (the 10-card cap is per-proposer, and only an
-  // identical delta from the same proposer is deduped). Each card carries a FULL replacement prompt, so
-  // approving a second one silently reverts the first. That is what `stale` warns about.
+  console.log('\n\x1b[1m4) two cards on one target — patches rebase, a full rewrite is flagged stale BEFORE approval\x1b[0m');
+  // Several agents proposing on ONE agent is allowed by design (the cap is per-proposer). A card written as a
+  // PATCH is re-applied to the current prompt on approval, so two of them both survive; a FULL replacement
+  // carries the whole prompt as it stood, so approving it after another edit reverts that edit — which is
+  // what `stale` warns about.
+  const EDITOR2 = mk('editor-two', '# Editor two\n\n## Method\n\nHelp.\n');
+  const session2 = tm.createSession(EDITOR2, 'edit test 2', 'task');
   const pa = tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'add a rollback section', claudeMdAppend: '## Rollback\n\nRoll back on red.\n' });
-  const pb = tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'add an on-call section', claudeMdAppend: '## On-call\n\nPage the owner.\n' });
+  const pb = tm.proposeAgentUpdate(session2.id, EDITOR2, { id: TARGET, rationale: 'add an on-call section', claudeMdAppend: '## On-call\n\nPage the owner.\n' });
   assert(pa.outcome === 'pending_approval' && pb.outcome === 'pending_approval', 'both queue — a target takes more than one open proposal', { a: pa.outcome, b: pb.outcome });
   const both = await get('/api/agents/proposals');
   assert(both.proposals.length === 2, 'both are listed', both.proposals.length);
-  assert(both.proposals.every((x) => x.stale === false), 'neither is stale while the prompt has not moved', both.proposals.map((x) => x.stale));
+  assert(both.proposals.every((x) => x.stale === false && x.patch === true), 'neither is stale while the prompt has not moved', both.proposals.map((x) => x.stale));
   const first = both.proposals.find((x) => (x.rationale || '').includes('rollback'));
   const okA = await post(`/api/agents/proposals/${first.id}/approve`);
   assert(okA.ok === true && !okA.staleBase, 'approving the first is clean — nothing to clobber', okA);
   const left = await get('/api/agents/proposals');
-  assert(left.proposals.length === 1 && left.proposals[0].stale === true, 'the survivor is now flagged stale — the badge the reviewer sees', left.proposals.map((x) => ({ id: x.id, stale: x.stale })));
+  assert(left.proposals.length === 1 && left.proposals[0].stale === false && left.proposals[0].rebased === true, 'the survivor is rebased, not stale', left.proposals.map((x) => ({ id: x.id, stale: x.stale, rebased: x.rebased })));
   const okB = await post(`/api/agents/proposals/${left.proposals[0].id}/approve`);
-  assert(okB.ok === true && okB.staleBase === true && !!okB.warning, 'approving it anyway returns staleBase + a warning the console can show', okB);
+  assert(okB.ok === true && !okB.staleBase && okB.rebased === true && !okB.warning, 'approving it re-applies the patch, no warning needed', okB);
+  const midMd = fs.readFileSync(path.join(aos.paths.userAgents, TARGET, 'CLAUDE.md'), 'utf8');
+  assert(midMd.includes('## On-call') && midMd.includes('## Rollback'), 'and BOTH edits survive', { onCall: midMd.includes('## On-call'), rollback: midMd.includes('## Rollback') });
+
+  // A full replacement still carries the old hazard, so it is still flagged.
+  tm.proposeAgentUpdate(session2.id, EDITOR2, { id: TARGET, rationale: 'full rewrite', claudeMd: midMd + '\n## Tail\n\nend.\n' });
+  tm.proposeAgentUpdate(session.id, EDITOR, { id: TARGET, rationale: 'add a pager note', claudeMdAppend: '## Pager\n\nBuzz.\n' });
+  const pager = (await get('/api/agents/proposals')).proposals.find((x) => (x.rationale || '').includes('pager'));
+  await post(`/api/agents/proposals/${pager.id}/approve`);
+  const full = (await get('/api/agents/proposals')).proposals.find((x) => (x.rationale || '').includes('full rewrite'));
+  assert(full && full.stale === true && full.patch === false, 'a full replacement on a moved prompt is flagged stale — the badge the reviewer sees', full);
+  const okC = await post(`/api/agents/proposals/${full.id}/approve`);
+  assert(okC.ok === true && okC.staleBase === true && !!okC.warning, 'approving it anyway returns staleBase + a warning the console can show', okC);
   const finalMd = fs.readFileSync(path.join(aos.paths.userAgents, TARGET, 'CLAUDE.md'), 'utf8');
-  assert(finalMd.includes('## On-call') && !finalMd.includes('## Rollback'), 'and it really did revert the first edit — which is why the warning matters', { onCall: finalMd.includes('## On-call'), rollback: finalMd.includes('## Rollback') });
+  assert(finalMd.includes('## Tail') && !finalMd.includes('## Pager'), 'and it really did revert the newer edit — which is why the warning matters', { tail: finalMd.includes('## Tail'), pager: finalMd.includes('## Pager') });
 
   server.close();
   await registry.stopAll?.();

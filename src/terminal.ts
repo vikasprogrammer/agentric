@@ -17,7 +17,7 @@ import { containedPath, mimeOf } from './state/artifacts';
 import { clipText } from './state/session-activity';
 import { ProgressPosition } from './state/session-progress';
 import { computeAgentStat } from './state/agent-stats';
-import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, contentHash, diffStat, readAgentSnapshot, resolveClaudeMd } from './state/agent-edit';
+import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, claudeMdPatchOf, contentHash, diffStat, readAgentSnapshot, resolveClaudeMd, type ClaudeMdPatch } from './state/agent-edit';
 import { mintToolRouterSessionAsync, COMPOSIO_KEY_HEADER, serviceUserId, type MintOptions } from './connectors/composio';
 import { listConnectedAccounts } from './connectors/composio';
 import { activeToolkits, resolveIdentities } from './connectors/composio-identity';
@@ -633,7 +633,7 @@ export interface FeedMessage {
   agent: string;
   title: string;
   body: string;
-  status: 'open' | 'pending' | 'approved' | 'rejected' | 'answered' | 'cancelled';
+  status: 'open' | 'pending' | 'approved' | 'rejected' | 'answered' | 'cancelled' | 'superseded';
   approvalId?: string;
   capability?: string;
   args?: unknown;
@@ -9583,7 +9583,7 @@ export class TerminalManager {
    * particular target both force the gated lane whatever the tier says — the two shapes where "a trusted
    * agent meant well" and "a teammate's prompt was just clobbered" are indistinguishable from the score.
    */
-  proposeAgentUpdate(sessionId: string, proposer: string, body: Record<string, unknown>): { ok: boolean; preview?: string; applied?: boolean; rev?: number | null; maturity?: number; outcome?: string; message?: string; error?: string; conflict?: boolean; baseHash?: string; bytesBefore?: number; bytesAfter?: number; droppedHeadings?: string[]; destructive?: boolean; overBudget?: boolean; budget?: number } {
+  proposeAgentUpdate(sessionId: string, proposer: string, body: Record<string, unknown>): { ok: boolean; preview?: string; applied?: boolean; rev?: number | null; maturity?: number; outcome?: string; message?: string; error?: string; conflict?: boolean; baseHash?: string; bytesBefore?: number; bytesAfter?: number; droppedHeadings?: string[]; destructive?: boolean; overBudget?: boolean; budget?: number; superseded?: number } {
     const target = String(body.id ?? '').trim().toLowerCase();
     if (!target) return { ok: false, outcome: 'refused', error: 'id (the agent to edit) is required' };
     if (target === proposer) return { ok: false, outcome: 'refused', error: 'use agent_update to edit your own listing' };
@@ -9616,6 +9616,9 @@ export class TerminalManager {
       if (k in body) fields[k] = String(body[k] ?? '');
     }
     if (resolved.text !== undefined) fields.claudeMd = resolved.text;
+    // A patch rides on the card next to the text it resolved to, so the approve route can re-apply it to
+    // whatever the prompt says THEN instead of reverting edits that landed while the card waited.
+    const patch = resolved.text !== undefined ? claudeMdPatchOf(body) : undefined;
     if ('examplePrompts' in body && Array.isArray(body.examplePrompts)) fields.examplePrompts = body.examplePrompts.map(String);
     if (!Object.keys(fields).length) return { ok: false, outcome: 'refused', error: 'nothing to change — pass at least one field (description, claudeMd/claudeMdEdits/claudeMdAppend, category, model, effort, icon, examplePrompts)' };
     // ── the trust tier: what this proposer's track record earns it ──────────────────────────────
@@ -9668,19 +9671,26 @@ export class TerminalManager {
         audienceKind: 'admins',
       });
       this.audit(sessionId, proposer, 'agent.update.applied', { target, fields: Object.keys(fields), maturity, bar: trust.autoApplyAt, rev: applied.rev, auto: true, bytesBefore: risk?.bytesBefore, bytesAfter: risk?.bytesAfter });
+      const withdrawn = this.supersedeAgentUpdateProposals(sessionId, proposer, target);
       return {
         ok: true, preview: previewText, applied: true, rev: applied.rev, maturity, outcome: 'applied',
         ...(risk ? { bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter } : {}),
-        message: `APPLIED your edit to "${target}" (${previewText}) — your maturity (${pct}/100) is at or above this workspace's auto-apply bar, so it took effect immediately WITHOUT a human approving it.${risk ? ` CLAUDE.md ${diffStat(risk)}.` : ''}${applied.rev ? ` Saved as rev ${applied.rev}.` : ''} An owner has been notified and can revert it. "${target}" picks it up on its next session. Do NOT tell anyone this is awaiting review — it is already live.`,
+        ...(withdrawn ? { superseded: withdrawn } : {}),
+        message: `APPLIED your edit to "${target}" (${previewText}) — your maturity (${pct}/100) is at or above this workspace's auto-apply bar, so it took effect immediately WITHOUT a human approving it.${risk ? ` CLAUDE.md ${diffStat(risk)}.` : ''}${applied.rev ? ` Saved as rev ${applied.rev}.` : ''} An owner has been notified and can revert it. "${target}" picks it up on its next session. Do NOT tell anyone this is awaiting review — it is already live.${supersededNote(withdrawn, target)}`,
       };
     }
-    // Cap the queue + dedupe an identical open proposal from this agent for this target (mirrors proposeAutomation).
-    const open = this.db.prepare(`SELECT args FROM messages WHERE type = 'agent.update.proposed' AND status = 'open' AND agent = ?`).all<{ args: string | null }>(proposer);
-    if (open.length >= 10) return { ok: false, outcome: 'refused', error: 'you already have 10 open edit proposals awaiting review — wait for a human to act on them first' };
+    // Dedupe an identical open proposal from this agent for this target (mirrors proposeAutomation), then cap
+    // the queue. The cap counts only OTHER targets: a card for this target is about to be superseded by this one.
+    const open = this.db.prepare(`SELECT args FROM messages WHERE type = 'agent.update.proposed' AND status = 'open' AND agent = ?`).all<{ args: string | null }>(proposer)
+      .map((o) => { try { return JSON.parse(o.args || '{}') as { target?: string; fields?: unknown }; } catch { return {} as { target?: string; fields?: unknown }; } });
     const deltaKey = JSON.stringify({ target, fields });
-    if (open.some((o) => { try { const a = JSON.parse(o.args || '{}') as { target?: string; fields?: unknown }; return JSON.stringify({ target: a.target, fields: a.fields }) === deltaKey; } catch { return false; } })) {
+    if (open.some((a) => JSON.stringify({ target: a.target, fields: a.fields }) === deltaKey)) {
       return { ok: false, outcome: 'refused', error: 'an identical edit proposal from you is already awaiting review' };
     }
+    if (open.filter((a) => a.target !== target).length >= 10) return { ok: false, outcome: 'refused', error: 'you already have 10 open edit proposals awaiting review — wait for a human to act on them first' };
+    // Withdraw this proposer's older cards for this target BEFORE posting the new one: one live proposal per
+    // (proposer, target), and the newest is the one that counts — the same rule as skill_propose.
+    const withdrawn = this.supersedeAgentUpdateProposals(sessionId, proposer, target);
     // Middle band (or a demoted top-tier call) — the owner decides. The proposer's maturity rides on the
     // card so the reviewer weighs the proposal against its author's track record instead of on prose alone,
     // and the diff stat puts a −6,348/+0 rewrite in front of them without opening the document.
@@ -9691,7 +9701,7 @@ export class TerminalManager {
       body: `${rationaleText}\n\nChanges to \`${target}\`: ${previewText}${diffLine}\n\nProposed by ${proposer} — maturity ${pct}/100.${demoted ? ` Above the auto-apply bar but held for review because ${forceReason}.` : ''}`,
       // baseHash pins the text this delta was written against, so the approve route can tell the owner when
       // the target moved while the card sat in the queue (a full replacement would silently undo the change).
-      args: { target, fields, rationale: rationaleText, preview: previewText, maturity, demoted, baseHash: contentHash(current), ...(risk ? { bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter, droppedHeadings: risk.droppedHeadings } : {}) },
+      args: { target, fields, ...(patch ? { patch } : {}), rationale: rationaleText, preview: previewText, maturity, demoted, baseHash: contentHash(current), ...(risk ? { bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter, droppedHeadings: risk.droppedHeadings } : {}) },
       summary: `${proposer} (maturity ${pct}/100) proposes editing ${target} (${previewText})`,
       // The review card lives on the TARGET agent's settings page — link there, not the Agents index.
       link: { page: 'agent', detail: target, label: `${target}'s settings` },
@@ -9700,7 +9710,8 @@ export class TerminalManager {
     return {
       ok: true, preview: previewText, applied: false, maturity, outcome: 'pending_approval',
       ...(risk ? { bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter, destructive: risk.destructive } : {}),
-      message: `Proposed an edit to "${target}" (${previewText}) — it is in an owner's inbox for review. NOTHING has changed yet; an owner who can run "${target}" must approve it first, and the target picks it up on its next session once applied.${risk ? ` CLAUDE.md would go ${diffStat(risk)}.` : ''}${demoted ? ` (Your maturity is above the auto-apply bar, but this one is held for review because ${forceReason}.)` : ''}`,
+      ...(withdrawn ? { superseded: withdrawn } : {}),
+      message: `Proposed an edit to "${target}" (${previewText}) — it is in an owner's inbox for review. NOTHING has changed yet; an owner who can run "${target}" must approve it first, and the target picks it up on its next session once applied.${risk ? ` CLAUDE.md would go ${diffStat(risk)}.` : ''}${demoted ? ` (Your maturity is above the auto-apply bar, but this one is held for review because ${forceReason}.)` : ''}${supersededNote(withdrawn, target)}`,
     };
   }
 
@@ -9722,13 +9733,30 @@ export class TerminalManager {
   }
 
   /** The proposed agent-edit review card by id (its target + field delta + status) — for the approve/reject routes. */
-  agentUpdateProposalCard(id: string): { id: string; agent: string; target: string; fields: Record<string, unknown>; rationale?: string; preview?: string; baseHash?: string; status: string } | undefined {
+  agentUpdateProposalCard(id: string): { id: string; agent: string; target: string; fields: Record<string, unknown>; patch?: ClaudeMdPatch; rationale?: string; preview?: string; baseHash?: string; status: string } | undefined {
     const row = this.db.prepare(`SELECT agent, args, status FROM messages WHERE id = ? AND type = 'agent.update.proposed'`).get<{ agent: string; args: string | null; status: string }>(id);
     if (!row) return undefined;
     let a: Record<string, unknown> = {};
     try { a = row.args ? JSON.parse(row.args) : {}; } catch { /* tolerate a corrupt payload */ }
     if (!a.target || !a.fields) return undefined;
-    return { id, agent: row.agent, target: String(a.target), fields: a.fields as Record<string, unknown>, rationale: a.rationale ? String(a.rationale) : undefined, preview: a.preview ? String(a.preview) : undefined, baseHash: a.baseHash ? String(a.baseHash) : undefined, status: row.status };
+    return { id, agent: row.agent, target: String(a.target), fields: a.fields as Record<string, unknown>, patch: (a.patch ?? undefined) as ClaudeMdPatch | undefined, rationale: a.rationale ? String(a.rationale) : undefined, preview: a.preview ? String(a.preview) : undefined, baseHash: a.baseHash ? String(a.baseHash) : undefined, status: row.status };
+  }
+  /**
+   * Withdraw a proposer's OPEN edit cards for one target — called when that proposer files a newer edit of
+   * the same target. Without it, two cards from one agent sit side by side and an owner approving both in a
+   * row gets the second one's (possibly older) idea on top of the first's. Returns how many were withdrawn.
+   */
+  private supersedeAgentUpdateProposals(sessionId: string, proposer: string, target: string): number {
+    const ids = this.db
+      .prepare(`SELECT id, args FROM messages WHERE type = 'agent.update.proposed' AND status = 'open' AND agent = ?`)
+      .all<{ id: string; args: string | null }>(proposer)
+      .filter((r) => { try { return String((JSON.parse(r.args || '{}') as { target?: unknown }).target ?? '') === target; } catch { return false; } })
+      .map((r) => r.id);
+    if (!ids.length) return 0;
+    const upd = this.db.prepare(`UPDATE messages SET status = 'superseded' WHERE id = ? AND status = 'open'`);
+    for (const id of ids) upd.run(id);
+    this.audit(sessionId, proposer, 'agent.update.proposal.superseded', { target, superseded: ids });
+    return ids.length;
   }
   setAgentUpdateProposalStatus(id: string, status: 'approved' | 'rejected'): void {
     this.db.prepare(`UPDATE messages SET status = ? WHERE id = ? AND type = 'agent.update.proposed'`).run(status, id);
@@ -9741,14 +9769,14 @@ export class TerminalManager {
    * is per-proposer — and each card carries a FULL replacement text, so approving two in a row makes the
    * second silently revert the first).
    */
-  openAgentUpdateProposals(target?: string): { id: string; agent: string; target: string; fields: Record<string, unknown>; rationale?: string; preview?: string; baseHash?: string; createdAt: number }[] {
+  openAgentUpdateProposals(target?: string): { id: string; agent: string; target: string; fields: Record<string, unknown>; patch?: ClaudeMdPatch; rationale?: string; preview?: string; baseHash?: string; createdAt: number }[] {
     return this.db
       .prepare(`SELECT id, agent, args, created_at FROM messages WHERE type = 'agent.update.proposed' AND status = 'open' ORDER BY created_at DESC`)
       .all<{ id: string; agent: string; args: string | null; created_at: number }>()
       .map((r) => {
         let a: Record<string, unknown> = {};
         try { a = r.args ? JSON.parse(r.args) : {}; } catch { /* tolerate corrupt payload */ }
-        return { id: r.id, agent: r.agent, target: String(a.target ?? ''), fields: (a.fields ?? {}) as Record<string, unknown>, rationale: a.rationale ? String(a.rationale) : undefined, preview: a.preview ? String(a.preview) : undefined, baseHash: a.baseHash ? String(a.baseHash) : undefined, createdAt: r.created_at };
+        return { id: r.id, agent: r.agent, target: String(a.target ?? ''), fields: (a.fields ?? {}) as Record<string, unknown>, patch: (a.patch ?? undefined) as ClaudeMdPatch | undefined, rationale: a.rationale ? String(a.rationale) : undefined, preview: a.preview ? String(a.preview) : undefined, baseHash: a.baseHash ? String(a.baseHash) : undefined, createdAt: r.created_at };
       })
       .filter((p) => p.target && (!target || p.target === target.trim().toLowerCase()));
   }
@@ -11793,6 +11821,12 @@ function audienceIdOf(a: Audience): string | undefined {
   }
 }
 
+
+/** The sentence a proposer is told when its new edit withdrew older pending cards for the same target. */
+function supersededNote(n: number, target: string): string {
+  if (!n) return '';
+  return ` This REPLACES your ${n === 1 ? 'earlier pending proposal' : `${n} earlier pending proposals`} for "${target}" — ${n === 1 ? 'it was' : 'they were'} withdrawn, so if ${n === 1 ? 'it' : 'they'} changed something this one doesn't, propose again with everything you still want.`;
+}
 
 /** Human-readable one-line summary of a goal-edit delta, for the review card + return message. Renders a
  *  status transition as "status draft→active", other fields by name, and a trailing note if present. */
