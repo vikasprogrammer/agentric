@@ -1659,8 +1659,10 @@ export const CODING_RUNTIMES: Readonly<Record<CodingRuntimeId, CodingRuntimeSpec
     // CONSTANT (no caller input reaches it) and installs into `~/.local/bin` — the same prefix every
     // launcher and the presence probe already put first on PATH. It verifies the download's SHA-512
     // against Google's manifest before installing, and the install route still trusts the re-probe,
-    // not the exit code.
-    install: ['sh', '-c', 'curl -fsSL https://antigravity.google/cli/install.sh | sh'],
+    // not the exit code. It runs under BASH, never `sh`: the script is `#!/bin/bash` with `set -euo
+    // pipefail`, and on Debian/Ubuntu `sh` is dash, which dies on line 8 with "Illegal option -o
+    // pipefail" (seen live on a tenant box). macOS `sh` is bash, which is why the Mac never hit it.
+    install: ['bash', '-c', 'set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash'],
     launchScript: 'antigravity-launch.sh',
     // agy HAS a PreToolUse command hook, but its wire is its own (`{toolCall:{name,args}}` in,
     // `{decision,reason}` out) and its tool names are its own (`run_command`, `write_file`,

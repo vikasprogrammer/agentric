@@ -8,6 +8,10 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.496.4] - 2026-12-03
+### Fixed
+- **Installing Antigravity from the console works on Linux boxes.** The installer was piped into `sh`, which is dash on Debian/Ubuntu, and Google's script needs bash (`set -o pipefail`), so it failed at once with "Illegal option -o pipefail". It now runs under bash. Pinned by `scripts/antigravity-gate-test.cjs`.
+
 ## [0.496.3] - 2026-12-03
 ### Fixed
 - **Test runs no longer leave session temp folders in `/tmp/aos-runs`.** v0.496.2 put every run's `$TMPDIR` under `/tmp/aos-runs/<tenant>/`, and the test harnesses' scratch tenants (`northwind`, `testco`) left ~140 folders there per suite run, which no live tenant ever sweeps. A data home that sits inside the OS temp folder, meaning a harness's scratch home, now keeps its runs' temp dirs in `<home>/.run-tmp/`, so the harness's own cleanup removes them. Pinned by `scripts/session-tmp-test.cjs`.
