@@ -8,6 +8,18 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.498.0] - 2026-12-03
+
+### Added
+- **Antigravity agents get skills, fleet sub-agents and their full Company context.**
+  - **Skills** are written where agy discovers them (`.agents/skills/`), with a runnable copy under `.aos/skills/` for skills that ship scripts. Same allowlists as Claude agents; a same-session install reloads live panes with `/skills reload`.
+  - **Teammates** become agy sub-agents (`.agents/agents/<id>.md`, agy tool names, `model: inherit`).
+  - **Company context** no longer loses its tail to agy's 24000-byte rule cap: it is split into numbered always-on rules.
+  - **Connector tools with long names** are reachable through a short alias that the gate translates back to the real name.
+
+  Picked from fleet usage: instawp's Claude agents invoked skills 493 times and sub-agents 1,018 times in 14 days.
+  **For admins:** Antigravity agents now use your skills library and can call teammates as sub-agents, like Claude agents.
+
 ## [0.497.4] - 2026-12-03
 
 ### Fixed

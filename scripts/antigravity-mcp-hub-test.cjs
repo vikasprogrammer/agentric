@@ -63,20 +63,29 @@ function hub(env) {
   const cfg = path.join(tmp, 'mcp.json');
   fs.writeFileSync(cfg, JSON.stringify({ mcpServers: {
     agentos: { command: process.execPath, args: [stdioSrv], env: { WHO: 'session-s1' } },
+    'composio-shared-m_7ec4eb1c6015c367-with-a-long-suffix': { command: process.execPath, args: [stdioSrv], env: { WHO: 'long' } },
     'composio-company': { type: 'http', url: `http://127.0.0.1:${httpSrv.address().port}/mcp`, headers: { 'x-key': 'k1' } },
     broken: { command: '/nonexistent/binary' },
     legacy: { type: 'sse', url: 'http://127.0.0.1:1/sse', headers: {} },
   } }));
   const ready = path.join(tmp, 'agy.ready');
-  const h = hub({ MCP_CONFIG: cfg, AOS_AGY_READY_FILE: ready });
+  const toolmap = path.join(tmp, 'toolmap.json');
+  const h = hub({ MCP_CONFIG: cfg, AOS_AGY_READY_FILE: ready, AOS_AGY_TOOLMAP_FILE: toolmap });
   const init = await h.req('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'agy' } });
   assert.strictEqual(init.result.serverInfo.name, 'agentric');
   assert.ok(!fs.existsSync(ready), 'no ready marker before agy has the tool list');
   const list = await h.req('tools/list');
   await new Promise((r) => setTimeout(r, 50));
-  assert.strictEqual(fs.readFileSync(ready, 'utf8'), '2', 'ready marker written once tools/list is answered (the launcher types the task on it)');
+  assert.strictEqual(fs.readFileSync(ready, 'utf8'), '3', 'ready marker written once tools/list is answered (the launcher types the task on it)');
   const names = list.result.tools.map((t) => t.name).sort();
-  assert.deepStrictEqual(names, ['agentos__recall', 'composio-company__GMAIL_SEND'], 'prefixed tools from the live servers only');
+  const alias = names.find((n) => n.startsWith('recall_'));
+  assert.ok(alias && alias.length <= 51 && /^[a-zA-Z0-9_-]+$/.test(alias), `a name agy would reject gets a short alias (${alias})`);
+  assert.deepStrictEqual(names.filter((n) => n !== alias), ['agentos__recall', 'composio-company__GMAIL_SEND'], 'prefixed tools from the live servers only');
+  assert.ok(names.every((n) => ('mcp_agentric_' + n).length <= 64), 'every exposed name fits agy\'s 64-char limit');
+  const map = JSON.parse(fs.readFileSync(toolmap, 'utf8'));
+  assert.strictEqual(map[alias], 'composio-shared-m_7ec4eb1c6015c367-with-a-long-suffix__recall', 'alias → real name written for the gate adapter');
+  const viaAlias = await h.req('tools/call', { name: alias, arguments: { query: 'q' } });
+  assert.strictEqual(viaAlias.result.content[0].text, 'stdio:recall:{"query":"q"}:long', 'calling the alias reaches the real server + tool');
   const a = await h.req('tools/call', { name: 'agentos__recall', arguments: { query: 'x' } });
   assert.strictEqual(a.result.content[0].text, 'stdio:recall:{"query":"x"}:session-s1', 'original name + args + env reach the stdio server');
   const b = await h.req('tools/call', { name: 'composio-company__GMAIL_SEND', arguments: {} });

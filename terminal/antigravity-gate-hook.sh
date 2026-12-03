@@ -109,7 +109,12 @@ let d = ""; process.stdin.on("data", c => d += c).on("end", () => {
     // `mcp__composio-company__…` exactly as it does on Claude Code. Any other ServerName is an MCP
     // server the box owner configured in ~/.gemini; it is governed as a connector call like any other.
     const srv = a.ServerName === "agentric" ? "" : String(a.ServerName);
-    const tool = srv ? `mcp__${srv}__${a.ToolName}` : `mcp__${a.ToolName}`;
+    // A name agy would reject (> 64 chars with its prefix) is exposed by the hub under an alias; translate it
+    // back so policy and audit see the real `<server>__<tool>`. An alias with no map entry stays as is, which
+    // matches no connector rule and so takes the policy default for an unknown tool.
+    let tn = String(a.ToolName);
+    if (!srv && process.env.AOS_AGY_TOOLMAP_FILE) { try { const m = JSON.parse(require("fs").readFileSync(process.env.AOS_AGY_TOOLMAP_FILE, "utf8")); if (typeof m[tn] === "string") tn = m[tn]; } catch (_) { /* no map yet */ } }
+    const tool = srv ? `mcp__${srv}__${tn}` : `mcp__${tn}`;
     let input = a.Arguments;
     if (typeof input === "string") { try { input = JSON.parse(input); } catch (_) { input = { raw: input }; } }
     return gate(tool, input && typeof input === "object" ? input : {});

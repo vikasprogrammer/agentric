@@ -70,8 +70,8 @@ Two deliberate differences from the Claude table:
 | A workspace **plugin**'s MCP servers load in headless `-p` but **never in the TUI**: the reload races the sign-in and gives up | MCP goes in the global `mcp_config.json` too |
 | MCP tools are **deferred**: not in the model's tool list but behind `call_mcp_tool`, so a first smoke run reported "no Agentric tools are registered" while all of them were loaded | The generated `AGENTS.md` opens with where they are: schemas at `~/.gemini/antigravity-cli/mcp/agentric/<tool>.json`, called via `call_mcp_tool` |
 | A turn's tool set is bound when the turn STARTS, and MCP loads in the background, so a task passed with `-i` ran its whole first turn without `call_mcp_tool` (MCP listed ~1s after the task was sent) | The launcher starts agy with no prompt and types the task once the hub writes `$AOS_AGY_READY_FILE` (after answering `tools/list`); 30s fallback |
-| `AGENTS.md` is **truncated at 24000 bytes** (logged `Rule file … truncated`); a long Company context pushed the tools note off the end | The tools note goes first, then persona, then Company context |
-| A tool name over 64 chars (`mcp_agentric_` + `<server>__<tool>`) is rejected one by one (logged `violates ^[a-zA-Z0-9_-]{1,64}$`); the rest of the server still loads. Long Composio connector names hit it | Open: shorten in the hub |
+| EVERY rule file is **truncated at 24000 bytes** (logged `Rule file … truncated`); a 37 KB Company context lost its tail | `AGENTS.md` = tools note + persona; the overflow and the whole Company context go to numbered `.agents/rules/agentric-*.md` files with `trigger: always_on` (all load). Stale generated rules are swept, hand-written ones kept |
+| A tool name over 64 chars (`mcp_agentric_` + `<server>__<tool>`) is rejected one by one (logged `violates ^[a-zA-Z0-9_-]{1,64}$`); the rest of the server still loads. Long Composio connector names hit it | The hub exposes such a tool as `<tool>_<hash8>` and writes `$AOS_AGY_TOOLMAP_FILE`; the adapter maps it back, so policy sees the real `mcp__<server>__<tool>` |
 | Hook and MCP processes **inherit agy's environment** | The global entries can be session-agnostic |
 
 So the launcher merges two **session-agnostic** entries into the box user's global config, preserving
@@ -158,6 +158,24 @@ containment is `AOS_UID_ISOLATION`, which agy, like every non-Claude runtime, do
   and upgrade go through **Settings → Runtime → Runtimes** (Google's installer, which verifies the
   SHA-512 against Google's manifest) or by hand.
 
+## Skills, sub-agents and rules
+
+The server writes them at launch into agy's own workspace layout (`customizationDir: '.agents'` on the
+runtime spec); the agent itself still can't write anywhere under `.agents/`.
+
+- **Skills** → `.agents/skills/<name>/` (agy lists them every turn and turns each into a `/name` command),
+  narrowed by the same agent allowlist + skill audience as Claude. A second copy goes to `.aos/skills/<name>/`,
+  because the gate refuses any shell command naming `.agents/` and several skills ship scripts (pptx, xlsx,
+  pdf, media). A same-session install types `/skills reload` into live interactive panes.
+- **Fleet teammates** → `.agents/agents/<id>.md` with agy frontmatter: `tools: [read_file, write_file,
+  edit_file, run_command]`, `model: inherit`, `mainAgent: false`, `subagent: true`,
+  `commandExecutionPolicy: auto`. Never Claude tool names: agy's docs warn an unknown name hangs the
+  sub-agent. Sub-agents get no Agentric MCP tools (Claude's get recall/kb reads); the gate fires for their
+  calls.
+- **Rules** → see the 24000-byte trap above. All three were verified loading on agy 1.5.23 in a scratch
+  workspace before shipping.
+- Not carried over: the `/handoff` slash command and output styles (Claude Code conventions).
+
 ## First-run setup (once per box)
 
 A signed-in box still shows agy's one-time setup on the first session: a colour-scheme picker, then a
@@ -201,9 +219,6 @@ foreign to the other three runtimes.
 Declared in `CODING_RUNTIMES.antigravity.capabilities`:
 
 - `fork: false`: agy has no fork.
-- `nativeSkills: false`: agy discovers `.agents/skills`, and every `.agents/` write is refused, so
-  skills aren't materialised yet. That's the main follow-up; it needs the skills dir carved out of the
-  self-defence above without re-opening `hooks.json`.
 - `steerOnAllow: false`: a hook `reason` reaches the model only on a deny.
 - `permissionMode` / `outputStyle` / `statusLine`: Claude Code knobs with no analogue.
 - **Local lane only:** refused under `AOS_UID_ISOLATION`, like codex and opencode.
