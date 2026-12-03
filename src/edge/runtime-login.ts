@@ -24,10 +24,12 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { spawnSync } from 'child_process';
 import { CodingRuntimeId, CODING_RUNTIMES } from '../types';
 import { SessionBackend } from './session-backend';
 import { RuntimeAccountStore } from '../state/runtime-accounts';
 import { credentialDirHasLogin, keychainForget } from './runtime-account-check';
+import { boxCredentialPath } from './runtime-install';
 
 /** How long a half-finished login may hold a pane before it's swept (the human has to visit a browser,
  *  so this is generous; the OAuth code itself expires well inside it). */
@@ -57,10 +59,17 @@ export interface LoginState {
   /** How many codes have been rejected so far. Bounded by {@link MAX_CODE_ATTEMPTS}. */
   codeAttempts: number;
   startedAt: number;
+  /** `pool` (default): produces a credential dir registered as a runtime account. `box`: the runtime's
+   *  one-per-box sign-in (`CodingRuntimeSpec.boxLogin`) — no account is created; the credential file is
+   *  moved to where every session reads it. */
+  target?: 'pool' | 'box';
 }
 
 interface Login extends LoginState {
+  /** pool: the credential dir being produced. box: the scratch HOME the login runs under (always removed). */
   dir: string;
+  /** box only: the file whose appearance means the runtime finished signing in (inside `dir`). */
+  credFile?: string;
   tmux: string;
   /** Prompts already answered, so a poll can't press Enter twice on the same screen. */
   answered: Set<string>;
@@ -78,8 +87,10 @@ interface Login extends LoginState {
  *  newlines `-J` won't rejoin, and a poll can catch the line MID-RENDER before its `state=` tail has landed.
  *  So `extractAuthorizeUrl` reassembles across rows and `looksWhole` still refuses to hand back a URL that
  *  never completed — a clipped link is worse than none (the human authorizes a broken request and blames us). */
-const URL_RE = /https:\/\/[^\s]*oauth\/authorize\?[^\s]+/;
-const URL_START_RE = /https:\/\/[^\s]*oauth\/authorize\?/;
+// Two authorize endpoint shapes: claude's `…/oauth/authorize?` and Google's `accounts.google.com/o/oauth2/auth?`
+// (antigravity). Both end in `state=…` in their long form, which is what `looksWhole` requires.
+const URL_RE = /https:\/\/[^\s]*(?:oauth\/authorize|\/o\/oauth2(?:\/v2)?\/auth)\?[^\s]+/;
+const URL_START_RE = /https:\/\/[^\s]*(?:oauth\/authorize|\/o\/oauth2(?:\/v2)?\/auth)\?/;
 /** URL-legal characters (RFC 3986 unreserved + the sub-delims OAuth query strings use). A row that is
  *  NOTHING BUT these is a wrapped URL continuation; a row with a space or prose (the "Paste code" prompt)
  *  is not, and ends the URL — so reassembly can never fuse the prompt into the query string. */
@@ -126,12 +137,14 @@ const PROMPTS: { key: string; re: RegExp }[] = [
 /** The CLI rejected the pasted code — worth surfacing verbatim rather than waiting out the TTL. Matches
  *  both the older wording ("Invalid code provided") and what claude 2.1.237 prints for a bad/expired code
  *  or a code exchanged against a stale PKCE challenge: `OAuth error: Request failed with status code 400`. */
-const BAD_CODE_RE = /(invalid|expired|failed).{0,30}(code|token|authoriz)/i;
+const BAD_CODE_RE = /(invalid|expired|failed).{0,30}(code|token|authoriz)|token exchange failed/i;
 /** The CLI parks on this after a rejected code and re-runs the whole flow when Enter is pressed — which
  *  mints a NEW authorize URL (new state + PKCE challenge). That is the recovery path, and also the reason
  *  a stray Enter is destructive: it re-arms silently, so any code from the link the human already opened
  *  is then guaranteed to fail. We press it deliberately and re-publish the fresh link. */
-const RETRY_PROMPT_RE = /Press Enter to retry/i;
+// agy (antigravity) words it "Got an error: token exchange failed … Press any key to go back", and the
+// screen it goes back to is the login-method picker, which the PROMPTS pass answers again.
+const RETRY_PROMPT_RE = /Press Enter to retry|Press any key to go back/i;
 /** Rejected codes tolerated before giving up. Two is enough to cover a mistyped/half-copied paste without
  *  looping a human through a URL that some environmental problem will reject every time. */
 const MAX_CODE_ATTEMPTS = 3;
@@ -155,6 +168,48 @@ export class RuntimeLoginManager {
     if (!this.deps.accountsDir) return { ok: false, why: 'this instance has no data home to store credential dirs in' };
     if (process.env.AOS_UID_ISOLATION === '1') return { ok: false, why: 'guided login is unavailable under OS uid isolation — run the login on the box and add the dir by path' };
     return { ok: true };
+  }
+
+  /** Can the console drive this runtime's one-per-box sign-in here? */
+  supportedBox(runtime: CodingRuntimeId): { ok: boolean; why?: string } {
+    if (!CODING_RUNTIMES[runtime].boxLogin) return { ok: false, why: `${CODING_RUNTIMES[runtime].label} has no box sign-in` };
+    if (!this.deps.accountsDir) return { ok: false, why: 'this instance has no data home to run the sign-in in' };
+    if (process.env.AOS_UID_ISOLATION === '1') return { ok: false, why: 'sign-in from the console is unavailable under OS uid isolation — run it on the box' };
+    return { ok: true };
+  }
+
+  /**
+   * Start the runtime's ONE-PER-BOX sign-in (`CodingRuntimeSpec.boxLogin`). The login runs with `HOME` at a
+   * scratch dir so the box's live sign-in is untouched until the new one has actually been written — a
+   * cancelled or failed attempt leaves every running session exactly as it was. Same poll / submitCode /
+   * cancel as a pool login.
+   */
+  startBox(runtime: CodingRuntimeId): LoginState {
+    this.sweep();
+    const sup = this.supportedBox(runtime);
+    if (!sup.ok) throw new Error(sup.why!);
+    for (const l of this.logins.values()) {
+      if (l.target === 'box' && l.runtime === runtime && (l.phase === 'starting' || l.phase === 'awaiting-code' || l.phase === 'exchanging')) return toState(l);
+    }
+    const spec = CODING_RUNTIMES[runtime];
+    const id = 'lg_' + crypto.randomBytes(6).toString('hex');
+    const home = path.join(this.deps.accountsDir, runtime, `.signin-${id}`);
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const tmux = `aos-login-${id}`;
+    this.deps.backend.spawn('', {
+      sessionId: id, agent: 'runtime-login', tmuxName: tmux,
+      env: { HOME: home, ...(spec.boxLogin!.env ?? {}) },
+      argv: [spec.bin, ...(spec.boxLogin!.args ?? []).map((a) => a.split('{HOME}').join(home))],
+      cols: 900,
+    });
+    const login: Login = {
+      id, runtime, name: 'this box', target: 'box', phase: 'starting', startedAt: Date.now(), dir: home, tmux,
+      credFile: path.join(home, spec.boxLogin!.dir, spec.credentialEnv.configDirFile),
+      answered: new Set(), deadUrls: new Set(), codeAttempts: 0,
+    };
+    this.logins.set(id, login);
+    this.deps.audit('runtime.box.login.started', { runtime });
+    return toState(login);
   }
 
   list(): LoginState[] {
@@ -246,12 +301,12 @@ export class RuntimeLoginManager {
     // "Signed in" is a credential the runtime wrote — a FILE on Linux, a Keychain item on macOS (see
     // credentialDirHasLogin). Checking only the file stranded every Mac login: the CLI printed
     // "Logged in as …" and we timed out waiting for a file the platform never writes.
-    if (credentialDirHasLogin(l.runtime, l.dir)) return toState(this.finish(l));
+    if (l.target === 'box' ? fileNonEmpty(l.credFile!) : credentialDirHasLogin(l.runtime, l.dir)) return toState(this.finish(l));
 
-    if (Date.now() - l.startedAt > TTL_MS) return toState(this.fail(l, 'the login timed out — start it again, or run it on the box and add the dir by path'));
+    if (Date.now() - l.startedAt > TTL_MS) return toState(this.fail(l, `the login timed out — start it again${manual(l)}`));
 
     const pane = this.deps.backend.capturePane('', l.tmux);
-    if (pane == null) return toState(this.fail(l, 'the login process is no longer running — start it again'));
+    if (pane == null) return toState(this.fail(l, `the login process is no longer running — start it again${manual(l)}`));
 
     // A rejected code is recoverable, and used to be treated as fatal. The CLI is sitting on "Press Enter
     // to retry", which re-runs the flow and prints a NEW authorize URL — so drive that ourselves and hand
@@ -266,10 +321,12 @@ export class RuntimeLoginManager {
       // for the prompt instead (EXCHANGE_GRACE_MS still bounds it).
       if (!RETRY_PROMPT_RE.test(pane) && l.codeAttempts < MAX_CODE_ATTEMPTS) return toState(l);
       if (l.codeAttempts >= MAX_CODE_ATTEMPTS) {
-        return toState(this.fail(l, `the runtime rejected ${l.codeAttempts} codes — sign in on the box with CLAUDE_CONFIG_DIR=${l.dir} claude, then add that dir by path`));
+        return toState(this.fail(l, l.target === 'box'
+          ? `the runtime rejected ${l.codeAttempts} codes${manual(l)}`
+          : `the runtime rejected ${l.codeAttempts} codes — sign in on the box with CLAUDE_CONFIG_DIR=${l.dir} claude, then add that dir by path`));
       }
       l.codeAttempts++;
-      this.deps.audit('runtime.account.login.code.rejected', { runtime: l.runtime, name: l.name, attempt: l.codeAttempts });
+      this.deps.audit(l.target === 'box' ? 'runtime.box.login.code.rejected' : 'runtime.account.login.code.rejected', { runtime: l.runtime, name: l.name, attempt: l.codeAttempts });
       // Re-arm: press Enter on the retry prompt, drop the stale URL, and go back to waiting for the CLI to
       // print the next one. `answered` is reset because the retry replays the same pre-browser prompts.
       this.deps.backend.injectText('', l.tmux, '', true, true, 1);
@@ -316,14 +373,14 @@ export class RuntimeLoginManager {
         // the first partial capture (as this did) turned a transient read into an unrecoverable login.
         l.urlSeenAt ??= Date.now();
         if (Date.now() - l.urlSeenAt > URL_SETTLE_MS) {
-          return toState(this.fail(l, 'the sign-in link came back incomplete from the runtime — start it again, or run the login on the box and add the dir by path'));
+          return toState(this.fail(l, `the sign-in link came back incomplete from the runtime — start it again${manual(l)}`));
         }
       }
     }
     // The code was typed but no credential file yet: either the exchange is in flight, or the CLI is
     // sitting on an error we don't have a pattern for. Don't wait out the full TTL for the latter.
     if (l.phase === 'exchanging' && l.codeAt && Date.now() - l.codeAt > EXCHANGE_GRACE_MS) {
-      return toState(this.fail(l, 'the runtime did not complete the sign-in after the code was submitted — start again, or run the login on the box and add the dir by path'));
+      return toState(this.fail(l, `the runtime did not complete the sign-in after the code was submitted — start again${manual(l)}`));
     }
     return toState(l);
   }
@@ -354,11 +411,12 @@ export class RuntimeLoginManager {
     if (!l) return;
     this.kill(l);
     this.logins.delete(id);
-    this.deps.audit('runtime.account.login.cancelled', { runtime: l.runtime, name: l.name });
+    this.deps.audit(l.target === 'box' ? 'runtime.box.login.cancelled' : 'runtime.account.login.cancelled', { runtime: l.runtime, name: l.name });
   }
 
   /** The login wrote its credential file: kill the pane and register the dir as a pooled account. */
   private finish(l: Login): Login {
+    if (l.target === 'box') return this.finishBox(l);
     this.kill(l, { keepDir: true });
     l.phase = 'done';
     try {
@@ -373,17 +431,48 @@ export class RuntimeLoginManager {
     return l;
   }
 
+  /**
+   * The box sign-in wrote its credential file in the scratch HOME: move THAT FILE (nothing else) to where
+   * sessions read it. Written to a temp file beside the target and renamed, so a session launching at this
+   * instant sees the old sign-in or the new one, never half a file. The previous file is kept as `.prev`.
+   */
+  private finishBox(l: Login): Login {
+    try { this.deps.backend.kill('', l.tmux); } catch { /* already gone */ }
+    reapBoxLogin(l);
+    const target = boxCredentialPath(l.runtime);
+    try {
+      if (!target) throw new Error('this runtime has no box sign-in path');
+      const bytes = fs.readFileSync(l.credFile!);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      const replaced = fileNonEmpty(target);
+      if (replaced) { try { fs.copyFileSync(target, `${target}.prev`); fs.chmodSync(`${target}.prev`, 0o600); } catch { /* best effort */ } }
+      const tmp = `${target}.tmp-${l.id}`;
+      fs.writeFileSync(tmp, bytes, { mode: 0o600 });
+      fs.renameSync(tmp, target);
+      l.phase = 'done';
+      this.deps.audit('runtime.box.login.completed', { runtime: l.runtime, path: target, replaced });
+    } catch (e) {
+      l.phase = 'failed';
+      l.error = `signed in, but the sign-in could not be saved to ${target}: ${(e as Error).message}`;
+      this.deps.audit('runtime.box.login.failed', { runtime: l.runtime, error: l.error });
+    }
+    try { fs.rmSync(l.dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    return l;
+  }
+
   private fail(l: Login, why: string): Login {
     this.kill(l);
     l.phase = 'failed';
     l.error = why;
-    this.deps.audit('runtime.account.login.failed', { runtime: l.runtime, name: l.name, error: why });
+    this.deps.audit(l.target === 'box' ? 'runtime.box.login.failed' : 'runtime.account.login.failed', { runtime: l.runtime, name: l.name, error: why });
     return l;
   }
 
   private kill(l: Login, opts?: { keepDir: boolean }): void {
     try { this.deps.backend.kill('', l.tmux); } catch { /* pane may already be gone */ }
     if (opts?.keepDir) return;
+    // A box login's dir is only ever a scratch HOME — the real sign-in is elsewhere — so it always goes.
+    if (l.target === 'box') { reapBoxLogin(l); try { fs.rmSync(l.dir, { recursive: true, force: true }); } catch { /* best effort */ } return; }
     // Only ever removes a dir this manager created for this attempt, and only when it holds no login.
     // On macOS "holds a login" means a Keychain item keyed by this dir's PATH — which outlives the dir.
     // Forget it too: otherwise a later login into the same path silently inherits the abandoned account,
@@ -412,7 +501,31 @@ const dirHasContent = (dir: string): boolean => {
   try { return fs.readdirSync(dir).length > 0; } catch { return false; }
 };
 
+/** Kill whatever the box login left running after its pane went. agy OUTLIVES a killed tmux pane (the
+ *  same leak the launcher guards against), and past the sign-in screen it is a full TUI. The scratch HOME
+ *  is unique to this attempt and `boxLogin.args` puts it in the command line.
+ *
+ *  The match is ANCHORED on the program name, not the path alone: other command lines can carry the path
+ *  too — the pane's own `sh -c "… HOME=<scratch> agy …"`, and, if this login happened to be the first
+ *  command on the tenant's tmux socket, the tmux SERVER, which keeps the argv of the client that started
+ *  it. A bare `pkill -f <path>` would take that server, and every agent session on it, down with it. */
+const reapBoxLogin = (l: Login): void => {
+  const spec = CODING_RUNTIMES[l.runtime];
+  if (!(spec.boxLogin?.args ?? []).some((a) => a.includes('{HOME}'))) return;
+  const ere = (x: string) => x.replace(/[.[\]()*+?{}|^$\\]/g, '\\$&');
+  try { spawnSync('pkill', ['-KILL', '-f', '--', `^([^ ]*/)?${ere(spec.bin)} .*${ere(l.dir)}`], { timeout: 5000 }); } catch { /* best effort */ }
+};
+
+const fileNonEmpty = (file: string): boolean => {
+  try { return fs.statSync(file).size > 0; } catch { return false; }
+};
+
+/** The manual fallback, appended to a failure — a pool login can be added by path, a box one run over ssh. */
+const manual = (l: Login): string => l.target === 'box'
+  ? ` — or sign in on the box as the service user: ${Object.entries(CODING_RUNTIMES[l.runtime].boxLogin?.env ?? {}).map(([k, v]) => `${k}=${v} `).join('')}${CODING_RUNTIMES[l.runtime].bin}`
+  : ', or run it on the box and add the dir by path';
+
 const toState = (l: Login): LoginState => ({
   id: l.id, runtime: l.runtime, name: l.name, phase: l.phase, url: l.url, error: l.error,
-  notice: l.notice, codeAttempts: l.codeAttempts, startedAt: l.startedAt,
+  notice: l.notice, codeAttempts: l.codeAttempts, startedAt: l.startedAt, target: l.target ?? 'pool',
 });

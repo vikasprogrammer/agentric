@@ -15,7 +15,7 @@
  *    real, persistent change to the host, not a per-session effect.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { accessSync, constants, mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODING_RUNTIMES, CodingRuntimeId, RuntimeId, isCodingRuntime } from '../types';
 
@@ -29,6 +29,10 @@ export interface RuntimePresence {
   version?: string;
   /** The command the console offers to run, for display. */
   install: string;
+  /** Present when the runtime's login is one-per-box (no account pool) — the console offers Sign in. */
+  boxLogin?: true;
+  /** With `boxLogin`: does the box hold a sign-in where sessions read it? */
+  signedIn?: boolean;
 }
 
 /** The PATH a launched session gets (see the launch scripts) — probe with the SAME one, or the
@@ -80,6 +84,25 @@ function probe(bin: string): { installed: boolean; version?: string } {
   return { installed: true, version: line || undefined };
 }
 
+/**
+ * Where a runtime with a ONE-PER-BOX login (`CodingRuntimeSpec.boxLogin`) keeps it: `$<configDirVar>` if
+ * the server's env sets it — the same override the launch script honours — else `~/<boxLogin.dir>`, plus
+ * the credential file name. Undefined for a runtime without a box login.
+ */
+export function boxCredentialPath(id: CodingRuntimeId): string | undefined {
+  const spec = CODING_RUNTIMES[id];
+  if (!spec.boxLogin) return undefined;
+  const dir = process.env[spec.credentialEnv.configDirVar] || join(process.env.HOME || '/tmp', spec.boxLogin.dir);
+  return join(dir, spec.credentialEnv.configDirFile);
+}
+
+/** Is the box signed in to this runtime — a non-empty credential file where sessions look? */
+export function boxSignedIn(id: CodingRuntimeId): boolean | undefined {
+  const file = boxCredentialPath(id);
+  if (!file) return undefined;
+  try { return statSync(file).size > 0; } catch { return false; }
+}
+
 /** Presence of every declared coding runtime, for `GET /api/runtimes` and the setup wizard. */
 export function runtimePresence(): RuntimePresence[] {
   return Object.values(CODING_RUNTIMES).map((spec) => ({
@@ -88,6 +111,8 @@ export function runtimePresence(): RuntimePresence[] {
     bin: spec.bin,
     install: spec.install.join(' '),
     ...probe(spec.bin),
+    // Only for a runtime whose login is one-per-box (no account pool): the console offers Sign in here.
+    ...(spec.boxLogin ? { boxLogin: true, signedIn: boxSignedIn(spec.id) } : {}),
   }));
 }
 

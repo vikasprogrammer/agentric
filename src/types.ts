@@ -1504,6 +1504,20 @@ export interface CodingRuntimeSpec {
    *  on prompts it recognises, so claiming it for an unverified CLI would strand operators mid-flow.
    *  False → the console still accepts a credential dir added by path. */
   guidedLogin: boolean;
+  /**
+   * A ONE-PER-BOX sign-in the console can drive (Settings → Runtimes → Sign in), for a runtime with no
+   * account pool. The runtime's own login runs in a throwaway pane with `HOME` pointed at a scratch dir;
+   * once it writes `credentialEnv.configDirFile` under `<scratch HOME>/<dir>`, that one file is moved to
+   * `$<credentialEnv.configDirVar>` (else `~/<dir>`) — where every session reads it. Box-wide: every
+   * tenant on the box runs as the same OS user, so they all share it. `env` rides only on the login pane.
+   */
+  boxLogin?: {
+    dir: string;
+    env?: Record<string, string>;
+    /** Extra argv after `bin`; `{HOME}` becomes the scratch HOME. Use it to put that path IN THE COMMAND
+     *  LINE, so a process the login leaves behind can be found by it and killed (agy outlives its pane). */
+    args?: readonly string[];
+  };
   /** Arguments after `bin` that run the runtime's DEDICATED login command for the guided flow. Bare `claude`
    *  is the TUI, and which screens it shows before the browser step depends on the config dir's state: a
    *  dir that was ever onboarded skips theme + login-method and lands on the folder-trust dialog, never
@@ -1679,6 +1693,15 @@ export const CODING_RUNTIMES: Readonly<Record<CodingRuntimeId, CodingRuntimeSpec
     credentialEnv: { configDirVar: 'AOS_REAL_AGY_DIR', apiKeyVar: 'GEMINI_API_KEY', configDirFile: 'antigravity-oauth-token' },
     liveCredentialKinds: [],
     guidedLogin: false,
+    // agy's sign-in is the same paste-a-code shape as claude's (verified 1.5.19): "Select login method" →
+    // Google OAuth → an accounts.google.com link whose redirect page SHOWS the code → paste it back. A bad
+    // code prints "token exchange failed … Press any key to go back" and the next screen mints a fresh link.
+    // File storage is forced so the token lands as a file even on macOS (else: the Keychain).
+    boxLogin: {
+      dir: '.gemini/antigravity-cli',
+      env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1' },
+      args: ['--log-file', '{HOME}/signin.agy.log'],
+    },
     // Ids as `agy models` lists them; the effort is part of the id. `--effort` is forwarded as well.
     suggestedModels: ['gemini-4-carbon-high', 'gemini-4-neon-high', 'gemini-3.8-flash-medium', 'claude-sonnet-5-5-high'],
     // agy serves Claude models too, but always with an effort suffix (`claude-opus-5-5-high`). What does

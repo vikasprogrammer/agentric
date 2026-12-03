@@ -95,7 +95,8 @@ if [ ! -s "$AGY_DIR/antigravity-oauth-token" ]; then
   red "Antigravity is not signed in — refusing to start."
   echo
   dim "Agentric looked for the sign-in at:  $AGY_DIR/antigravity-oauth-token"
-  dim "Fix it ONCE, from a normal shell as this user (NOT inside an agent session):"
+  dim "Fix it ONCE. An owner can do it from the console:  Settings → Runtime → Runtimes → Sign in."
+  dim "Or from a normal shell as this user (NOT inside an agent session):"
   echo
   cyan "    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy      # complete the Google sign-in, then /exit"
   echo
