@@ -128,6 +128,27 @@ function start(protocolVersion) {
   }
 }
 
+// agy prefixes each tool `mcp_agentric_` and rejects a full name over 64 chars or outside [a-zA-Z0-9_-] (seen
+// live: `mcp_agentric_composio-shared-m_<16 hex>__COMPOSIO_MULTI_EXECUTE_TOOL` is 70). Such a tool is
+// exposed under a short, stable alias instead, and the alias → real name map is written for the gate
+// adapter ($AOS_AGY_TOOLMAP_FILE), which translates back so policy sees `mcp__<server>__<tool>` exactly as
+// on Claude Code.
+const MAX_EXPOSED = 64 - 'mcp_agentric_'.length;
+const VALID = /^[a-zA-Z0-9_-]+$/;
+const aliases = new Map();   // alias → `<server>__<tool>`
+function exposedName(full) {
+  if (full.length <= MAX_EXPOSED && VALID.test(full)) return full;
+  const h = require('crypto').createHash('sha256').update(full).digest('hex').slice(0, 8);
+  const tool = full.slice(full.indexOf(SEP) + SEP.length).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const alias = `${tool.slice(0, MAX_EXPOSED - h.length - 1)}_${h}`;
+  aliases.set(alias, full);
+  return alias;
+}
+function writeToolMap() {
+  if (!process.env.AOS_AGY_TOOLMAP_FILE) return;
+  try { fs.writeFileSync(process.env.AOS_AGY_TOOLMAP_FILE, JSON.stringify(Object.fromEntries(aliases))); } catch (_) { /* gate falls back to the alias */ }
+}
+
 async function listAll() {
   const tools = [];
   await Promise.all([...downstream].map(async ([name, d]) => {
@@ -136,7 +157,11 @@ async function listAll() {
     for (let page = 0; page < 50; page++) {
       const m = await d.srv.request('tools/list', cursor ? { cursor } : {}, INIT_TIMEOUT_MS);
       if (m.error || !m.result) { if (m.error) log(name, 'tools/list failed:', m.error.message); return; }
-      for (const t of m.result.tools || []) tools.push({ ...t, name: `${name}${SEP}${t.name}` });
+      for (const t of m.result.tools || []) {
+        const full = `${name}${SEP}${t.name}`;
+        const exposed = exposedName(full);
+        tools.push(exposed === full ? { ...t, name: full } : { ...t, name: exposed, description: `[${full}] ${t.description || ''}`.trim() });
+      }
       cursor = m.result.nextCursor;
       if (!cursor) return;
     }
@@ -145,7 +170,8 @@ async function listAll() {
 }
 
 async function callTool(params) {
-  const full = String(params && params.name || '');
+  const asked = String(params && params.name || '');
+  const full = aliases.get(asked) || asked;
   const i = full.indexOf(SEP);
   const d = i > 0 ? downstream.get(full.slice(0, i)) : undefined;
   if (!d) return { error: { code: -32602, message: `unknown tool: ${full}` } };
@@ -165,6 +191,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     }
     case 'tools/list': {
       const tools = await listAll();
+      writeToolMap();   // before the reply: the first gated call can follow it immediately
       reply({ result: { tools } });
       // Tell the launcher the tools are in agy's hands. agy binds a turn's tool set when the turn STARTS, so a
       // task sent before this point runs its whole first turn without call_mcp_tool (seen live: MCP listed ~1s

@@ -94,6 +94,18 @@ const pre = (name, args, extra = {}) => ({
   reset(); await run(pre('edit_file', { Path: 'b.md', Target: 'x', Replacement: 'y' }));
   assert.strictEqual(gateCalls[0].args.input.file_path, path.resolve('/tmp/agent-x/b.md').replace(/^\/tmp/, require('node:fs').realpathSync('/tmp')));
   assert.strictEqual(gateCalls[0].args.input.new_string, 'y');
+  // A tool the hub exposed under an alias (its real name is over agy's 64-char limit) is translated back via
+  // the hub's map, so policy sees the real connector name — not an unknown alias.
+  {
+    const map = path.join(HOME, 'toolmap.json');
+    const real = 'composio-shared-m_7ec4eb1c6015c367__COMPOSIO_MULTI_EXECUTE_TOOL';
+    require('node:fs').writeFileSync(map, JSON.stringify({ COMPOSIO_MULTI_EXECUTE_TOOL_ab12cd34: real }));
+    reset();
+    const ra = await run(pre('call_mcp_tool', { ServerName: 'agentric', ToolName: 'COMPOSIO_MULTI_EXECUTE_TOOL_ab12cd34', Arguments: { tools: [] } }), { AOS_AGY_TOOLMAP_FILE: map });
+    assert.deepStrictEqual(ra.json, { decision: 'allow' });
+    assert.strictEqual(gateCalls[0].args.tool, `mcp__${real}`, 'alias resolved to the real <server>__<tool>');
+    assert.strictEqual(gateCalls[0].capability, 'connector.call');
+  }
   // The OS's own MCP tools (via the hub) never cost a gate call — same as Claude's mcp__agentos__*.
   reset();
   let r = await run(pre('call_mcp_tool', { ServerName: 'agentric', ToolName: 'agentos__recall', Arguments: { query: 'x' } }));

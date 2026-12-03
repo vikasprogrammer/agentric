@@ -46,6 +46,11 @@ import { ChatPlatform, chatLink, consolePage } from './governance/chat-links';
 import { SkillSummary, CatalogSkill } from './governance/skills';
 import { browseRepo, RemoteCatalog } from './governance/skill-registry';
 import { claudeSupportsReloadSkills, claudeSupportsGoal, GOAL_MAX_CHARS } from './edge/claude-cli';
+
+/** Where a runtime discovers workspace skills / sub-agents, relative to the agent folder. */
+function customizationDirOf(runtime: CodingRuntimeId): string {
+  return CODING_RUNTIMES[runtime].customizationDir ?? '.claude';
+}
 import { DEFAULT_IMAGE_COST_USD, resolveImageBackend, imageErrorInfo } from './edge/image-gen';
 import { VendorError, retryableStatus, timedFetch, withRetry, vendorErrorInfo } from './edge/vendor-fetch';
 import { DEFAULT_VIDEO_COST_PER_SEC_USD, DEFAULT_VIDEO_DURATION_SEC, resolveVideoBackend, videoBackend, VideoBackend } from './edge/video-gen';
@@ -166,7 +171,7 @@ export interface DmRef {
 }
 import { LauncherClient } from './edge/launcher';
 import { parseSecretRef } from './edge/secrets';
-import { materializeSubagents } from './edge/subagents';
+import { materializeSubagents, AGY_SUBAGENT_TOOLS } from './edge/subagents';
 import { guidanceStale } from './edge/dreaming';
 import { GithubIdentity } from './edge/github-identity';
 import { credentialDirHasLogin, credentialReadiness, preflightCredential, readConfigDirToken, configDirCanRefresh, checkClaudeToken } from './edge/runtime-account-check';
@@ -3830,14 +3835,14 @@ export class TerminalManager {
     // `.claude/agents`), so they only apply to a runtime that discovers them. Codex has its own
     // (differently-shaped) skills mechanism — not wired yet, so we skip rather than write files it
     // would ignore. The agent still gets its persona + Company context via the launcher's AGENTS.md.
-    if (caps.nativeSkills) this.materializeSkills(o.id, o.agent, manifest.dir);
+    if (caps.nativeSkills) this.materializeSkills(o.id, o.agent, manifest.dir, runtime);
     // Custom output styles are the same filesystem convention (`.claude/output-styles/`), and only the
     // SELECTED one applies — so the whole library is synced and no per-agent allowlist is needed.
     if (caps.outputStyle) this.materializeOutputStyles(o.id, o.agent, manifest.dir);
     // `/handoff` — the person's way to move a long conversation into a fresh session (see handoffSession).
     // Same filesystem convention as skills (`.claude/commands/<name>.md`), so claude-code only.
-    if (caps.nativeSkills) this.materializeHandoffCommand(manifest.dir);
-    if (caps.nativeSubagents) this.materializeSubagents(o.id, o.agent, manifest);
+    if (caps.nativeSkills && customizationDirOf(runtime) === '.claude') this.materializeHandoffCommand(manifest.dir);
+    if (caps.nativeSubagents) this.materializeSubagents(o.id, o.agent, manifest, runtime);
     // Unattended (automation/cron/task) runs are now an attachable interactive TUI, not `claude -p` — so a
     // human can take one over mid-run by simply attaching (no kill, no resume). The launcher's UNATTENDED
     // lane runs interactive + `--dangerously-skip-permissions` (the gate hook still governs every effect),
@@ -4993,7 +4998,8 @@ export class TerminalManager {
   supportsHandoffCommand(sessionId: string): boolean {
     const agent = this.sessionAgent(sessionId);
     const rt = agent ? this.os.agents.get(agent)?.runtime : undefined;
-    return CODING_RUNTIMES[isCodingRuntime(rt) ? rt : 'claude-code'].capabilities.nativeSkills;
+    const id: CodingRuntimeId = isCodingRuntime(rt) ? rt : 'claude-code';
+    return CODING_RUNTIMES[id].capabilities.nativeSkills && customizationDirOf(id) === '.claude';
   }
 
   /** The newest session this one was handed off to, if any. */
@@ -6879,17 +6885,23 @@ export class TerminalManager {
    * Best-effort: a skills failure must never block a session. Hand-authored per-agent skills are
    * preserved (and shadow same-named globals). The audit notes what was applied.
    */
-  private materializeSkills(sessionId: string, agent: string, agentDir: string): void {
+  private materializeSkills(sessionId: string, agent: string, agentDir: string, runtime: CodingRuntimeId = 'claude-code'): void {
     try {
       // The agent's own opt-in list (`AgentManifest.skills`) is ANDed with each skill's audience — see
       // SkillsStore.materialize. Audit the fact that a list was in play, so "why did my skill not show
       // up" is answerable from the trail rather than by reading two tables.
       const allow = this.os.agents.get(agent)?.skills;
-      const names = this.os.skills.materialize(path.join(agentDir, '.claude'), agent, allow);
+      const dir = customizationDirOf(runtime);
+      const names = this.os.skills.materialize(path.join(agentDir, dir), agent, allow);
+      // A runtime whose customization root the gate shields from the agent's SHELL (Antigravity: any
+      // command naming `.agents/` is refused, since a workspace hooks.json there switches the gate off)
+      // gets a second, runnable copy at `.aos/skills/` — the pptx/xlsx/pdf/media skills ship scripts.
+      if (dir !== '.claude') this.os.skills.materialize(path.join(agentDir, '.aos'), agent, allow);
       if (names.length)
         this.audit(sessionId, agent, 'skills.materialized', {
           count: names.length,
           skills: names,
+          dir,
           ...(allow?.length ? { allowlist: allow.length } : {}),
         });
     } catch (e) {
@@ -6918,9 +6930,12 @@ export class TerminalManager {
    * hook still governs every effect a sub-agent has (tagged with its `agent_type`); this just exposes
    * the teammate personas. Best-effort — a failure must never block a session launch.
    */
-  private materializeSubagents(sessionId: string, agent: string, manifest: AgentManifest): void {
+  private materializeSubagents(sessionId: string, agent: string, manifest: AgentManifest, runtime: CodingRuntimeId = 'claude-code'): void {
     try {
-      const names = materializeSubagents(path.join(manifest.dir!, '.claude'), manifest, this.os.agents, this.os.settings.subagentDefault());
+      const dir = customizationDirOf(runtime);
+      const names = dir === '.claude'
+        ? materializeSubagents(path.join(manifest.dir!, dir), manifest, this.os.agents, this.os.settings.subagentDefault())
+        : materializeSubagents(path.join(manifest.dir!, dir), manifest, this.os.agents, this.os.settings.subagentDefault(), AGY_SUBAGENT_TOOLS, 'antigravity');
       if (names.length) this.audit(sessionId, agent, 'subagents.materialized', { count: names.length, subagents: names });
     } catch (e) {
       this.audit(sessionId, agent, 'subagents.error', { error: String(e) });
@@ -6955,12 +6970,15 @@ export class TerminalManager {
     if (!rows.length) return { reloaded: 0 };
     // Sync the library (incl. the just-installed skill) into the agent's watched .claude/skills — once;
     // all of the agent's sessions run out of the same folder.
-    this.materializeSkills(rows[0].id, agent, manifest.dir);
-    if (!claudeSupportsReloadSkills()) return { reloaded: 0 }; // watcher still exposes it next turn
+    const runtime: CodingRuntimeId = isCodingRuntime(manifest.runtime) ? manifest.runtime : 'claude-code';
+    this.materializeSkills(rows[0].id, agent, manifest.dir, runtime);
+    const reload = CODING_RUNTIMES[runtime].reloadSkillsCommand;
+    if (!reload) return { reloaded: 0 };
+    if (runtime === 'claude-code' && !claudeSupportsReloadSkills()) return { reloaded: 0 }; // watcher still exposes it next turn
     let reloaded = 0;
     for (const r of rows) {
-      this.noteServerText(r.id, '/reload-skills');
-      if (this.backend.injectText(this.spaceFor(r.run_as ?? r.spawned_by), r.tmux, '/reload-skills', true)) {
+      this.noteServerText(r.id, reload);
+      if (this.backend.injectText(this.spaceFor(r.run_as ?? r.spawned_by), r.tmux, reload, true)) {
         reloaded++;
         this.audit(r.id, agent, 'skills.reloaded', { agent });
       }

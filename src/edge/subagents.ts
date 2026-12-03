@@ -42,6 +42,14 @@ export const SUBAGENT_DEFAULT_TOOLS: readonly string[] = [
   'mcp__agentos__kb_read',
 ];
 
+/**
+ * The same capped worker toolset in Antigravity's vocabulary (`.agents/agents/<name>.md` `tools:`). agy's
+ * search lives inside run_command (grep/find), and a misspelled name here HANGS the sub-agent (agy docs), so
+ * the list holds only built-ins verified on 1.5.23. No MCP: a sub-agent gets no Agentric tools, which is a
+ * tighter version of the claude cap (that one allows recall/kb reads). The gate still fires for every call.
+ */
+export const AGY_SUBAGENT_TOOLS: readonly string[] = ['read_file', 'write_file', 'edit_file', 'run_command'];
+
 /** Marker file listing the `.md` files we manage, so a re-sync refreshes ONLY ours and leaves any
  *  hand-authored per-agent sub-agents in `.claude/agents/` untouched (mirrors skills' `.aos-managed`). */
 const INDEX = '.aos-managed.json';
@@ -52,16 +60,27 @@ function yamlScalar(s: string): string {
   return `"${clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-/** Render one fleet manifest as a Claude Code sub-agent definition (frontmatter + persona body). */
-export function renderSubagentMd(delegate: AgentManifest, tools: readonly string[]): string {
+export type SubagentFormat = 'claude' | 'antigravity';
+
+/** Render one fleet manifest as a sub-agent definition (frontmatter + persona body) — Claude Code's
+ *  `.claude/agents/<id>.md` shape by default, or Antigravity's `.agents/agents/<id>.md` one. */
+export function renderSubagentMd(delegate: AgentManifest, tools: readonly string[], format: SubagentFormat = 'claude'): string {
   const persona = readPersona(delegate);
   const lines = [
     '---',
     `name: ${delegate.id}`,
     `description: ${yamlScalar(delegate.description || `The ${delegate.id} agent.`)}`,
-    `tools: ${tools.join(', ')}`,
   ];
-  if (delegate.model) lines.push(`model: ${delegate.model}`);
+  if (format === 'antigravity') {
+    // `model` takes only inherit|flash|pro, never a teammate's claude alias. `mainAgent: false` keeps the
+    // teammate out of the /agents "switch primary agent" list (it is a worker, not this session's identity).
+    // `commandExecutionPolicy: auto`: the default `sandbox` adds agy's own terminal sandbox on top of the
+    // gate, which is the authority here (the parent runs with --dangerously-skip-permissions too).
+    lines.push(`tools: [${tools.join(', ')}]`, 'model: inherit', 'mainAgent: false', 'subagent: true', 'commandExecutionPolicy: auto');
+  } else {
+    lines.push(`tools: ${tools.join(', ')}`);
+    if (delegate.model) lines.push(`model: ${delegate.model}`);
+  }
   lines.push('---', '');
   lines.push(
     `You are the **${delegate.id}** agent, invoked as a sub-agent to handle a focused slice of a`,
@@ -127,6 +146,7 @@ export function materializeSubagents(
   fleet: Map<string, AgentManifest>,
   defaultMode: 'all' | 'none' = 'all',
   tools: readonly string[] = SUBAGENT_DEFAULT_TOOLS,
+  format: SubagentFormat = 'claude',
 ): string[] {
   const agentsDir = path.join(claudeDir, 'agents');
   fs.mkdirSync(agentsDir, { recursive: true });
@@ -145,7 +165,7 @@ export function materializeSubagents(
   const written: string[] = [];
   for (const delegate of wanted) {
     try {
-      fs.writeFileSync(path.join(agentsDir, `${delegate.id}.md`), renderSubagentMd(delegate, tools));
+      fs.writeFileSync(path.join(agentsDir, `${delegate.id}.md`), renderSubagentMd(delegate, tools, format));
       written.push(delegate.id);
     } catch { /* skip a single unwritable delegate, keep the rest */ }
   }

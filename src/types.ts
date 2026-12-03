@@ -1511,6 +1511,15 @@ export interface CodingRuntimeSpec {
    * `$<credentialEnv.configDirVar>` (else `~/<dir>`) — where every session reads it. Box-wide: every
    * tenant on the box runs as the same OS user, so they all share it. `env` rides only on the login pane.
    */
+  /**
+   * Where this runtime discovers workspace customizations — skills (`<dir>/skills/<name>/SKILL.md`) and
+   * sub-agent definitions (`<dir>/agents/<name>.md`) — relative to the agent folder. Absent = `.claude`.
+   * Only read when the runtime declares `nativeSkills` / `nativeSubagents`.
+   */
+  customizationDir?: string;
+  /** The slash command that re-scans skills in a LIVE session, typed in after a same-session install.
+   *  Absent = none (the skill appears next launch). */
+  reloadSkillsCommand?: string;
   boxLogin?: {
     dir: string;
     env?: Record<string, string>;
@@ -1544,6 +1553,7 @@ export const CODING_RUNTIMES: Readonly<Record<CodingRuntimeId, CodingRuntimeSpec
     bin: 'claude',
     install: ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
     launchScript: 'claude-launch.sh',
+    reloadSkillsCommand: '/reload-skills',
     gateHook: 'gate-hook.sh',
     credentialEnv: { configDirVar: 'CLAUDE_CONFIG_DIR', apiKeyVar: 'ANTHROPIC_API_KEY', tokenVar: 'CLAUDE_CODE_OAUTH_TOKEN', configDirFile: '.credentials.json' },
     // Credential-dir ONLY. `tokenVar` stays declared because `claude -p` honours it (and the add-time probe
@@ -1693,6 +1703,8 @@ export const CODING_RUNTIMES: Readonly<Record<CodingRuntimeId, CodingRuntimeSpec
     credentialEnv: { configDirVar: 'AOS_REAL_AGY_DIR', apiKeyVar: 'GEMINI_API_KEY', configDirFile: 'antigravity-oauth-token' },
     liveCredentialKinds: [],
     guidedLogin: false,
+    customizationDir: '.agents',
+    reloadSkillsCommand: '/skills reload',
     // agy's sign-in is the same paste-a-code shape as claude's (verified 1.5.19): "Select login method" →
     // Google OAuth → an accounts.google.com link whose redirect page SHOWS the code → paste it back. A bad
     // code prints "token exchange failed … Press any key to go back" and the next screen mints a fresh link.
@@ -1719,9 +1731,11 @@ export const CODING_RUNTIMES: Readonly<Record<CodingRuntimeId, CodingRuntimeSpec
       // src/edge/antigravity-transcript.ts (turns, tokens, tool calls, timeline). Cost stays unknown:
       // there is no published price for a subscription-billed Gemini step.
       transcript: true,
-      // agy discovers `.agents/skills`, not `.claude/skills`, and every `.agents/` write is refused by
-      // the gate (a workspace hooks.json can switch the gate off) — so skills are not materialised yet.
-      nativeSkills: false, nativeSubagents: false,
+      // agy discovers `.agents/skills/<name>/SKILL.md` and `.agents/agents/<name>.md` (verified on 1.5.23).
+      // The SERVER writes them at launch; the agent itself still cannot write `.agents/` (a workspace
+      // hooks.json there switches the gate off). Skills are also copied to `.aos/skills/`, the path the
+      // agent's shell may run their scripts from — the gate refuses any command naming `.agents/`.
+      nativeSkills: true, nativeSubagents: true,
       statusLine: false, permissionMode: false, outputStyle: false,
       // PreToolUse fires for write_file / edit_file / call_mcp_tool and for subagents' calls (verified).
       fileWriteGate: true, mcpGate: true,
