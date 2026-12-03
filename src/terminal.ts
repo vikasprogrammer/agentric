@@ -10,6 +10,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { tmpdir } from 'os';
 import { newId } from './id';
 import { AgentOS } from './kernel';
 import { Db } from './state/db';
@@ -74,6 +75,11 @@ const MID_TURN_MAX_MS = 2 * 3600_000;
 export const CONNECTOR_FILE_RETENTION_DAYS = 30;
 /** Sessions pruned per pass — bounds the synchronous unlinks one pass costs the event loop (~6 files each). */
 const CONNECTOR_PRUNE_MAX_SESSIONS = 500;
+/** A session temp dir is never swept within this long of its own last change or its session's last
+ *  activity: covers the gap between `sessionEnv` creating it and the pane coming up, and a follow-up that
+ *  resumes the transcript soon after the run ended and still names files from it. See
+ *  {@link TerminalManager.pruneSessionTmp}. */
+const SESSION_TMP_GRACE_MS = 60 * 60_000;
 /** How long the LAUNCH-TIME `busy_since` prediction may stand before we stop believing a turn started.
  *  `createSession` stamps `busy_since = created_at` because a launch normally seeds a prompt — but that
  *  is a PREDICTION, not evidence, and the runtime has plenty of ways to open without ever running a turn
@@ -5908,7 +5914,86 @@ export class TerminalManager {
     // holds this app's node (claude is usually installed alongside it) plus the standard bins. Flag
     // off we leave PATH untouched so the session inherits the app's richer environment as before.
     if (this.uidIsolation) env.PATH = `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
+    // A temp dir of its own, deleted once the pane is gone (pruneSessionTmp) — so whatever the agent's
+    // tools leave in $TMPDIR dies with the run instead of piling up in the box's shared temp folder.
+    const tmp = this.ensureSessionTmp(id);
+    if (tmp) { env.TMPDIR = tmp; env.TMP = tmp; env.TEMP = tmp; }
     return env;
+  }
+
+  /**
+   * Where this tenant's per-session temp dirs live: `/tmp/aos-runs/<tenant>/`. Why it exists: agents run
+   * test suites, builds and scripts that write to $TMPDIR and never clean up. On the Mac Mini, Go tests
+   * of a product repo left ~7,000 SQLite test DBs (12 GB) plus 57k scratch dirs in the shared user temp
+   * folder, which nothing ever swept — the box ran its disk to 96%. Scoping $TMPDIR per session makes the
+   * session's own end the cleanup point, whatever tool made the mess.
+   *
+   * `/tmp` rather than `os.tmpdir()` on purpose: macOS's per-user temp path is already ~49 chars, and
+   * unix-socket paths cap at 104 — Chrome's `$TMPDIR/.com.google.Chrome.XXXXXX/SingletonSocket` alone adds
+   * ~41, so a session dir under it would stop a headless browser from starting. `/tmp/aos-runs/<slug>/<id>`
+   * stays shorter than the default it replaces. Per TENANT so each runtime owns its whole subtree and can
+   * sweep it from its own rows (several tenant processes share one box's /tmp).
+   *
+   * Off under uid isolation (the session runs as another uid, which could not write here) and with no data
+   * home (demo/in-memory).
+   */
+  private sessionTmpRoot(): string | null {
+    if (this.uidIsolation || !this.os.paths) return null;
+    const slug = String(this.os.tenant || 'default').replace(/[^A-Za-z0-9_-]/g, '_');
+    const base = fs.existsSync('/tmp') ? '/tmp' : tmpdir();
+    return path.join(base, 'aos-runs', slug);
+  }
+
+  /** Create (if needed) and return this session's temp dir, or null to leave $TMPDIR inherited. Refuses a
+   *  root that is a symlink or someone else's — on a shared /tmp another user could pre-create it. */
+  private ensureSessionTmp(sessionId: string): string | null {
+    const root = this.sessionTmpRoot();
+    if (!root || !/^[A-Za-z0-9_-]+$/.test(sessionId)) return null;
+    try {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+      for (const d of [path.dirname(root), root]) {
+        fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+        const st = fs.lstatSync(d);
+        if (!st.isDirectory() || st.isSymbolicLink() || (uid !== undefined && st.uid !== uid)) return null;
+      }
+      const dir = path.join(root, sessionId);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return dir;
+    } catch { return null; }
+  }
+
+  /**
+   * Delete the temp dir of every session whose pane is gone. Liveness is the PANE (`aliveNames`), never
+   * the row's status: an interactive run reads `done` while it sits idle and can still use its temp files.
+   * A dir with no row (deleted session, harness leftover) goes too — the subtree is this tenant's alone.
+   * Liveness unknown (launcher backend / failed poll) → delete nothing. Never throws.
+   */
+  pruneSessionTmp(nowMs = Date.now()): number {
+    const root = this.sessionTmpRoot();
+    if (!root) return 0;
+    let names: string[];
+    try { names = fs.readdirSync(root); } catch { return 0; }
+    if (!names.length) return 0;
+    const alive = this.backend.aliveNames();
+    if (!alive) return 0;
+    const rows = new Map<string, { tmux: string; at: number }>();
+    for (let i = 0; i < names.length; i += 500) {
+      const chunk = names.slice(i, i + 500);
+      for (const r of this.db.prepare(`SELECT id, tmux, COALESCE(updated_at, created_at) AS at FROM term_sessions WHERE id IN (${chunk.map(() => '?').join(',')})`).all<{ id: string; tmux: string; at: number }>(...chunk)) rows.set(r.id, r);
+    }
+    let removed = 0;
+    for (const id of names) {
+      const r = rows.get(id);
+      if (this.launching.has(id) || alive.has(r?.tmux ?? `aos-${id}`)) continue;
+      const p = path.join(root, id);
+      try {
+        const st = fs.lstatSync(p);
+        if (nowMs - Math.max(st.mtimeMs, r?.at ?? 0) < SESSION_TMP_GRACE_MS) continue;
+        fs.rmSync(p, { recursive: true, force: true });
+        removed++;
+      } catch { /* gone already / unreadable — next pass */ }
+    }
+    return removed;
   }
 
   /**

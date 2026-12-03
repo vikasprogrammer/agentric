@@ -24,6 +24,9 @@ RESUMED_FROM_ENV=
 if [ "${RESUME:-}" = "1" ] && [ -n "${ENV_FILE:-}" ] && [ -f "${ENV_FILE}" ]; then
   # shellcheck disable=SC1090
   . "$ENV_FILE"
+  # The per-session $TMPDIR (TerminalManager.sessionTmpRoot) is swept once the pane is gone, so a revived
+  # pane may name a dir that no longer exists — recreate it, or fall back to the inherited temp dir.
+  if [ -n "${TMPDIR:-}" ] && ! mkdir -p -m 700 "$TMPDIR" 2>/dev/null; then unset TMPDIR TMP TEMP; fi
   # attach.sh browser-reattach resurrect: the sourced env carries the ORIGINAL launch TASK, which is
   # ALREADY in the transcript we're about to `--resume`. The unattended/resident resume branch below must
   # NOT re-seed it (doing so replays the first prompt — e.g. re-pasting the Slack/Discord trigger message).
