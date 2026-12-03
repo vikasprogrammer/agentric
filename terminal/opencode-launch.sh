@@ -42,6 +42,9 @@ set -u
 if [ "${RESUME:-}" = "1" ] && [ -n "${ENV_FILE:-}" ] && [ -f "${ENV_FILE}" ]; then
   # shellcheck disable=SC1090
   . "$ENV_FILE"
+  # The per-session $TMPDIR (TerminalManager.sessionTmpRoot) is swept once the pane is gone, so a revived
+  # pane may name a dir that no longer exists — recreate it, or fall back to the inherited temp dir.
+  if [ -n "${TMPDIR:-}" ] && ! mkdir -p -m 700 "$TMPDIR" 2>/dev/null; then unset TMPDIR TMP TEMP; fi
 fi
 
 # `opencode` is commonly installed under a node prefix or homebrew bin; make sure it's findable even

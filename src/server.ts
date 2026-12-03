@@ -549,6 +549,12 @@ export function startServer(port = Number(process.env.PORT) || 3010): http.Serve
         const pr = requestMetrics.phase('reaper:connectorFiles', () => rt.tm.pruneConnectorFiles());
         if (pr.sessions) rt.os.audit.append({ ts: Date.now(), runId: '-', tenant: rt.os.tenant, principal: 'system', type: 'connectors.pruned', data: { sessions: pr.sessions, files: pr.files } });
       } catch { /* retention must never crash the sweep */ }
+      // Per-session $TMPDIR (TerminalManager.sessionTmpRoot): gone with the pane. Audited by count — a
+      // janitor that quietly cleans up after a leak hides the leak.
+      try {
+        const n = requestMetrics.phase('reaper:sessionTmp', () => rt.tm.pruneSessionTmp());
+        if (n) rt.os.audit.append({ ts: Date.now(), runId: '-', tenant: rt.os.tenant, principal: 'system', type: 'session.tmp.pruned', data: { sessions: n } });
+      } catch { /* retention must never crash the sweep */ }
     }
     try { requestMetrics.phase('reaper:idleSpaces', () => rt.tm.reapIdleSpaces()); } catch { /* never let the sweep crash */ }
     try { requestMetrics.phase('reaper:idleSessions', () => rt.tm.reapIdleSessions()); } catch { /* idle reaper (warm chat + unattended backstop) — never crash the sweep */ }
