@@ -8,6 +8,13 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.497.2] - 2026-12-03
+
+### Fixed
+- **An unattended Antigravity run no longer hangs on agy's first-run setup.** It refuses and says to answer the two one-time screens (colour scheme, Google data sharing) in one interactive session. The data-sharing box comes pre-ticked and is an account setting, so Agentric doesn't skip the screen on your behalf; the interactive session points out that unticking it opts out.
+- **Antigravity agents find their Agentric tools.** agy keeps MCP tools out of the model's list behind `call_mcp_tool`, and a first run concluded the tools were missing. The generated `AGENTS.md` now says where they are.
+  **For admins:** Before an Antigravity agent runs on a schedule, open one interactive session of it and answer agy's one-time setup. Untick data sharing if you don't want to share with Google.
+
 ## [0.497.1] - 2026-12-03
 ### Changed
 - **Antigravity's sign-in moved to Runtime accounts.** It sat in the Runtimes list, but Runtime accounts is where a box's logins live (Claude's box default login is shown there), so that is where owners looked. The Runtimes list still shows whether Antigravity is signed in, and points there.
