@@ -6067,6 +6067,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         id: r.id, label: r.label, suggestedModels: r.suggestedModels, capabilities: r.capabilities,
         bin: r.bin, install: r.install.join(' '),
         installed: present.get(r.id)?.installed ?? false, version: present.get(r.id)?.version,
+        boxLogin: present.get(r.id)?.boxLogin, signedIn: present.get(r.id)?.signedIn,
       }));
       return sendJson(res, 200, { agent: ag.id, runtime: ag.runtime, runtimes, description: ag.description, model: ag.model, effort: ag.effort, permissionMode: ag.permissionMode, outputStyle: ag.outputStyle, outputStyles: os.outputStyles.names(), examplePrompts: ag.examplePrompts, shellSecrets: ag.shellSecrets, skills: ag.skills ?? [], tools: ag.tools ?? [], usableSubagents: ag.usableSubagents ?? [], spawnableAsSubagent: ag.spawnableAsSubagent !== false, subagentOnly: ag.subagentOnly === true, chatReachable: ag.chatReachable !== false, netMode: ag.netMode ?? 'open', category: ag.category, icon: ag.icon });
     }
@@ -6506,6 +6507,22 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       data: { runtime: id, version: result.version, error: result.error },
     });
     return sendJson(res, result.ok ? 200 : 500, result);
+  }
+  // One-per-box sign-in (`CodingRuntimeSpec.boxLogin` — antigravity): the console drives the runtime's OWN
+  // login, and the credential file it writes is moved to where every session reads it. Owner-only, like
+  // install: it changes the box, and on a multi-tenant box every tenant shares it (same OS user). Poll,
+  // code and cancel go through the guided-login routes below — same manager, same state machine.
+  if (method === 'POST' && /^\/api\/runtimes\/[^/]+\/login$/.test(p)) {
+    if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
+    const id = decodeURIComponent(p.split('/')[3] ?? '');
+    if (!isCodingRuntime(id as RuntimeId)) return sendJson(res, 400, { error: `unknown runtime: ${id}` });
+    const present = runtimePresence().find((r) => r.id === id);
+    if (!present?.installed) return sendJson(res, 400, { error: `${CODING_RUNTIMES[id as CodingRuntimeId].label} is not installed on this box — install it first` });
+    try {
+      const login = tm.logins.startBox(id as CodingRuntimeId);
+      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'runtime.box.login.requested', data: { runtime: id, loginId: login.id } });
+      return sendJson(res, 200, { ok: true, login });
+    } catch (e) { return sendJson(res, 400, { error: (e as Error).message }); }
   }
   if (method === 'POST' && p === '/api/runtime-accounts') {
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });

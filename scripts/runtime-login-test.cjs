@@ -274,6 +274,93 @@ assert(killed.length === before + 1, 'the pane is killed');
 assert(!fs.existsSync(path.join(accountsDir, 'claude-code', 'abandoned')), 'the half-built credential dir is removed');
 assert(m.poll(s.id) === null, 'and the login is forgotten');
 
+console.log('\n\x1b[1m5) Box sign-in (antigravity): scratch HOME, Google link, bad-code retry, the file lands where sessions read it\x1b[0m');
+// NEVER the real ~/.gemini: the box path honours the same override the launcher does.
+const REAL = path.join(HOME, 'agy-real');
+process.env.AOS_REAL_AGY_DIR = REAL;
+const realFile = path.join(REAL, 'antigravity-oauth-token');
+const AGY_METHOD = 'Welcome to the Antigravity CLI. You are currently not signed in.\n Select login method:\n > 1. Google OAuth\n   2. Use a Google Cloud project\n   ↑/↓ Navigate · enter Select';
+const gurl = (state) => `https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071-x.apps.googleusercontent.com&code_challenge=abc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=${state}`;
+const AGY_URL_SCREEN = (u) => ` Open the URL below in your browser:\n ────────────\n ${u}\n ────────────\n Copy and paste the URL or click on the link below:\n → Click here to authenticate\n After authenticating, copy the code displayed in the browser and paste it below:\n authorization code...`;
+const AGY_BAD = ' Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"\n Press any key to go back.';
+
+m = mk();
+typed.length = 0;
+pane = AGY_METHOD;
+s = m.startBox('antigravity');
+const box = spawned[spawned.length - 1];
+assert(s.target === 'box' && s.phase === 'starting', 'startBox() starts a box-target login', JSON.stringify(s));
+assert(box.argv[0] === 'agy' && box.argv[1] === '--log-file' && box.argv[2] === path.join(box.env.HOME, 'signin.agy.log'),
+  'it runs agy with the scratch HOME in its command line, so a leftover process can be found and killed', box.argv.join(' '));
+assert(box.env.HOME && box.env.HOME.startsWith(path.join(accountsDir, 'antigravity')) && fs.existsSync(box.env.HOME), 'with HOME at a scratch dir inside the tenant home — the live sign-in is untouched mid-flow', box.env.HOME);
+assert(box.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === '1', 'file token storage is forced (macOS would otherwise use the Keychain)');
+assert(m.startBox('antigravity').id === s.id, 'a second start while one is in flight returns the same login');
+
+m.poll(s.id);
+assert(typed.length === 1 && typed[0].submit, 'the login-method picker is answered with its default (Google OAuth)');
+pane = AGY_URL_SCREEN(gurl('first1'));
+s = m.poll(s.id);
+assert(s.phase === 'awaiting-code' && s.url === gurl('first1'), 'the Google authorize link is surfaced', JSON.stringify(s));
+
+s = m.submitCode(s.id, 'bogus');
+pane = AGY_BAD;
+s = m.poll(s.id);
+assert(s.phase === 'starting' && s.codeAttempts === 1 && !!s.notice, 'a rejected code re-arms instead of failing', JSON.stringify(s));
+assert(typed[typed.length - 1].text === '' && typed[typed.length - 1].enterPresses === 1, 'by pressing a key on "Press any key to go back"');
+pane = AGY_METHOD;
+const nTyped = typed.length;
+m.poll(s.id);
+assert(typed.length === nTyped + 1, 'the login-method picker it goes back to is answered again');
+pane = AGY_URL_SCREEN(gurl('second2'));
+s = m.poll(s.id);
+assert(s.phase === 'awaiting-code' && s.url === gurl('second2'), 'and the FRESH link is surfaced', JSON.stringify(s));
+
+s = m.submitCode(s.id, '4/0good');
+const scratch = box.env.HOME;
+fs.mkdirSync(path.join(scratch, '.gemini/antigravity-cli'), { recursive: true });
+fs.writeFileSync(path.join(scratch, '.gemini/antigravity-cli/antigravity-oauth-token'), '{"refresh_token":"r1"}');
+s = m.poll(s.id);
+assert(s.phase === 'done', 'the token file appearing in the scratch HOME completes the sign-in', JSON.stringify(s));
+assert(fs.readFileSync(realFile, 'utf8') === '{"refresh_token":"r1"}', 'the token is moved to where sessions read it');
+assert((fs.statSync(realFile).mode & 0o777) === 0o600, 'readable by the service user only', (fs.statSync(realFile).mode & 0o777).toString(8));
+assert(!fs.existsSync(scratch), 'the scratch HOME is removed');
+assert(!aos.runtimeAccounts.get('antigravity', 'this box'), 'no pool account is registered');
+assert(!JSON.stringify(audits).includes('4/0good'), 'the code is never audited');
+assert(audits.some((a) => a.type === 'runtime.box.login.completed' && a.data.replaced === false), 'completion is audited');
+
+// Signing in again replaces the token and keeps the previous one beside it.
+m = mk();
+pane = AGY_METHOD;
+s = m.startBox('antigravity');
+const scratch2 = spawned[spawned.length - 1].env.HOME;
+fs.mkdirSync(path.join(scratch2, '.gemini/antigravity-cli'), { recursive: true });
+fs.writeFileSync(path.join(scratch2, '.gemini/antigravity-cli/antigravity-oauth-token'), '{"refresh_token":"r2"}');
+s = m.poll(s.id);
+assert(s.phase === 'done' && fs.readFileSync(realFile, 'utf8') === '{"refresh_token":"r2"}', 'signing in again replaces the token');
+assert(fs.readFileSync(realFile + '.prev', 'utf8') === '{"refresh_token":"r1"}', 'and keeps the previous one as .prev');
+
+// A link the CLI hard-wrapped over several rows is reassembled.
+m = mk();
+pane = AGY_METHOD;
+s = m.startBox('antigravity');
+m.poll(s.id);
+const u3 = gurl('wrap33');
+pane = ` Open the URL below in your browser:\n ${u3.slice(0, 90)}\n ${u3.slice(90, 200)}\n ${u3.slice(200)}\n After authenticating, copy the code displayed in the browser and paste it below:`;
+s = m.poll(s.id);
+assert(s.url === u3, 'a wrapped Google link is reassembled whole', s.url);
+
+// Cancel: scratch gone, the live token untouched.
+const scratch3 = spawned[spawned.length - 1].env.HOME;
+m.cancel(s.id);
+assert(!fs.existsSync(scratch3), 'cancel removes the scratch HOME');
+assert(fs.readFileSync(realFile, 'utf8') === '{"refresh_token":"r2"}', 'and leaves the live sign-in exactly as it was');
+
+const { boxSignedIn } = require(path.join(ROOT, 'dist/edge/runtime-install.js'));
+assert(boxSignedIn('antigravity') === true, 'presence reports the box signed in');
+assert(boxSignedIn('claude-code') === undefined, 'a pooled runtime reports no box sign-in at all');
+fs.rmSync(realFile);
+assert(boxSignedIn('antigravity') === false, 'and not signed in once the file is gone');
+
 console.log(`\n${fail === 0 ? '\x1b[32m' : '\x1b[31m'}${pass} passed, ${fail} failed\x1b[0m\n`);
 try { fs.rmSync(HOME, { recursive: true, force: true }); } catch { /* best effort */ }
 process.exit(fail === 0 ? 0 : 1);

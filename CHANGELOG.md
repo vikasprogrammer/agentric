@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.497.0] - 2026-12-03
+### Added
+- **Sign the box in to Antigravity from the console.** Settings → Runtime → Runtimes now shows whether Antigravity is signed in, and an owner can sign it in there (or from an agent set to Antigravity) with no ssh. It works like Claude's sign-in: open the link, sign in with Google, paste the code the page shows. The server runs agy's own sign-in with a scratch home folder and only moves the new token into place once it exists, so a cancelled attempt changes nothing. One sign-in covers every tenant on the box. Pinned by `scripts/runtime-login-test.cjs`.
+  **For admins:** You can now sign this box in to Antigravity from Settings, with no terminal: click Sign in, open the link, and paste the code back. [Open Runtimes](#/settings/runtime)
+
 ## [0.496.4] - 2026-12-03
 ### Fixed
 - **Installing Antigravity from the console works on Linux boxes.** The installer was piped into `sh`, which is dash on Debian/Ubuntu, and Google's script needs bash (`set -o pipefail`), so it failed at once with "Illegal option -o pipefail". It now runs under bash. Pinned by `scripts/antigravity-gate-test.cjs`.

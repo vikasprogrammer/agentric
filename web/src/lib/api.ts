@@ -178,6 +178,8 @@ export interface RuntimeLogin {
   /** Codes rejected so far in this login. */
   codeAttempts?: number
   startedAt: number
+  /** `box` = a one-per-box sign-in (Settings → Runtimes), not a pooled account. */
+  target?: 'pool' | 'box'
 }
 /** `refreshing` = `<runtime>/<name>` for each account whose usage snapshot is being re-probed in the
  *  background right now (the read kicked it — see src/edge/runtime-account-usage.ts). The `accounts` in
@@ -194,9 +196,18 @@ export interface RuntimePickerInfo {
   install: string
   installed: boolean
   version?: string
+  /** See RuntimePresence. */
+  boxLogin?: boolean
+  signedIn?: boolean
 }
 /** Presence of every coding runtime on this box (Settings → Runtimes). */
-export interface RuntimePresence { id: string; label: string; bin: string; installed: boolean; version?: string; install: string }
+export interface RuntimePresence {
+  id: string; label: string; bin: string; installed: boolean; version?: string; install: string
+  /** The runtime's login is one-per-box (no account pool) — the console can drive it (Sign in). */
+  boxLogin?: boolean
+  /** With `boxLogin`: does the box hold a sign-in where sessions read it? */
+  signedIn?: boolean
+}
 
 export interface RuntimeAccountsResp { accounts: RuntimeAccount[]; runtimes: RuntimeSpecInfo[]; logins?: RuntimeLogin[]; refreshing?: string[]; boxDefault?: { dir: string; loginExpiresAt?: number; loginDead?: boolean }; error?: string }
 
@@ -2488,6 +2499,7 @@ export const api = {
   agentClaude: (id: string) => call<{ agent: string; runtime: string; exists: boolean; content: string; error?: string }>('GET', `/api/agents/${encodeURIComponent(id)}/claude`),
   saveAgentClaude: (id: string, content: string) => call<{ ok: boolean; error?: string }>('PUT', `/api/agents/${encodeURIComponent(id)}/claude`, { content }),
   runtimes: () => call<{ runtimes?: RuntimePresence[]; error?: string }>('GET', '/api/runtimes'),
+  startBoxLogin: (id: string) => call<{ ok?: boolean; error?: string; login?: RuntimeLogin }>('POST', `/api/runtimes/${encodeURIComponent(id)}/login`),
   installRuntime: (id: string) => call<{ ok?: boolean; version?: string; error?: string }>('POST', `/api/runtimes/${encodeURIComponent(id)}/install`),
   agentConfig: (id: string) => call<{ agent: string; error?: string; runtime?: string; runtimes?: RuntimePickerInfo[]; description?: string; examplePrompts?: string[]; shellSecrets?: string[]; skills?: string[]; tools?: string[]; usableSubagents?: string[]; spawnableAsSubagent?: boolean; chatReachable?: boolean; netMode?: 'open' | 'allowlist'; category?: string; icon?: string } & RuntimeTuning>('GET', `/api/agents/${encodeURIComponent(id)}/config`),
   saveAgentConfig: (id: string, patch: RuntimeTuningPatch & { runtime?: string; description?: string; examplePrompts?: string[]; shellSecrets?: string[]; skills?: string[]; tools?: string[]; usableSubagents?: string[]; spawnableAsSubagent?: boolean; chatReachable?: boolean; netMode?: 'open' | 'allowlist'; category?: string; icon?: string }) => call<{ ok: boolean; error?: string; description?: string; examplePrompts?: string[]; shellSecrets?: string[]; skills?: string[]; tools?: string[]; usableSubagents?: string[]; spawnableAsSubagent?: boolean; chatReachable?: boolean; netMode?: 'open' | 'allowlist'; category?: string; icon?: string; runtime?: string } & RuntimeTuning>('PUT', `/api/agents/${encodeURIComponent(id)}/config`, patch),

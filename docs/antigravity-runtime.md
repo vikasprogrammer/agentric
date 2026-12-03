@@ -116,12 +116,31 @@ containment is `AOS_UID_ISOLATION`, which agy, like every non-Claude runtime, do
   the macOS Keychain or a token file depending on whether it *thinks* it's in an ssh session, so a
   launchd-spawned pane could be signed out while your shell is signed in. The file is
   `~/.gemini/antigravity-cli/antigravity-oauth-token`. The launcher refuses to start without it, because
-  agy's fallback is an interactive sign-in that would park an unattended run. One-time setup, as the
+  agy's fallback is an interactive sign-in that would park an unattended run.
+- **Signing the box in, from the console (v0.497.0).** Settings → Runtime → Runtimes shows Antigravity as
+  *signed in* / *not signed in*, and an owner gets a **Sign in** button there and on any agent set to
+  Antigravity. agy's sign-in is the same paste-a-code shape as claude's (verified on 1.5.19): "Select login
+  method" → Google OAuth → an `accounts.google.com` link whose redirect page (`antigravity.google/oauth-callback`)
+  SHOWS the code → paste it back. `RuntimeLoginManager.startBox` (`src/edge/runtime-login.ts`) runs bare
+  `agy` in a throwaway pane with **`HOME` pointed at a scratch dir** under the tenant home, answers the
+  method picker, relays the link and the code, and when agy writes its token in the scratch HOME, moves
+  **that one file** to `$AOS_REAL_AGY_DIR` or `~/.gemini/antigravity-cli` (temp file + rename, mode 0600,
+  the previous token kept as `.prev`). The live sign-in is untouched until the new one exists, so a
+  cancelled or failed attempt changes nothing. A bad code prints `token exchange failed … Press any key to
+  go back`; the flow presses a key, answers the picker again and shows the fresh link.
+  Box-wide: every tenant on a box runs as the same OS user and reads the same file, so whichever owner
+  signs in, signs in the box (audited `runtime.box.login.*`, with `runtime.box.login.requested` naming who).
+  Two traps the code guards: agy OUTLIVES its pane, so the login passes `--log-file <scratch>/signin.agy.log`
+  and the cleanup kills any leftover `agy` whose command line carries that scratch path — anchored on the
+  program name, because the pane's `sh -c` and possibly the tmux server (if this was the first command on the
+  socket) carry the path too. Not available under `AOS_UID_ISOLATION`. The manual way still works, as the
   service user, from a normal shell:
 
   ```bash
   AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy     # complete the Google sign-in, then /exit
   ```
+  On macOS, signing in WITHOUT that variable stores the token in the Keychain, which sessions don't read.
+  The console flow always forces the file.
 - **`GEMINI_API_KEY` and `AGY_ADC_AUTH` are stripped** from the session environment. Hooks were reported
   not firing under API-key and ADC auth
   ([#893](https://github.com/google-antigravity/antigravity-cli/issues/893),

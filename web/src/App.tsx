@@ -940,7 +940,7 @@ function invalidateOutputStyles() { outputStylesCache = null }
 /** What the agent-config route tells the console about a runtime: its label, the model ids worth
  *  suggesting, and which knobs it honours. Mirrors CODING_RUNTIMES server-side so the picker never
  *  hardcodes the registry. */
-type RuntimeInfo = { id: string; label: string; suggestedModels: string[]; capabilities: Record<string, boolean>; bin?: string; install?: string; installed?: boolean; version?: string }
+type RuntimeInfo = { id: string; label: string; suggestedModels: string[]; capabilities: Record<string, boolean>; bin?: string; install?: string; installed?: boolean; version?: string; boxLogin?: boolean; signedIn?: boolean }
 
 function TuningFields({ tuning, onChange, modelPlaceholder = 'inherit', inheritLabel = 'inherit', permInheritLabel, runtime }: {
   tuning: RuntimeTuning
@@ -16014,6 +16014,14 @@ function NewAgentPage({ me, onCreated }: { me: Member; onCreated: (id: string) =
                 </select>
                 {(() => {
                   const info = runtimes.find((x) => x.id === runtime)
+                  if (info?.installed && info.boxLogin && !info.signedIn) {
+                    return (
+                      <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
+                        <p className="text-[11px] text-amber-700 dark:text-amber-500"><b>{info.label}</b> is not signed in on this box, so sessions on it cannot start.</p>
+                        <BoxSignIn runtime={info} me={me} signedIn={false} onDone={async () => { const list = await api.runtimes(); setRuntimes(list.runtimes ?? []) }} />
+                      </div>
+                    )
+                  }
                   if (!info || info.installed) return null
                   // Creating an agent on a runtime this box lacks would produce an agent whose every
                   // session parks on "the CLI is not on PATH". Offer the install here, as the edit
@@ -16188,6 +16196,14 @@ function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents
               // A runtime whose CLI is missing would let the operator save a choice that parks every
               // future session on "the 'x' CLI is not on PATH". Offer the install here instead.
               const info = runtimes.find((x) => x.id === runtime)
+              if (info?.installed && info.boxLogin && !info.signedIn) {
+                return (
+                  <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
+                    <p className="text-[11px] text-amber-700 dark:text-amber-500"><b>{info.label}</b> is not signed in on this box, so sessions on it cannot start.</p>
+                    <BoxSignIn runtime={info} signedIn={false} onDone={async () => { const cfg = await api.agentConfig(agentId); setRuntimes(cfg.runtimes ?? []) }} />
+                  </div>
+                )
+              }
               if (!info || info.installed !== false) return null
               return (
                 <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
@@ -20656,6 +20672,84 @@ function runtimeUsageCell(a: RuntimeAccount, refreshing = false) {
  *  runtime whose binary is missing, and every session on it then parks on "the 'x' CLI is not on PATH"
  *  — a dead end an operator could previously only fix by ssh-ing into the box. Install is owner-only
  *  (it writes a global package to the host) and audited (`runtime.install.*`). */
+/**
+ * Sign the BOX in to a runtime whose login is one-per-box (antigravity): the server drives the runtime's
+ * own sign-in, this shows its link and relays the code the browser displays. Shared by Settings →
+ * Runtimes and the agent runtime picker. The flow only advances while this polls (no server timer).
+ */
+function BoxSignIn({ runtime, me, signedIn, onDone }: { runtime: { id: string; label: string }; me?: Member; signedIn?: boolean; onDone: () => void }) {
+  const [login, setLogin] = useState<RuntimeLogin | null>(null)
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    if (!login || login.phase === 'done' || login.phase === 'failed') return
+    const t = setInterval(async () => {
+      const r = await api.pollRuntimeLogin(login.id)
+      if (!r.login) return
+      setLogin(r.login)
+      if (r.login.phase === 'done') { setLogin(null); onDone() }
+    }, 1500)
+    return () => clearInterval(t)
+  }, [login?.id, login?.phase])
+  // Without `me` (the agent page has none) the button shows and the server's owner check answers.
+  if (me && me.role !== 'owner') return signedIn ? null : <span className="text-[11px] text-muted-foreground">an owner can sign in</span>
+  const start = async () => {
+    setBusy(true); setErr('')
+    const r = await api.startBoxLogin(runtime.id)
+    setBusy(false)
+    if (r.error || !r.login) return setErr(r.error ?? 'could not start')
+    setLogin(r.login)
+  }
+  const submit = async () => {
+    setBusy(true)
+    const r = await api.submitRuntimeLoginCode(login!.id, code.trim())
+    setBusy(false)
+    if (r.error) return setErr(r.error)
+    setCode(''); setErr(''); if (r.login) setLogin(r.login)
+  }
+  const cancel = async () => { if (login) await api.cancelRuntimeLogin(login.id); setLogin(null); setCode(''); setErr('') }
+  if (!login) {
+    return (
+      <span className="inline-flex flex-wrap items-center justify-end gap-2">
+        <Button size="sm" variant="outline" className="h-6 text-[11px]" disabled={busy} onClick={start}>
+          {busy ? 'Starting…' : signedIn ? 'Sign in again' : `Sign in to ${runtime.label}`}
+        </Button>
+        {err && <span className="text-[11px] text-red-600 dark:text-red-400">⚠ {err}</span>}
+      </span>
+    )
+  }
+  return (
+    <div className="space-y-2 rounded-md border bg-muted/30 p-2 text-left">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium">Signing this box in to {runtime.label}</span>
+        <button className="text-xs text-muted-foreground hover:text-foreground" onClick={cancel}>{login.phase === 'failed' ? 'Close' : 'Cancel'}</button>
+      </div>
+      {login.notice && <p className="rounded-md border border-amber-500/40 bg-amber-500/5 px-2 py-1 text-xs text-amber-700 dark:text-amber-400">{login.notice}</p>}
+      {login.phase === 'starting' && <p className="text-xs text-muted-foreground">{login.notice ? 'Preparing a fresh sign-in link…' : 'Starting the sign-in — the link appears here in a moment…'}</p>}
+      {login.phase === 'awaiting-code' && login.url && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            1. Open this link and sign in with the Google account agents should use. 2. Paste the code the page shows you.
+            Every agent session on this box uses this sign-in, for every tenant on it.
+          </p>
+          <div className="flex items-center gap-2">
+            <a href={login.url} target="_blank" rel="noreferrer" className="truncate text-xs text-blue-600 underline dark:text-blue-400">{login.url}</a>
+            <button className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => copyText(login.url!)}>Copy</button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="paste the code from the browser" autoComplete="off" className="h-8 w-72 font-mono text-xs" />
+            <Button size="sm" onClick={submit} disabled={busy || !code.trim()}>Finish</Button>
+          </div>
+        </div>
+      )}
+      {login.phase === 'exchanging' && <p className="text-xs text-muted-foreground">Completing the sign-in…</p>}
+      {login.phase === 'failed' && <p className="text-xs text-red-600 dark:text-red-400">⚠ {login.error}</p>}
+      {err && <p className="text-xs text-red-600 dark:text-red-400">⚠ {err}</p>}
+    </div>
+  )
+}
+
 function RuntimeInstallSettings({ me }: { me: Member }) {
   const [rows, setRows] = useState<RuntimePresence[] | null>(null)
   const [installing, setInstalling] = useState('')
@@ -20697,8 +20791,12 @@ function RuntimeInstallSettings({ me }: { me: Member }) {
                     {r.installed
                       ? <span className="text-emerald-600 dark:text-emerald-400" title={r.version}>installed{r.version ? ` — ${r.version}` : ''}</span>
                       : <span className="text-amber-600 dark:text-amber-500">not installed</span>}
+                    {r.installed && r.boxLogin && (r.signedIn
+                      ? <span className="text-emerald-600 dark:text-emerald-400"> · signed in</span>
+                      : <span className="text-amber-600 dark:text-amber-500"> · not signed in</span>)}
                   </td>
                   <td className="py-1.5 text-right">
+                    {r.installed && r.boxLogin && <BoxSignIn runtime={r} me={me} signedIn={r.signedIn} onDone={() => { setHint(`${r.label} signed in`); load(); setTimeout(() => setHint(''), 4000) }} />}
                     {!r.installed && me.role === 'owner' && (
                       <Button size="sm" variant="outline" className="h-6 text-[11px]" disabled={!!installing} onClick={() => install(r.id, r.label)}>
                         {installing === r.id ? 'Installing…' : 'Install'}
