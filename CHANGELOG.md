@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.497.4] - 2026-12-03
+
+### Fixed
+- **An Antigravity run's first turn now has its Agentric tools.** agy fixes a turn's tool set when the turn starts and loads MCP in the background, so the task (passed at launch) ran ahead of the tools. Every first turn had only agy's built-in tools, and the agent never called `report`. The launcher now starts agy without the task and types it in once the tool hub has handed agy its tool list (30-second fallback).
+
 ## [0.497.3] - 2026-12-03
 
 ### Fixed

@@ -288,12 +288,40 @@ ARGS+=(--dangerously-skip-permissions --settings '{"agentMode":""}')
 # a waited background child instead (`wait` IS interruptible by a trap), with the pane's terminal handed to
 # it explicitly (`<&0` — a non-interactive shell would otherwise give a background job /dev/null).
 AGY_PID=
-stop_agy() { [ -n "${AGY_PID:-}" ] && kill -TERM "$AGY_PID" 2>/dev/null; sleep 1; [ -n "${AGY_PID:-}" ] && kill -KILL "$AGY_PID" 2>/dev/null; return 0; }
+stop_agy() { stop_injector; [ -n "${AGY_PID:-}" ] && kill -TERM "$AGY_PID" 2>/dev/null; sleep 1; [ -n "${AGY_PID:-}" ] && kill -KILL "$AGY_PID" 2>/dev/null; return 0; }
 trap 'stop_agy; exit 129' HUP
 trap 'stop_agy; exit 143' TERM
 trap 'stop_agy; exit 130' INT
-agy_run() { agy "$@" <&0 & AGY_PID=$!; wait "$AGY_PID"; local rc=$?; AGY_PID=; return $rc; }
-run_fresh() { if [ -n "${TASK:-}" ]; then agy_run "${ARGS[@]}" -i "$TASK"; else agy_run "${ARGS[@]}"; fi; }
+agy_run() { agy "$@" <&0 & AGY_PID=$!; wait "$AGY_PID"; local rc=$?; AGY_PID=; stop_injector; return $rc; }
+
+# ── the task waits for the tools ──────────────────────────────────────────────────────────────────
+# agy binds a turn's tool set when the turn STARTS and loads MCP in the background, so `-i "$TASK"` raced
+# it: on a tenant box the task went out ~1s before the agentric hub had listed its tools, and every first
+# turn ran with only agy's built-ins — the agent reported "no Agentric tools" and never called `report`.
+# So start agy with no prompt, wait for the hub to say it has answered agy's tools/list (it writes
+# $AOS_AGY_READY_FILE), then type the task into this pane the way the server delivers a follow-up. If the
+# hub never signals (no MCP config, a crash), the task still goes in after 30s. No tmux pane → old `-i`.
+AOS_AGY_READY_FILE="${MCP_CONFIG:+${MCP_CONFIG%.mcp.json}.agy.ready}"
+[ -n "$AOS_AGY_READY_FILE" ] || AOS_AGY_READY_FILE="${TMPDIR:-/tmp}/aos-agy-ready-${SESSION:-$$}"
+export AOS_AGY_READY_FILE
+INJ_PID=
+stop_injector() { [ -n "${INJ_PID:-}" ] && kill "$INJ_PID" 2>/dev/null; INJ_PID=; return 0; }
+can_inject() { [ -n "${TMUX_PANE:-}" ] && [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; }
+start_injector() {
+  rm -f "$AOS_AGY_READY_FILE"
+  (
+    i=0
+    while [ ! -e "$AOS_AGY_READY_FILE" ] && [ "$i" -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+    sleep 1.5   # agy registers the listed tools (and call_mcp_tool) a moment after the reply
+    tmux send-keys -t "$TMUX_PANE" -l "$TASK"
+    sleep 0.4; tmux send-keys -t "$TMUX_PANE" Enter
+    sleep 0.8; tmux send-keys -t "$TMUX_PANE" Enter   # same second press the server's injectText makes
+  ) </dev/null >/dev/null 2>&1 &
+  INJ_PID=$!
+}
+# agy_run with $TASK delivered: typed in once the tools are loaded, or as `-i` when there is no pane to type into.
+agy_task() { if can_inject; then start_injector; agy_run "$@"; else agy_run "$@" -i "$TASK"; fi; }
+run_fresh() { if [ -n "${TASK:-}" ]; then agy_task "${ARGS[@]}"; else agy_run "${ARGS[@]}"; fi; }
 
 if [ "${RESUME:-}" = "1" ] && [ -n "${RUNTIME_SESSION_ID:-}" ]; then
   notify_resumed
@@ -301,7 +329,7 @@ if [ "${RESUME:-}" = "1" ] && [ -n "${RUNTIME_SESSION_ID:-}" ]; then
   # A browser reattach must NOT re-send $TASK (it is already in the conversation); a server-driven
   # follow-up spawns a fresh pane with no ENV_FILE and a genuinely new $TASK, so that one does.
   if [ -z "${RESUMED_FROM_ENV:-}" ] && [ -n "${TASK:-}" ]; then
-    agy_run "${ARGS[@]}" --conversation "$RUNTIME_SESSION_ID" -i "$TASK" || run_fresh
+    agy_task "${ARGS[@]}" --conversation "$RUNTIME_SESSION_ID" || run_fresh
   else
     agy_run "${ARGS[@]}" --conversation "$RUNTIME_SESSION_ID" || run_fresh
   fi
