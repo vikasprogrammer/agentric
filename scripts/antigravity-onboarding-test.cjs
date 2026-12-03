@@ -42,6 +42,8 @@ try {
   const agents = fs.readFileSync(path.join(agentDir, 'AGENTS.md'), 'utf8');
   ok(agents.includes('Be brief.'), 'AGENTS.md carries the persona');
   ok(/call_mcp_tool/.test(agents) && /agentos__report/.test(agents), 'AGENTS.md tells the agent its tools sit behind call_mcp_tool');
+  ok(agents.indexOf('call_mcp_tool') < agents.indexOf('Be brief.'), 'the tools note comes BEFORE the persona (agy truncates AGENTS.md at 24000 bytes)');
+  ok(agents.includes('.gemini/antigravity-cli/mcp/agentric/'), 'names where the tool schemas are');
 } finally { fs.rmSync(HOME, { recursive: true, force: true }); }
 if (fails) { console.log(`antigravity-onboarding-test: ${fails} FAILED`); process.exit(1); }
 console.log('antigravity-onboarding-test: ok');
