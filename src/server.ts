@@ -78,7 +78,7 @@ import { SlackSocket } from './edge/slack-socket';
 import { checkClaudeToken, credentialDirHasLogin, readConfigDirToken, keychainHasLogin, defaultClaudeDir, RuntimeCheckResult } from './edge/runtime-account-check';
 import { loginExpiry } from './edge/login-expiry';
 import { refreshStaleUsage } from './edge/runtime-account-usage';
-import { runtimePresence, installRuntime } from './edge/runtime-install';
+import { runtimePresence, installRuntime, boxLoginStatus } from './edge/runtime-install';
 import { ClickupIngress } from './edge/clickup-ingress';
 import { whatsNew, unseen } from './edge/whats-new';
 import { DiscordSocket } from './edge/discord-socket';
@@ -6481,7 +6481,10 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       // but uid isolation rules it out per-deployment), so the UI offers the guided path only when it works.
       guidedLogin: tm.logins.supported(s.id).ok,
     }));
-    return sendJson(res, 200, { accounts, runtimes, logins: tm.logins.list(), refreshing, boxDefault });
+    // Runtimes with no account pool, signed in once for the whole box (antigravity) — shown and signed in
+    // from this same card, next to Claude's box default login.
+    const boxLogins = boxLoginStatus().map((b) => ({ ...b, canSignIn: tm.logins.supportedBox(b.id).ok }));
+    return sendJson(res, 200, { accounts, runtimes, logins: tm.logins.list(), refreshing, boxDefault, boxLogins });
   }
   // ── runtime presence + install ──────────────────────────────────────────────────────────────────
   // Which coding CLIs this box actually HAS. Read by Settings → Runtimes and by the agent runtime

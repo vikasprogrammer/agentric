@@ -209,7 +209,11 @@ export interface RuntimePresence {
   signedIn?: boolean
 }
 
-export interface RuntimeAccountsResp { accounts: RuntimeAccount[]; runtimes: RuntimeSpecInfo[]; logins?: RuntimeLogin[]; refreshing?: string[]; boxDefault?: { dir: string; loginExpiresAt?: number; loginDead?: boolean }; error?: string }
+export interface RuntimeAccountsResp {
+  accounts: RuntimeAccount[]; runtimes: RuntimeSpecInfo[]; logins?: RuntimeLogin[]; refreshing?: string[]; boxDefault?: { dir: string; loginExpiresAt?: number; loginDead?: boolean }; error?: string
+  /** Runtimes with no account pool, signed in once for the whole box (antigravity). */
+  boxLogins?: { id: string; label: string; installed: boolean; signedIn: boolean; canSignIn: boolean }[]
+}
 
 // ── Messages (direct messages with agents) — see src/edge/direct-messages.ts ──
 export type DmPresence = 'working' | 'online' | 'away'
