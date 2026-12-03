@@ -67,10 +67,14 @@ function hub(env) {
     broken: { command: '/nonexistent/binary' },
     legacy: { type: 'sse', url: 'http://127.0.0.1:1/sse', headers: {} },
   } }));
-  const h = hub({ MCP_CONFIG: cfg });
+  const ready = path.join(tmp, 'agy.ready');
+  const h = hub({ MCP_CONFIG: cfg, AOS_AGY_READY_FILE: ready });
   const init = await h.req('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'agy' } });
   assert.strictEqual(init.result.serverInfo.name, 'agentric');
+  assert.ok(!fs.existsSync(ready), 'no ready marker before agy has the tool list');
   const list = await h.req('tools/list');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.strictEqual(fs.readFileSync(ready, 'utf8'), '2', 'ready marker written once tools/list is answered (the launcher types the task on it)');
   const names = list.result.tools.map((t) => t.name).sort();
   assert.deepStrictEqual(names, ['agentos__recall', 'composio-company__GMAIL_SEND'], 'prefixed tools from the live servers only');
   const a = await h.req('tools/call', { name: 'agentos__recall', arguments: { query: 'x' } });

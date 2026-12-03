@@ -163,7 +163,15 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       if (!downstream.size) start(pv);
       return reply({ result: { protocolVersion: pv, capabilities: { tools: {} }, serverInfo: { name: 'agentric', version: '1' } } });
     }
-    case 'tools/list': return reply({ result: { tools: await listAll() } });
+    case 'tools/list': {
+      const tools = await listAll();
+      reply({ result: { tools } });
+      // Tell the launcher the tools are in agy's hands. agy binds a turn's tool set when the turn STARTS, so a
+      // task sent before this point runs its whole first turn without call_mcp_tool (seen live: MCP listed ~1s
+      // after the task was sent, and the agent reported "no Agentric tools are registered").
+      if (process.env.AOS_AGY_READY_FILE) { try { fs.writeFileSync(process.env.AOS_AGY_READY_FILE, String(tools.length)); } catch (_) { /* launcher falls back to its timeout */ } }
+      return;
+    }
     case 'tools/call': { const r = await callTool(m.params); return reply(r.error ? { error: r.error } : { result: r.result }); }
     case 'ping': return reply({ result: {} });
     case 'resources/list': return reply({ result: { resources: [] } });
