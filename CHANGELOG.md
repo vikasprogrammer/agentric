@@ -8,6 +8,13 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.497.1] - 2026-12-03
+### Changed
+- **Antigravity's sign-in moved to Runtime accounts.** It sat in the Runtimes list, but Runtime accounts is where a box's logins live (Claude's box default login is shown there), so that is where owners looked. The Runtimes list still shows whether Antigravity is signed in, and points there.
+  **For admins:** Sign the box in to Antigravity from Settings → Runtime → Runtime accounts. [Open Runtime accounts](#/settings/runtime)
+### Fixed
+- **An Antigravity session that cannot write to `~/.gemini` now says why** instead of failing with a Node stack trace ("failed to install the Antigravity governance hook"). The usual cause is a tmux server started under an older, stricter service unit: sessions inherit its sandbox until it is restarted.
+
 ## [0.497.0] - 2026-12-03
 ### Added
 - **Sign the box in to Antigravity from the console.** Settings → Runtime → Runtimes now shows whether Antigravity is signed in, and an owner can sign it in there (or from an agent set to Antigravity) with no ssh. It works like Claude's sign-in: open the link, sign in with Google, paste the code the page shows. The server runs agy's own sign-in with a scratch home folder and only moves the new token into place once it exists, so a cancelled attempt changes nothing. One sign-in covers every tenant on the box. Pinned by `scripts/runtime-login-test.cjs`.

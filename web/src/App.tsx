@@ -20796,7 +20796,7 @@ function RuntimeInstallSettings({ me }: { me: Member }) {
                       : <span className="text-amber-600 dark:text-amber-500"> · not signed in</span>)}
                   </td>
                   <td className="py-1.5 text-right">
-                    {r.installed && r.boxLogin && <BoxSignIn runtime={r} me={me} signedIn={r.signedIn} onDone={() => { setHint(`${r.label} signed in`); load(); setTimeout(() => setHint(''), 4000) }} />}
+                    {r.installed && r.boxLogin && !r.signedIn && <span className="text-[11px] text-muted-foreground">sign in under Runtime accounts below</span>}
                     {!r.installed && me.role === 'owner' && (
                       <Button size="sm" variant="outline" className="h-6 text-[11px]" disabled={!!installing} onClick={() => install(r.id, r.label)}>
                         {installing === r.id ? 'Installing…' : 'Install'}
@@ -20938,6 +20938,22 @@ function RuntimeAccountsSettings({ me }: { me: Member }) {
             <LoginExpiryNote at={resp.boxDefault.loginExpiresAt} dead={resp.boxDefault.loginDead} />
           </div>
         )}
+        {(resp?.boxLogins ?? []).map((b) => (
+          <div key={b.id} className="space-y-2 rounded-md border px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs">
+                <span className="font-medium">{b.label}</span>
+                {!b.installed
+                  ? <span className="text-muted-foreground"> · not installed — install it under Runtimes above</span>
+                  : b.signedIn
+                    ? <span className="text-emerald-600 dark:text-emerald-400"> · signed in</span>
+                    : <span className="text-amber-600 dark:text-amber-500"> · not signed in — its sessions cannot start</span>}
+                <p className="text-[11px] text-muted-foreground">No account pool: one sign-in for this whole box, used by every {b.label} session on every tenant here.</p>
+              </div>
+              {b.installed && b.canSignIn && <BoxSignIn runtime={b} me={me} signedIn={b.signedIn} onDone={load} />}
+            </div>
+          </div>
+        ))}
         {resp && resp.accounts.length > 0 && (
           <div className="overflow-x-auto">
             <table className="w-full text-xs">

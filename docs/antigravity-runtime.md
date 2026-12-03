@@ -117,9 +117,9 @@ containment is `AOS_UID_ISOLATION`, which agy, like every non-Claude runtime, do
   launchd-spawned pane could be signed out while your shell is signed in. The file is
   `~/.gemini/antigravity-cli/antigravity-oauth-token`. The launcher refuses to start without it, because
   agy's fallback is an interactive sign-in that would park an unattended run.
-- **Signing the box in, from the console (v0.497.0).** Settings → Runtime → Runtimes shows Antigravity as
-  *signed in* / *not signed in*, and an owner gets a **Sign in** button there and on any agent set to
-  Antigravity. agy's sign-in is the same paste-a-code shape as claude's (verified on 1.5.19): "Select login
+- **Signing the box in, from the console (v0.497.0; moved to Runtime accounts in v0.497.1).** Settings →
+  Runtime → **Runtime accounts** shows Antigravity as *signed in* / *not signed in* beside Claude's box
+  default login, and an owner gets a **Sign in** button there and on any agent set to Antigravity. agy's sign-in is the same paste-a-code shape as claude's (verified on 1.5.19): "Select login
   method" → Google OAuth → an `accounts.google.com` link whose redirect page (`antigravity.google/oauth-callback`)
   SHOWS the code → paste it back. `RuntimeLoginManager.startBox` (`src/edge/runtime-login.ts`) runs bare
   `agy` in a throwaway pane with **`HOME` pointed at a scratch dir** under the tenant home, answers the

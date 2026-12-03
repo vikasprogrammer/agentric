@@ -103,6 +103,15 @@ export function boxSignedIn(id: CodingRuntimeId): boolean | undefined {
   try { return statSync(file).size > 0; } catch { return false; }
 }
 
+/** The runtimes whose login is one-per-box, with whether this box has the CLI and a sign-in — for the
+ *  Runtime accounts card. Cheap on purpose (no `--version` spawn): that card re-reads while usage probes run. */
+export function boxLoginStatus(): { id: CodingRuntimeId; label: string; installed: boolean; signedIn: boolean }[] {
+  const path = probePath();
+  return Object.values(CODING_RUNTIMES).filter((s) => s.boxLogin).map((s) => ({
+    id: s.id, label: s.label, installed: which(s.bin, path), signedIn: boxSignedIn(s.id) === true,
+  }));
+}
+
 /** Presence of every declared coding runtime, for `GET /api/runtimes` and the setup wizard. */
 export function runtimePresence(): RuntimePresence[] {
   return Object.values(CODING_RUNTIMES).map((spec) => ({

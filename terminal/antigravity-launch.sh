@@ -95,7 +95,7 @@ if [ ! -s "$AGY_DIR/antigravity-oauth-token" ]; then
   red "Antigravity is not signed in — refusing to start."
   echo
   dim "Agentric looked for the sign-in at:  $AGY_DIR/antigravity-oauth-token"
-  dim "Fix it ONCE. An owner can do it from the console:  Settings → Runtime → Runtimes → Sign in."
+  dim "Fix it ONCE. An owner can do it from the console:  Settings → Runtime → Runtime accounts → Sign in."
   dim "Or from a normal shell as this user (NOT inside an agent session):"
   echo
   cyan "    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy      # complete the Google sign-in, then /exit"
@@ -132,6 +132,20 @@ TERM_DIR="$(cd "$(dirname "$HOOK")" && pwd)"
 export AOS_AGY_GATE="$HOOK"
 export AOS_GATE_HOOK="$TERM_DIR/gate-hook.sh"
 export AOS_AGY_HUB="$TERM_DIR/antigravity-mcp-hub.js"
+# agy keeps its hooks, MCP config, settings and every conversation under ~/.gemini, so this session must be
+# able to write there. A hardened unit can forbid it, and so can a STALE tmux server: sessions inherit the
+# mount namespace of the tmux server that holds them, and a server started under an older unit (say
+# `ProtectHome=read-only` + `ReadWritePaths=~/.claude`) keeps that sandbox after the unit is loosened —
+# seen on a tenant box whose tmux server had outlived four months of unit changes.
+if ! mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli" 2>/dev/null || [ ! -w "$HOME/.gemini/config" ]; then
+  red "This session cannot write to $HOME/.gemini — Antigravity needs it. Refusing to start."
+  echo
+  dim "Agent sessions run inside the box's tmux server and inherit ITS sandbox, which is fixed when that"
+  dim "server starts. If the service unit was changed to make the home writable after the server started,"
+  dim "sessions still see the old read-only home until the tmux server is restarted (that ends every"
+  dim "running session on this tenant). Otherwise, add the home (or ~/.gemini) to the unit's ReadWritePaths."
+  refuse
+fi
 AOS_AGENT_DIR="$AGENT_DIR" node -e '
   const fs = require("fs"), path = require("path"), os = require("os");
   const cfgDir = path.join(os.homedir(), ".gemini", "config");
