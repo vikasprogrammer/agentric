@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.496.1] - 2026-12-03
+### Fixed
+- **An Inbox answer now reaches an agent that has stopped waiting for it.** `ask` polls for an answer for ~30s on a question with a default and for an hour on a plain one, then gives up while the question stays answerable in the Inbox. If the agent's session was still open when the answer came in, the server assumed the agent was still polling and skipped delivery, so the answer was recorded and the agent never heard it. A northwind engineer run answered "Merge and deploy" sat idle until someone typed the same thing into its terminal. The server now tracks when each question was last polled: if nobody has polled it in the last 8s, the answer goes through the wake queue, which injects it into the live session or resumes it. Right after a restart, when no polls have been seen yet, it still falls back to checking the session's pane so the agent doesn't get the answer twice. Pinned by `scripts/question-durability-test.cjs`.
+  **For users:** answering an agent's question in the Inbox now reaches it even after it has stopped waiting. It picks the work back up instead of sitting idle.
+
 ## [0.496.0] - 2026-12-02
 ### Fixed
 - **Approving two agent-edit proposals in a row no longer undoes the first.** A cross-agent

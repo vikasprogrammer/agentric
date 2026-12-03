@@ -123,6 +123,9 @@ const VIDEO_INCALL_POLL_MS = 10_000;       // …10s apart (~30s max block, with
 // (so `agentAskStatus` fails the caller out). A grace so a just-spawned run — whose tmux may not yet
 // register — isn't misjudged; the caller polls every 3s and real answers take far longer than this.
 const ASK_AGENT_GRACE_MS = 20_000;
+/** `ask` polls `/api/ask/:id` every 2s; a question unpolled for longer than this has nobody waiting on it,
+ *  so its answer must be delivered (wake queue) rather than left for a poller — see answerQuestion. */
+const ASK_POLL_FRESH_MS = 8_000;
 // Stale-prompt escalation window (see TerminalManager.escalateStalePrompts). A pending approval / `ask`
 // question older than MIN gets ONE reminder DM; the MAX floor keeps the first sweep from re-nudging
 // long-abandoned rows in a burst (and, past MAX, a still-pending prompt is treated as dead, not nagged).
@@ -1117,6 +1120,17 @@ export class TerminalManager {
    *  {@link QuestionAnswerNotice}. Unset in tests/demo: the answer is still recorded, just not delivered. */
   private questionDeliverer?: (notice: QuestionAnswerNotice) => void;
   setQuestionDeliverer(fn: (notice: QuestionAnswerNotice) => void): void { this.questionDeliverer = fn; }
+  /**
+   * When each pending question was last polled by its asker's `ask` tool (`GET /api/ask/:id`, every ~2s).
+   * The only honest answer to "is anyone still waiting on this?" — a live PANE is not: `ask` stops polling
+   * after ~30s on a durable question and after an hour on a plain one, and the agent then ends its turn and
+   * sits idle in a pane that is still up. Answering then used to be skipped as "the poller will pick it
+   * up", so the answer reached nobody. In memory on purpose: it is liveness, not state.
+   */
+  private questionPolledAt = new Map<string, number>();
+  /** Before this much time has passed since boot an empty {@link questionPolledAt} proves nothing (a
+   *  still-polling asker just hasn't come round yet), so {@link answerQuestion} falls back to the pane. */
+  private readonly questionPollsSince = Date.now();
 
   /**
    * Re-nudge stale human-in-the-loop prompts: an approval or `ask` question that has sat pending past
@@ -8316,15 +8330,23 @@ export class TerminalManager {
     // filed on the task and the task goes back to the board, which closes its blocked card (the task
     // notifier → syncTaskBlockedCards). The reverse direction is resolveTaskQuestions.
     const blocked = this.unblockForAnswer(q.run_id, id, q.prompt, answer, by);
-    // A live asker is polling `/api/ask/:id` and picks this up by itself. A FINISHED one cannot, so the
+    // An asker still POLLING `/api/ask/:id` picks this up by itself. One that has stopped cannot, so the
     // answer goes through the wake queue — the one place that decides how to reach an agent (inject into a
-    // live pane, else resume the transcript). Without this a durable question could be answered into
-    // nothing, which is the old bug with extra steps.
-    // `reachable` (is the pane there) rather than the row's status — the lesson from the four poke-lane
-    // bugs in edge/wakeups.ts: status is not liveness.
+    // live pane, else resume the transcript). Without this a question could be answered into nothing.
+    // "Still polling" is read off the poll itself, not off the pane: `ask` gives up after ~30s (durable) or
+    // ~1h (plain) and the agent then idles in a pane that is still up — the case that used to drop the
+    // answer on the floor, because a live pane was taken to mean a live poller. Just after boot the poll
+    // map is empty for a reason that proves nothing, so the pane (`reachable`, never the row's status — see
+    // edge/wakeups.ts) is the fallback there.
     // A run that went on to park its task `blocked` has stopped waiting on this answer even if its pane is
     // still up (it is ending its turn) — so that case is delivered too, through the task.
-    if (blocked || !this.reachable(q.run_id)) {
+    const polledAt = this.questionPolledAt.get(id);
+    this.questionPolledAt.delete(id);
+    const now = Date.now();
+    const polling = polledAt !== undefined
+      ? now - polledAt < ASK_POLL_FRESH_MS
+      : now - this.questionPollsSince < ASK_POLL_FRESH_MS && this.reachable(q.run_id);
+    if (blocked || !polling) {
       try { this.questionDeliverer?.({ questionId: id, sessionId: q.run_id, agent: q.agent, prompt: q.prompt, answer, by, ...(blocked ? { taskId: blocked } : {}) }); }
       catch { /* delivery is advisory — the answer is recorded either way */ }
     }
@@ -8773,7 +8795,8 @@ export class TerminalManager {
     const q = this.db.prepare('SELECT status, answer FROM questions WHERE id = ?').get<{ status: string; answer: string | null }>(id);
     if (!q) return { status: 'pending' };
     if (q.status === 'answered') return { status: 'answered', answer: q.answer ?? undefined };
-    if (q.status === 'cancelled') return { status: 'cancelled' };
+    if (q.status === 'cancelled') { this.questionPolledAt.delete(id); return { status: 'cancelled' }; }
+    this.questionPolledAt.set(id, Date.now()); // someone is waiting on this — see answerQuestion
     return { status: 'pending' };
   }
 

@@ -86,19 +86,45 @@ const HOUR = 3_600_000;
   assert(qrow(dur.id).status === 'answered' && qrow(dur.id).answer === 'Yes, build it', 'and is recorded', qrow(dur.id));
   assert(delivered.length === 1 && delivered[0].answer === 'Yes, build it' && !delivered[0].defaulted, 'the deliverer is handed the answer (→ wake queue)', delivered);
 
-  console.log('\n\x1b[1m4) A live asker is left to its own polling\x1b[0m');
-  // Delivery keys off REACHABILITY (is the pane there), never the row's status — the lesson from the four
-  // poke-lane bugs in edge/wakeups.ts. This harness has no tmux at all, so every run reads unreachable;
-  // stub the one question to pin the rule rather than the harness.
+  console.log('\n\x1b[1m4) A still-POLLING asker is left alone; one that stopped polling is delivered to\x1b[0m');
+  // "Is anyone waiting?" is read off the asker's own polls of /api/ask/:id, NOT off the pane. A live pane
+  // used to be taken to mean a live poller — but `ask` gives up after ~30s (durable) / ~1h (plain) and the
+  // agent then idles in a pane that is still up, so an answer given then reached nobody (live incident,
+  // northwind, 2026-12-03: "Merge and deploy" recorded, agent never told). This harness has no tmux, so
+  // every pane reads unreachable; stub it ALIVE throughout so the poll is the only thing that varies.
+  const realReachable = tm.reachable.bind(tm);
+  const pollGet = async (qid) => (await fetch(`${base}/api/ask/${qid}`)).json();
   delivered.length = 0;
   const s4 = mkSession();
-  const live = await ask(s4, { question: 'Pick one', options: ['A', 'B'], default: 'A' });
-  const realReachable = tm.reachable.bind(tm);
   tm.reachable = (id) => (id === s4 ? true : realReachable(id));
+  const live = await ask(s4, { question: 'Pick one', options: ['A', 'B'], default: 'A' });
+  assert((await pollGet(live.id)).status === 'pending', 'the asker polls', live);
   tm.answerQuestion(live.id, 'B', owner.id);
+  assert(delivered.length === 0, 'no wake-up while it is polling — it picks the answer up itself', delivered);
+  assert((await pollGet(live.id)).answer === 'B', 'and its next poll returns the answer', qrow(live.id));
+
+  delivered.length = 0;
+  const gaveUp = await ask(s4, { question: 'Merge and deploy?', options: ['Merge and deploy', 'Hold'], default: 'Hold' });
+  await pollGet(gaveUp.id);
+  tm.questionPolledAt.set(gaveUp.id, Date.now() - 60_000); // the ask tool parked a minute ago; pane still up
+  tm.answerQuestion(gaveUp.id, 'Merge and deploy', owner.id);
+  assert(delivered.length === 1 && delivered[0].answer === 'Merge and deploy' && delivered[0].sessionId === s4,
+    'pane alive but nobody polling → delivered through the wake queue (the 2026-12-03 bug)', delivered);
+
+  delivered.length = 0;
+  const never = await ask(s4, { question: 'Plain one, timed out?' });
+  const realSince = tm.questionPollsSince;
+  tm.questionPollsSince = Date.now() - 60_000; // well past boot, and this question was never polled
+  tm.answerQuestion(never.id, 'yes', owner.id);
+  assert(delivered.length === 1, 'never polled (well after boot) → delivered too', delivered);
+
+  delivered.length = 0;
+  const atBoot = await ask(s4, { question: 'Asked across a restart?' });
+  tm.questionPollsSince = Date.now(); // just booted: an empty poll map proves nothing yet
+  tm.answerQuestion(atBoot.id, 'ok', owner.id);
+  assert(delivered.length === 0, 'just after boot an unpolled question falls back to the pane (alive → no double delivery)', delivered);
+  tm.questionPollsSince = realSince;
   tm.reachable = realReachable;
-  assert(delivered.length === 0, 'no wake-up while its pane is alive — it is polling /api/ask/:id itself', delivered);
-  assert(qrow(live.id).answer === 'B', 'the answer is still recorded either way', qrow(live.id));
 
   console.log('\n\x1b[1m5) The deadline applies the default, and tells the agent\x1b[0m');
   delivered.length = 0;
