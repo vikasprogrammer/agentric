@@ -68,7 +68,8 @@ Two deliberate differences from the Claude table:
 | A **global** hook (`~/.gemini/config/hooks.json`) fires even in an **untrusted** workspace | The gate is global |
 | A **workspace** hook (`<agent>/.agents/hooks.json`) does **not load** in an untrusted workspace, and the TUI **still runs its `-i` prompt behind the trust dialog**, executing commands ungoverned | A missed trust seed must not be the only thing between the agent and the world |
 | A workspace **plugin**'s MCP servers load in headless `-p` but **never in the TUI**: the reload races the sign-in and gives up | MCP goes in the global `mcp_config.json` too |
-| MCP tools are **deferred**: not in the model's tool list but behind `call_mcp_tool`, so a first smoke run reported "no Agentric tools are registered" while all of them were loaded | The generated `AGENTS.md` says where they are |
+| MCP tools are **deferred**: not in the model's tool list but behind `call_mcp_tool`, so a first smoke run reported "no Agentric tools are registered" while all of them were loaded | The generated `AGENTS.md` opens with where they are: schemas at `~/.gemini/antigravity-cli/mcp/agentric/<tool>.json`, called via `call_mcp_tool` |
+| `AGENTS.md` is **truncated at 24000 bytes** (logged `Rule file … truncated`); a long Company context pushed the tools note off the end | The tools note goes first, then persona, then Company context |
 | A tool name over 64 chars (`mcp_agentric_` + `<server>__<tool>`) is rejected one by one (logged `violates ^[a-zA-Z0-9_-]{1,64}$`); the rest of the server still loads. Long Composio connector names hit it | Open: shorten in the hub |
 | Hook and MCP processes **inherit agy's environment** | The global entries can be session-agnostic |
 

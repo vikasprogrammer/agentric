@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.497.3] - 2026-12-03
+
+### Fixed
+- **Antigravity agents find their Agentric tools even with a long Company context.** agy truncates `AGENTS.md` at 24000 bytes, which cut off the note telling the agent where its tools are. The note now opens the file and gives the schema folder plus `call_mcp_tool`.
+
 ## [0.497.2] - 2026-12-03
 
 ### Fixed
