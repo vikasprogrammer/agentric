@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.498.1] - 2026-12-03
+
+### Fixed
+- **Antigravity agents can read their own large tool results.** agy saves a big MCP result to the conversation's `steps/<n>/output.txt` and tells the agent to read it, but the gate refused every read under `.system_generated`. Reads of the agent's own step outputs are now allowed; writes, and other conversations' files, stay refused.
+
 ## [0.498.0] - 2026-12-03
 
 ### Added
