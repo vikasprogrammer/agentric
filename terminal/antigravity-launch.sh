@@ -49,6 +49,7 @@ fi
 cyan() { printf '\033[36m%s\033[0m\n' "$1"; }
 dim()  { printf '\033[2m%s\033[0m\n' "$1"; }
 red()  { printf '\033[31m%s\033[0m\n' "$1"; }
+yellow() { printf '\033[33m%s\033[0m\n' "$1"; }
 
 notify_ended() {
   curl -s -X POST "$AOS_URL/api/ended" -H 'content-type: application/json' -H "x-aos-secret: ${AOS_SECRET:-}" -H "x-aos-tenant: ${AOS_TENANT:-}" \
@@ -211,6 +212,27 @@ for d in "$AGENT_DIR"/.agents "$AGENT_DIR"/.agent "$AGENT_DIR"/_agents "$AGENT_D
   fi
 done
 
+# ── first-run setup ──────────────────────────────────────────────────────────────────────────────
+# A signed-in box still shows agy's one-time setup on its first session: a colour-scheme picker, then a
+# Google data-sharing consent whose box comes PRE-TICKED. An unattended run would sit on that screen
+# forever with nobody to answer it. Agentric does not skip it by writing agy's onboarding file: the
+# consent is a setting on the Google ACCOUNT (freeTierDataCollectionOptin), so skipping the screen leaves
+# it at whatever Google defaults to, and that choice belongs to a human. So: unattended refuses with the
+# fix, interactive lets the person attached answer it (once per box).
+if [ ! -s "$AGY_DIR/cache/onboarding.json" ] || ! grep -q '"onboardingComplete": *true' "$AGY_DIR/cache/onboarding.json" 2>/dev/null; then
+  if [ "${UNATTENDED:-}" = "1" ]; then
+    red "Antigravity's one-time setup has not been done on this box — an unattended run cannot answer it."
+    echo
+    dim "Open ONE interactive session of any Antigravity agent from the console and answer the two setup"
+    dim "screens (colour scheme, then Google data sharing — the box comes pre-ticked; untick it to opt out)."
+    dim "After that, every session on this box starts straight away."
+    refuse
+  fi
+  yellow "First Antigravity session on this box: agy will ask two one-time setup questions."
+  yellow "The data-sharing box comes PRE-TICKED (it shares with Google) — untick it to opt out."
+  echo
+fi
+
 # ── AGENTS.md (system prompt) ─────────────────────────────────────────────────────────────────────
 # agy reads AGENTS.md / GEMINI.md from the workspace, never CLAUDE.md — so compose AGENTS.md from the
 # agent's runtime-neutral persona (CLAUDE.md) + the workspace Company context, as the Codex launcher does.
@@ -222,6 +244,9 @@ node -e '
   const p = read(persona), c = read(company);
   if (p) parts.push(p);
   if (c) parts.push(c);
+  // agy DEFERS MCP tools: they are not in the tool list the model sees but behind call_mcp_tool, and a first
+  // smoke run concluded "no Agentric tools are registered" without looking. Say where they are.
+  if (p || c) parts.push("## Agentric tools\n\nYour Agentric tools (memory `agentos__recall`/`agentos__remember`, `agentos__report`, tasks, the knowledge base, and any connectors) are served by the MCP server **agentric**. Antigravity does not list MCP tools up front: look them up and call them through `call_mcp_tool` on server `agentric` (names are `<server>__<tool>`, e.g. `agentos__report`). They are always available in this session — never conclude they are missing without checking. Finish every task by calling `agentos__report`.");
   if (p || c) fs.writeFileSync(dest, parts.join("\n\n") + "\n");
 ' "$AGENT_DIR/CLAUDE.md" "${COMPANY_FILE:-}" "$AGENT_DIR/AGENTS.md" 2>/dev/null || true
 

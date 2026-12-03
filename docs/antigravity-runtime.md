@@ -68,6 +68,8 @@ Two deliberate differences from the Claude table:
 | A **global** hook (`~/.gemini/config/hooks.json`) fires even in an **untrusted** workspace | The gate is global |
 | A **workspace** hook (`<agent>/.agents/hooks.json`) does **not load** in an untrusted workspace, and the TUI **still runs its `-i` prompt behind the trust dialog**, executing commands ungoverned | A missed trust seed must not be the only thing between the agent and the world |
 | A workspace **plugin**'s MCP servers load in headless `-p` but **never in the TUI**: the reload races the sign-in and gives up | MCP goes in the global `mcp_config.json` too |
+| MCP tools are **deferred**: not in the model's tool list but behind `call_mcp_tool`, so a first smoke run reported "no Agentric tools are registered" while all of them were loaded | The generated `AGENTS.md` says where they are |
+| A tool name over 64 chars (`mcp_agentric_` + `<server>__<tool>`) is rejected one by one (logged `violates ^[a-zA-Z0-9_-]{1,64}$`); the rest of the server still loads. Long Composio connector names hit it | Open: shorten in the hub |
 | Hook and MCP processes **inherit agy's environment** | The global entries can be session-agnostic |
 
 So the launcher merges two **session-agnostic** entries into the box user's global config, preserving
@@ -153,6 +155,16 @@ containment is `AOS_UID_ISOLATION`, which agy, like every non-Claude runtime, do
 - **No self-update.** `AGY_CLI_DISABLE_AUTO_UPDATE=1`, because agy updated itself mid-probe. Install
   and upgrade go through **Settings → Runtime → Runtimes** (Google's installer, which verifies the
   SHA-512 against Google's manifest) or by hand.
+
+## First-run setup (once per box)
+
+A signed-in box still shows agy's one-time setup on the first session: a colour-scheme picker, then a
+Google **data-sharing consent whose box comes pre-ticked**. The answer is written to
+`~/.gemini/antigravity-cli/cache/onboarding.json` (`onboardingComplete: true`), but the consent itself is a
+setting on the Google account (`freeTierDataCollectionOptin`), so writing that file to skip the screen
+would leave sharing at Google's default. The launcher therefore doesn't: an unattended run refuses with
+the fix, and an interactive session shows the screens with a note to untick the box. Answer it once in
+any interactive Antigravity session and every later session starts directly.
 
 ## Sessions, transcript, cost
 
