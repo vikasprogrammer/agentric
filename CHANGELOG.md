@@ -8,6 +8,10 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.496.3] - 2026-12-03
+### Fixed
+- **Test runs no longer leave session temp folders in `/tmp/aos-runs`.** v0.496.2 put every run's `$TMPDIR` under `/tmp/aos-runs/<tenant>/`, and the test harnesses' scratch tenants (`northwind`, `testco`) left ~140 folders there per suite run, which no live tenant ever sweeps. A data home that sits inside the OS temp folder, meaning a harness's scratch home, now keeps its runs' temp dirs in `<home>/.run-tmp/`, so the harness's own cleanup removes them. Pinned by `scripts/session-tmp-test.cjs`.
+
 ## [0.496.2] - 2026-12-03
 ### Fixed
 - **Agent temp files no longer pile up on the box.** Each session now gets its own `$TMPDIR` (`TMP`/`TEMP` too) at `/tmp/aos-runs/<tenant>/<session>`. The 10-minute retention sweep deletes it once the session's pane is gone and nothing has touched the folder or the session for an hour, and audits the count as `session.tmp.pruned`. Before this, everything an agent's tools wrote to temp stayed in the box's shared temp folder forever. On the Mac Mini, Go tests run by agents had left ~7,000 SQLite test databases (12 GB) and 57k scratch directories, and the disk was at 96%. Liveness is the pane, not the row's status, so an idle interactive run keeps its files. If liveness can't be determined, nothing is deleted. The path is under `/tmp` rather than macOS's long per-user temp path so unix sockets created inside it, such as Chrome's, stay under the 104-character limit. The root is refused if it is a symlink or owned by another user. Off under uid isolation. A pane revived from its saved launch env recreates the folder, or falls back to the inherited temp dir. Pinned by `scripts/session-tmp-test.cjs`.

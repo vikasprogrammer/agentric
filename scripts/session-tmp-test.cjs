@@ -29,6 +29,10 @@ const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${
   const { os: aos, tm } = registry.default();
   const agent = [...aos.agents.values()][0].id;
   const root = path.join(fs.existsSync('/tmp') ? '/tmp' : os.tmpdir(), 'aos-runs', SLUG);
+  // This harness's own home sits in the OS temp folder, which is the "scratch home" rule (section 6).
+  // Sections 1–5 exercise the production layout, so present a home that is NOT under a temp folder.
+  const realHome = aos.paths.home;
+  aos.paths.home = '/srv/aos-sesstmp-test-not-a-temp-home';
 
   let seq = 0;
   const mkRow = (status = 'running') => {
@@ -85,6 +89,13 @@ const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${
   assert(tm.sessionEnv(c, agent, 't', `sec-${c}`).TMPDIR === undefined, 'a symlinked root → TMPDIR left inherited');
   assert(fs.readdirSync(elsewhere).length === 0, 'and nothing was created through the link');
   fs.rmSync(root, { force: true }); fs.rmSync(elsewhere, { recursive: true, force: true });
+
+  console.log('\n\x1b[1m6) A scratch home (in the OS temp folder) keeps its runs\' dirs inside itself\x1b[0m');
+  aos.paths.home = realHome;
+  const d = mkRow();
+  const dDir = tm.sessionEnv(d, agent, 't', `sec-${d}`).TMPDIR;
+  assert(dDir === path.join(realHome, '.run-tmp', d) && fs.existsSync(dDir), "under the harness's home, so its rm -rf takes them", dDir);
+  assert(!fs.existsSync(root), 'and nothing lands in /tmp/aos-runs for a test tenant nobody sweeps');
 
   console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m\n`);
   try { registry.stopAll?.(); } catch { /* */ }

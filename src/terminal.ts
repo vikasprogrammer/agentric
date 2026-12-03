@@ -5939,6 +5939,15 @@ export class TerminalManager {
    */
   private sessionTmpRoot(): string | null {
     if (this.uidIsolation || !this.os.paths) return null;
+    // A data home that itself lives in the OS temp folder is a test harness's scratch home: keep its runs'
+    // dirs inside it, so the harness's own `rm -rf` takes them. Otherwise every suite run strands folders
+    // under /tmp/aos-runs/<the harness's tenant>, which no live tenant owns and so nothing ever sweeps.
+    const home = path.resolve(this.os.paths.home);
+    for (const t of new Set([tmpdir(), '/tmp', '/private/tmp'].map((d) => { try { return fs.realpathSync(d); } catch { return d; } }))) {
+      let real = home;
+      try { real = fs.realpathSync(home); } catch { /* not created yet — compare as given */ }
+      if (real === t || real.startsWith(t + path.sep)) return path.join(home, '.run-tmp');
+    }
     const slug = String(this.os.tenant || 'default').replace(/[^A-Za-z0-9_-]/g, '_');
     const base = fs.existsSync('/tmp') ? '/tmp' : tmpdir();
     return path.join(base, 'aos-runs', slug);
