@@ -92,7 +92,11 @@ let d = ""; process.stdin.on("data", c => d += c).on("end", () => {
   const ROOT_SEG = /(?:^|\/)(?:\.agents?|_agents?)(?:\/|$)|(?:^|\/)\.gemini(?:\/|$)/;
   const ROOT_TXT = /(?:^|[\s\/"\x27=:(<>|;&`$])(?:\.agents?|_agents?)(?:\/|\s|$|["\x27])|\.gemini\b/;
   const protectedWrite = (p) => ROOT_SEG.test(p) && !inArtifacts(p);
-  const protectedRead = (p) => ROOT_SEG.test(p) && /(?:^|\/)\.gemini(?:\/|$)/.test(p) && !inArtifacts(p) && !(p === mcpSchemas || p.startsWith(mcpSchemas + "/"));
+  // agy OFFLOADS a large tool result to `<this conversation>/.system_generated/steps/<n>/output.txt` and
+  // tells the model to read it (seen live: a Composio search result the agent was then refused). Reading
+  // THIS conversation’s step outputs is reading its own tool results; writes there stay refused.
+  const inOwnSteps = (p) => !!artifacts && p.startsWith(artifacts + "/.system_generated/steps/") && !p.includes("/../");
+  const protectedRead = (p) => ROOT_SEG.test(p) && /(?:^|\/)\.gemini(?:\/|$)/.test(p) && !inArtifacts(p) && !inOwnSteps(p) && !(p === mcpSchemas || p.startsWith(mcpSchemas + "/"));
   const cfgDeny = "that path is agent-runtime configuration (an .agents/ customization root or ~/.gemini). It is refused for every agent: editing it can switch the governance hook off. Work in your own folder; ask a human with ask_human if you need it changed.";
   const shell = (cmd, extra) => {
     if (typeof cmd !== "string" || !cmd.trim()) return deny(name + " carried no command — blocked.");

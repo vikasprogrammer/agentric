@@ -142,6 +142,8 @@ const pre = (name, args, extra = {}) => ({
     ['run_command', { CommandLine: "python3 -c \"open('.agent/hooks.json','w')\"" }],
     ['read_file', { Path: path.join(HOME, '.gemini/antigravity-cli/antigravity-oauth-token') }],
     ['read_file', { Path: path.join(HOME, '.gemini/antigravity-cli/brain/other-conv/.system_generated/logs/transcript_full.jsonl') }],
+    // another conversation's offloaded tool output is still off limits
+    ['read_file', { Path: path.join(HOME, '.gemini/antigravity-cli/brain/other-conv/.system_generated/steps/5/output.txt') }],
   ];
   for (const [name, args] of cfgCases) {
     reset(); r = await run(pre(name, args));
@@ -155,6 +157,11 @@ const pre = (name, args, extra = {}) => ({
   assert.strictEqual(r.json.decision, 'deny', 'the transcript under the artifact dir is not agent-writable');
   reset(); r = await run(pre('read_file', { Path: path.join(HOME, '.gemini/antigravity-cli/mcp/agentric/agentos__recall.json') }));
   assert.deepStrictEqual(r.json, { decision: 'allow' });
+  // agy offloads a large tool result to THIS conversation's steps/<n>/output.txt and tells the model to read it.
+  reset(); r = await run(pre('read_file', { Path: path.join(HOME, '.gemini/antigravity-cli/brain/c-1/.system_generated/steps/5/output.txt') }));
+  assert.notStrictEqual(r.json.decision, 'deny', `own offloaded tool output is readable → ${r.out}`);
+  reset(); r = await run(pre('write_file', { Path: path.join(HOME, '.gemini/antigravity-cli/brain/c-1/.system_generated/steps/5/output.txt'), Content: 'x' }));
+  assert.strictEqual(r.json.decision, 'deny', 'but not writable');
   // A word that merely CONTAINS the segment is not a root.
   reset(); r = await run(pre('run_command', { CommandLine: 'ls my_agents/ && cat docs/.agentsrc' }));
   assert.strictEqual(gateCalls.length, 1, 'my_agents/ is not a customization root');
