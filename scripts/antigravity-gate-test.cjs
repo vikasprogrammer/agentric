@@ -184,6 +184,13 @@ const pre = (name, args, extra = {}) => ({
   r = await run(pre('run_command', { CommandLine: 'terraform apply' }));
   assert.deepStrictEqual(r.json, { decision: 'allow' });
 
+  // 10. The console installer runs Google's script under bash. It is `#!/bin/bash` + `set -o pipefail`;
+  //     piped to `sh` it dies on dash (Debian/Ubuntu) before downloading anything.
+  const { CODING_RUNTIMES } = require(path.resolve(__dirname, '../dist/types.js'));
+  const inst = CODING_RUNTIMES.antigravity.install;
+  assert.strictEqual(inst[0], 'bash', 'agy installer must run under bash, not sh');
+  assert.ok(!/\|\s*sh\b/.test(inst.join(' ')), 'agy install.sh must not be piped into sh (dash)');
+
   server.close();
   console.log('antigravity-gate-test: ok');
 })().catch((e) => { console.error(e); server.close(); process.exit(1); });
