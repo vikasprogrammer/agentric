@@ -9,10 +9,11 @@
  *
  * Pinned here:
  *  1. a dead credential-dir account is never selected while a healthy one exists — no refusals;
- *  2. the skip is audited, badged on the account, and raises ONE admin card (linked to Settings →
- *     Runtime, not Updates);
+ *  2. the skip is audited and badged on the account, but raises NO inbox card and NO chat DM (v0.498.2 —
+ *     rotation already routed around it; it is not an outage), and stale cards from older builds are
+ *     retired at boot;
  *  3. a pool with nothing alive falls back to the box default (no CLAUDE_CONFIG_DIR) as an empty pool does;
- *  4. signing the account back in returns it to rotation with no other step, and retires its card;
+ *  4. signing the account back in returns it to rotation with no other step;
  *  5. the summarizer's out-of-band pick skips it too;
  *  6. `pick({ exclude: [...] })` takes a list.
  *
@@ -87,7 +88,7 @@ console.log('\n\x1b[1m1) Rotation never hands out the signed-out account\x1b[0m'
   assert(audits('session.launch.refused').length === 0, 'and no run is refused');
 }
 
-console.log('\n\x1b[1m2) The skip is visible — audited, badged, one card\x1b[0m');
+console.log('\n\x1b[1m2) The skip is audited and badged — but nobody is pinged\x1b[0m');
 {
   const skipped = audits('runtime.account.skipped');
   assert(skipped.length > 0 && skipped.every((s) => s.account === 'tools2-new' && s.expiredAt === 0), 'audited as runtime.account.skipped with the expiry it saw', JSON.stringify(skipped[0]));
@@ -95,13 +96,12 @@ console.log('\n\x1b[1m2) The skip is visible — audited, badged, one card\x1b[0
   assert(acct && acct.enabled, 'the account is NOT disabled — signing it back in must be the only step');
   const row = aos.db.prepare("SELECT check_ok, check_note FROM runtime_accounts WHERE name='tools2-new'").get();
   assert(row.check_ok === 0 && /signed out/.test(row.check_note), 'Settings → Runtime badges it as signed out', row.check_note);
-  const cards = signedOutCards('open');
-  assert(cards.length === 1, 'exactly one admin card across all those launches', String(cards.length));
-  assert(cards[0] && /tools2-new/.test(cards[0].title) && /skipping/.test(cards[0].title), 'the card names the account and says it is being skipped', cards[0] && cards[0].title);
-  assert(cards[0] && cards[0].body.includes(`CLAUDE_CONFIG_DIR=${deadDir} claude /login`), 'the card carries the exact re-login command');
-  assert(cards[0] && !/1970/.test(cards[0].body), 'expiresAt: 0 never renders as a 1970 date');
-  const push = pushed.find((p) => /tools2-new/.test(p.title));
-  assert(push && push.link && push.link.detail === 'runtime', 'its DM links to Settings → Runtime, not Settings → Updates', JSON.stringify(push && push.link));
+  assert(signedOutCards().length === 0, 'no inbox card is raised', String(signedOutCards().length));
+  assert(!pushed.some((p) => /tools2-new|signed out/.test(p.title + ' ' + p.summary)), 'no chat DM is pushed', JSON.stringify(pushed.map((p) => p.title)));
+  // A card left open by an older build is retired when the server boots.
+  aos.db.prepare("INSERT INTO messages (id,type,session_id,agent,title,body,status,created_at) VALUES ('msg_legacy','notification','system:runtime-account-signed-out:claude-code:old','system','old','old','open',?)").run(Date.now());
+  new TerminalManager(aos, 'http://127.0.0.1:0', path.join(HOME, 'tmux.sock'));
+  assert(signedOutCards('open').length === 0, 'a legacy signed-out card is closed at boot');
 }
 
 console.log('\n\x1b[1m3) Nothing alive in the pool → the box default, as with an empty pool\x1b[0m');
@@ -112,13 +112,12 @@ console.log('\n\x1b[1m3) Nothing alive in the pool → the box default, as with 
   fs.writeFileSync(path.join(liveDir, '.credentials.json'), GOOD());
 }
 
-console.log('\n\x1b[1m4) Signing it back in returns it to rotation and retires the card\x1b[0m');
+console.log('\n\x1b[1m4) Signing it back in returns it to rotation\x1b[0m');
 {
   fs.writeFileSync(path.join(deadDir, '.credentials.json'), GOOD());
   const dirs = [];
   for (let i = 0; i < 4; i++) dirs.push(launchEnv().env.CLAUDE_CONFIG_DIR);
   assert(dirs.includes(deadDir) && dirs.includes(liveDir), 'both accounts rotate again', JSON.stringify(dirs.map((d) => d && path.basename(d))));
-  assert(signedOutCards('open').length === 0, 'its signed-out card is closed');
 }
 
 console.log('\n\x1b[1m5) The summarizer\'s out-of-band pick skips it too\x1b[0m');

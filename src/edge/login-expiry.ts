@@ -122,8 +122,8 @@ export function reviewLoginExpiry(os: AgentOS, tm: TerminalManager, now = Date.n
     // No readable record, or one that states no expiry: nothing honest to say (a wiped record is the
     // launch pre-flight's job — it already refuses and alerts on that).
     if (!exp?.refreshExpiresAt) continue;
-    // Already wiped: the launch path owns that state — rotation skips it with its own "signed out" card,
-    // or the pre-flight refuses and alerts. A second card here would be the same news twice.
+    // Already wiped: the launch path owns that state — rotation skips it (badged on Settings → Runtime),
+    // or the pre-flight refuses and alerts. A card here would contradict that deliberate quiet.
     if (exp.wiped) continue;
     const stage = expiryStage(exp.refreshExpiresAt, now);
     const prev = lastStage(os, l.dir);
