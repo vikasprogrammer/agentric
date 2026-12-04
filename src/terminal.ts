@@ -1250,6 +1250,7 @@ export class TerminalManager {
     this.sweepLaunchMarkers();
     this.sweepStaleSkillProposals();
     this.sweepStaleAppProposals();
+    this.retireSignedOutAccountCards();
   }
 
   /** One-shot boot heal for review cards left open by the pre-v0.404.1 skills routes, which resolved the
@@ -1281,6 +1282,15 @@ export class TerminalManager {
         upd.run(status, r.id); healed++;
       }
       if (healed) this.audit('-', 'system', 'skill.proposals.healed', { count: healed });
+    } catch { /* advisory — never block boot on a heal */ }
+  }
+
+  /** Retire the "runtime account is signed out" cards raised before v0.498.2, which no longer raises them
+   *  (see {@link pickUsableAccount}). Without this they would sit in Needs you on every tenant forever,
+   *  since the only thing that ever closed one was the account being signed back in. Once per process. */
+  private retireSignedOutAccountCards(): void {
+    try {
+      this.db.prepare(`UPDATE messages SET status = 'cancelled' WHERE session_id LIKE 'system:runtime-account-signed-out:%' AND status IN ('open','pending')`).run();
     } catch { /* advisory — never block boot on a heal */ }
   }
 
@@ -5601,7 +5611,13 @@ export class TerminalManager {
    * while the healthy account sat idle half the time.
    *
    * So the question the pre-flight asks of the CHOSEN account is now asked of each CANDIDATE, and a dead
-   * one is skipped (badged, audited, admins told once) and the next account is tried. Deliberately NOT
+   * one is skipped (badged on Settings → Runtime, audited) and the next account is tried.
+   *
+   * Deliberately NO inbox card or chat DM (removed v0.498.2): a skipped pool account is not an outage —
+   * rotation already routed around it, and the card re-raised on every tenant every 12h for an account the
+   * owner may have retired on purpose. The badge is where an operator looks; when NOTHING in the pool is
+   * usable the launch pre-flight still refuses and raises "Agent runs are blocked", which is the alert
+   * that matters. Deliberately NOT
    * persisted as `enabled = 0`: the probe is a Keychain/file read, so the moment someone signs the account
    * back in it is picked again with no second step for them to forget. Only `expired` is skipped — a locked
    * keychain is box-wide (every dir reads through it), so walking the pool would only find the same wall;
@@ -5616,51 +5632,13 @@ export class TerminalManager {
       if (acct.kind !== 'oauth' || !acct.configDir) return acct;
       let state: ReturnType<typeof credentialReadiness>;
       try { state = credentialReadiness(runtime, acct.configDir); } catch { return acct; }
-      if (state.ok || state.reason !== 'expired') {
-        if (state.ok) this.clearSignedOutAlert(runtime, acct.name);
-        return acct;
-      }
+      if (state.ok || state.reason !== 'expired') return acct;
       exclude.push(acct.name);
       this.audit(sessionId, agent, 'runtime.account.skipped', { runtime, account: acct.name, dir: acct.configDir, reason: 'login expired with no refresh token', expiredAt: state.expiredAt });
       try { this.os.runtimeAccounts.recordCheck(runtime, acct.name, { ok: false, note: 'signed out — the stored login expired and has no refresh token; skipped by rotation until someone signs it in again' }); }
       catch { /* badging is a nicety */ }
-      this.alertAccountSignedOut(runtime, acct, state.expiredAt);
     }
     return null;
-  }
-
-  /** Accounts we've told admins are signed out, keyed `<runtime>:<name>` → when. One card per account per
-   *  cooldown — the skip itself is silent to the run, so this is the only place a human hears about it. */
-  private signedOutAlertAt = new Map<string, number>();
-  private static readonly SIGNED_OUT_ALERT_COOLDOWN_MS = 12 * 60 * 60_000;
-
-  private alertAccountSignedOut(runtime: CodingRuntimeId, acct: RuntimeAccount, expiredAt: number): void {
-    const key = `${runtime}:${acct.name}`;
-    const now = Date.now();
-    if (now - (this.signedOutAlertAt.get(key) ?? 0) < TerminalManager.SIGNED_OUT_ALERT_COOLDOWN_MS) return;
-    this.signedOutAlertAt.set(key, now);
-    const label = CODING_RUNTIMES[runtime].label;
-    const topic = `runtime-account-signed-out:${runtime}:${acct.name}`;
-    try {
-      this.closeSystemCards(topic);
-      const healthy = this.os.runtimeAccounts.enabledCount(runtime) - 1;
-      this.postSystemCard({
-        topic,
-        type: 'notification',
-        title: `Runtime account "${acct.name}" is signed out — rotation is skipping it`,
-        body: `${TerminalManager.expiryPhrase(expiredAt, acct.configDir!).replace(/^the login/, 'The login')}. Sessions are no longer sent to it${healthy > 0 ? ' — they run on the other accounts in the pool, which now carry its share of the load' : ''}.\n\nSign it in again on the box${process.platform === 'darwin' ? " (from the Mac's own desktop session — an ssh shell cannot read the login Keychain)" : ''}:\n\n    CLAUDE_CONFIG_DIR=${acct.configDir} ${runtime === 'claude-code' ? 'claude /login' : label + ' login'}\n\nRotation picks it up again automatically once it is signed in. Or remove it under Settings → Runtime → Runtime accounts.`,
-        audience: { kind: 'admins' },
-        link: { page: 'settings', detail: 'runtime', label: 'Settings → Runtime' },
-      });
-    } catch { /* the audit line is the durable record */ }
-  }
-
-  /** The account is readable again (someone signed it back in) — retire its signed-out card. */
-  private clearSignedOutAlert(runtime: CodingRuntimeId, name: string): void {
-    const key = `${runtime}:${name}`;
-    if (!this.signedOutAlertAt.has(key)) return;
-    this.signedOutAlertAt.delete(key);
-    try { this.closeSystemCards(`runtime-account-signed-out:${runtime}:${name}`); } catch { /* advisory */ }
   }
 
   /** Turn a selected pool account into the env vars that authenticate a launch under it, or null when it

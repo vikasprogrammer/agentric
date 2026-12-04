@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.498.2] - 2026-12-04
+
+### Changed
+- **A signed-out runtime-pool account no longer pings anyone.** Rotation already skips a pool account whose login has died (expired, or a credential record with no tokens left), so its "Runtime account … is signed out — rotation is skipping it" card was news about an outage that wasn't one — and it re-raised in Needs you and as a Slack/Discord DM every 12 hours, for accounts an owner may have dropped on purpose. The skip is still audited (`runtime.account.skipped`) and badged on Settings → Runtime → Runtime accounts; when nothing in the pool is usable the launch pre-flight still refuses and raises "Agent runs are blocked". Cards left open by older builds are retired at boot.
+  **For admins:** You'll no longer get inbox cards or chat DMs saying a runtime account is signed out — rotation works around it. Check its status any time in [Settings → Runtime](#/settings/runtime).
+
 ## [0.498.1] - 2026-12-03
 
 ### Fixed
