@@ -95,6 +95,8 @@ const SESSION_TMP_GRACE_MS = 60 * 60_000;
  *  tool call (96% of fleet runs within 30s) — and either one PROMOTES `busy_since` off `created_at`
  *  ({@link markTurnBusy}), which is what makes "unconfirmed" a decidable state rather than a guess. */
 const LAUNCH_TURN_GRACE_MS = 5 * 60_000;
+/** How recently a process must have shown life for an un-cleared `busy_since` to count as a turn in flight (`turnInFlight`). */
+const IN_FLIGHT_QUIET_MS = 3 * 60_000;
 /** How long after a run goes terminal we keep re-probing for a transcript that isn't on disk before
  *  concluding it never will be. A run that crashed before its runtime opened a `.jsonl` has no cost to
  *  read, ever; without a ceiling those rows are re-probed on every sessions poll forever (see the
@@ -3751,6 +3753,9 @@ export class TerminalManager {
    */
   private launchAgentRuntime(o: LaunchSpec): void {
     if (!this.os.agents.get(o.agent)?.dir) return;
+    // Whose accounts this PROCESS carries. Connectors, Composio, shell secrets and host credentials are
+    // all minted below from `actingMember` and cannot change while it lives — `run_as` can.
+    try { this.db.prepare('UPDATE term_sessions SET launched_as = ? WHERE id = ?').run(o.actingMember ?? null, o.id); } catch { /* pre-migration row */ }
     this.launching.add(o.id);
     this.markLaunching(o.id, true);
     setImmediate(() => {
@@ -4221,8 +4226,8 @@ export class TerminalManager {
    * to resume it), or 'error' for an unknown / non-resumable session.
    */
   chatSend(sessionId: string, message: string, runAs?: string): 'sent' | 'busy' | 'paused' | 'error' {
-    const row = this.db.prepare('SELECT agent, secret, claude_session_id, run_as, spawned_by, tmux, status FROM term_sessions WHERE id = ?')
-      .get<{ agent: string; secret: string | null; claude_session_id: string | null; run_as: string | null; spawned_by: string | null; tmux: string; status: string }>(sessionId);
+    const row = this.db.prepare('SELECT agent, secret, claude_session_id, run_as, launched_as, spawned_by, tmux, status FROM term_sessions WHERE id = ?')
+      .get<{ agent: string; secret: string | null; claude_session_id: string | null; run_as: string | null; launched_as: string | null; spawned_by: string | null; tmux: string; status: string }>(sessionId);
     if (!row || !row.claude_session_id) return 'error';
     // Suspended by a human. The pane is gone, so without this the COLD branch below would relaunch the
     // agent — the message would silently resume the very session someone paused.
@@ -4234,7 +4239,24 @@ export class TerminalManager {
     // WARM — the pane is still up, so the turn costs nothing but the model. Checked on the PANE (the rule
     // `reachable` now carries everywhere): a chat session that ended its last turn with `report` reads
     // `done` while its claude is very much alive, and a new human turn is what makes it running again.
-    if (this.paneAlive(row.tmux)) {
+    // WHOSE ACCOUNTS — a warm process keeps the connectors, Composio user, shell secrets and host
+    // credentials of whoever it was launched for. Typing a different person's message into it re-stamps
+    // `run_as` (so the audit says the turn ran as them) while their email still leaves from the first
+    // person's Gmail. So a change of speaker relaunches on the same transcript, re-minting everything for
+    // the new person — unless a turn is in flight, where killing the pane would cut someone else's work
+    // off mid-step (rooms never get here in that state: they queue the message instead).
+    // Both sides resolved the same way, so a run-as that no longer names a member compares as "nobody" on both.
+    const carried = this.resolveActingMember(row.launched_as ?? row.run_as ?? undefined) ?? null;
+    let warm = this.paneAlive(row.tmux); // read ONCE: the liveness poll is cached, so it would still say "up" after the kill below
+    if (warm && carried !== (actingMember ?? null)) {
+      if (this.turnInFlight(sessionId)) this.audit(sessionId, row.agent, 'chat.identity.mismatch', { carried, speaker: actingMember ?? null });
+      else {
+        this.audit(sessionId, row.agent, 'chat.identity.switch', { from: carried, to: actingMember ?? null });
+        this.backend.kill(this.spaceFor(carried ?? row.spawned_by), row.tmux);
+        warm = false;
+      }
+    }
+    if (warm) {
       const before = this.transcriptMark(row.claude_session_id);
       this.db.prepare("UPDATE term_sessions SET status = 'running', headless = 0, resident = 1, task = ?, run_as = ?, updated_at = ? WHERE id = ?")
         .run(body, actingMember ?? null, Date.now(), sessionId);
@@ -4247,6 +4269,14 @@ export class TerminalManager {
       // two claudes on one transcript is the one outcome worse than a slow turn.
       this.audit(sessionId, row.agent, 'chat.deliver.failed', { action: 'relaunch' });
       this.backend.kill(this.spaceFor(actingMember ?? row.spawned_by), row.tmux);
+    }
+
+    // A launch of this very session is still coming up (the last message cold-started it, or a change of
+    // speaker just relaunched it). Launching AGAIN would put two processes on one transcript and lose the
+    // message the first one was seeded with — so this one joins the launch prompt (`launchInbox`).
+    if (!warm && this.launching.has(sessionId) && this.deliverToResident(sessionId, body)) {
+      this.audit(sessionId, row.agent, 'chat.turn', { runAs: actingMember ?? null, mode: 'launching' });
+      return 'sent';
     }
 
     // COLD — no pane (reaped, crashed, or just killed above): relaunch in place, resuming the same
@@ -4264,6 +4294,33 @@ export class TerminalManager {
       headless: false, resident: true, resume: true, claudeSessionId: row.claude_session_id,
     });
     return 'sent';
+  }
+
+  /**
+   * Is someone's turn under way in this session — generating, or parked on a question or approval?
+   * Stricter than `working` on purpose (that can read false mid-turn): the pane's own chrome and any
+   * pending card count too, because the callers use it to decide whether the process may be REPLACED.
+   */
+  turnInFlight(sessionId: string): boolean {
+    const r = this.db.prepare('SELECT id, tmux, status, busy_since, last_activity, created_at, run_as, launched_as, spawned_by, claude_session_id FROM term_sessions WHERE id = ?')
+      .get<{ id: string; tmux: string; status: string; busy_since: number | null; last_activity: number | null; created_at: number; run_as: string | null; launched_as: string | null; spawned_by: string | null; claude_session_id: string | null }>(sessionId);
+    if (!r) return false;
+    const names = this.backend.aliveNames();
+    if (this.isWorking(r, names)) return true;
+    if (!(names ? names.has(r.tmux) : false)) return false; // no process: nothing to cut off
+    // `isWorking` reads false once anything is delivered into a running turn (that bumps `last_activity`
+    // past `busy_since`). The turn-end beacon is what CLEARS `busy_since`, so a marker still set on a
+    // process that showed life in the last few minutes is a turn that has not ended. The recency bound
+    // keeps a missed beacon from holding a room's queue for hours.
+    const now = Date.now();
+    if (r.busy_since != null && !['stopped', 'crashed', 'paused'].includes(r.status) && r.busy_since > now - MID_TURN_MAX_MS
+      && !(r.busy_since === r.created_at && r.busy_since < now - LAUNCH_TURN_GRACE_MS)) {
+      const mark = r.claude_session_id ? this.transcriptMark(r.claude_session_id) : null;
+      if ((r.last_activity != null && now - r.last_activity < IN_FLIGHT_QUIET_MS) || (mark && now - mark.mtime < IN_FLIGHT_QUIET_MS)) return true;
+    }
+    if (this.db.prepare("SELECT 1 FROM questions WHERE status = 'pending' AND run_id = ? LIMIT 1").get(sessionId)) return true;
+    if (this.db.prepare("SELECT 1 FROM approvals WHERE status = 'pending' AND run_id = ? LIMIT 1").get(sessionId)) return true;
+    return this.residentTurnState(this.spaceFor(r.launched_as ?? r.run_as ?? r.spawned_by), r.tmux) === 'busy';
   }
 
   /** Is this tmux pane up? The raw question behind {@link reachable}, minus the row entirely — no

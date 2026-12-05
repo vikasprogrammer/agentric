@@ -338,3 +338,38 @@ messages per viewer (`n`, first names in `who`, `mine`) with one query per page.
   variation selectors included) and nothing else, so nothing typed rides in on this route. A message
   holds at most `MAX_REACTIONS` (20) different emoji.
 - The page offers eight one-tap emoji; the route accepts any single emoji.
+
+## Several people, one agent
+
+A room keeps ONE session per agent, shared by everyone in it. Three rules make that safe (v0.499.0):
+
+**1. One person's request at a time — visibly.** A message for an agent that is mid-turn for SOMEONE
+ELSE is not typed into that turn. It becomes a `chat_jobs` row of kind `queue`, the room shows "Queued
+behind Alice's request" (with Cancel), and `sweepJobs` hands it over when the turn ends — oldest first,
+one per turn — prefixed with a note that it is a separate request from a different person, to be
+answered by name, and that a conflict between the two is to be raised in the room rather than settled
+by the agent. The person whose turn it is can still add to it. "Mid-turn" is `TerminalManager.turnInFlight`,
+deliberately stricter than `working`: generating, parked on a question or approval, the pane's own
+"esc to interrupt" chrome, or an un-cleared `busy_since` on a process that showed life in the last three
+minutes. Because each person's request is its own turn, a question or approval raised during it is
+addressed to the person who caused it (`run_as` is that turn's speaker).
+
+**2. The agent's accounts follow the speaker.** Connectors, the Composio user, shell secrets and host
+credentials are minted at LAUNCH from the acting member and cannot change in a live process — while
+`run_as` was re-stamped on every turn. So a second speaker's turn was audited as theirs while an email
+left from the first speaker's account. `term_sessions.launched_as` now records whose accounts the live
+process carries, and `chatSend` relaunches on the same transcript when the speaker differs
+(`chat.identity.switch`). It never replaces a process under a turn in flight
+(`chat.identity.mismatch`; rooms queue instead, so they do not reach that branch). Cost: a cold start
+on each change of speaker. A message that arrives while that launch is coming up joins its prompt
+(`launchInbox`) instead of starting a second process.
+
+**3. A per-room grant decides who may talk to an agent.** By default only people who could run an agent
+anywhere get an answer from it in a room. Someone who CAN run it may open it to the room
+(`chat_participants.room_grant`; `PATCH /api/rooms/:id { grantAgent, grant }`, or the checkbox when
+adding it): then every member of that room may address it there, each acting as themselves. The grant
+is that room's only — no DM, no adding it to another room — and every effect still passes the same
+gate. For an owner-only agent the checkbox starts unticked and says so. Audited `chat.room.grant`
+(with `ownerOnly`), and said in the room.
+
+Not covered: Slack/Discord channels (console rooms only), and anyone in a room can still stop an agent.

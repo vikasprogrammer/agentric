@@ -63,7 +63,7 @@ export type NotifyLevel = 'all' | 'mentions' | 'mute';
 
 export interface ChatJob {
   /** 'fanout' = a message the orchestrator gave to several agents; `agent` is their ids, comma-joined. */
-  id: string; roomId: string; kind: 'bg' | 'remind' | 'fanout' | 'run'; agent: string; memberId: string; request: string;
+  id: string; roomId: string; kind: 'bg' | 'remind' | 'fanout' | 'run' | 'queue'; agent: string; memberId: string; request: string;
   sessionId: string | null; status: 'running' | 'scheduled' | 'done' | 'failed' | 'cancelled'; dueAt: number | null; createdAt: number; finishedAt: number | null;
   /** The thread it was started in — its result / reminder goes back there. */
   threadId: number | null;
@@ -71,7 +71,7 @@ export interface ChatJob {
 }
 interface JobRow { id: string; room_id: string; kind: string; agent: string; member_id: string; request: string; session_id: string | null; status: string; due_at: number | null; created_at: number; finished_at: number | null; thread_id?: number | null; data?: string | null }
 const jobData = (s?: string | null): Record<string, unknown> => { try { return s ? JSON.parse(s) : {}; } catch { return {}; } };
-const toJob = (r: JobRow): ChatJob => ({ data: jobData(r.data), id: r.id, roomId: r.room_id, kind: r.kind === 'remind' ? 'remind' : r.kind === 'fanout' ? 'fanout' : r.kind === 'run' ? 'run' : 'bg', agent: r.agent, memberId: r.member_id, request: r.request, sessionId: r.session_id, status: r.status as ChatJob['status'], dueAt: r.due_at, createdAt: r.created_at, finishedAt: r.finished_at, threadId: r.thread_id ?? null });
+const toJob = (r: JobRow): ChatJob => ({ data: jobData(r.data), id: r.id, roomId: r.room_id, kind: r.kind === 'remind' ? 'remind' : r.kind === 'fanout' ? 'fanout' : r.kind === 'run' ? 'run' : r.kind === 'queue' ? 'queue' : 'bg', agent: r.agent, memberId: r.member_id, request: r.request, sessionId: r.session_id, status: r.status as ChatJob['status'], dueAt: r.due_at, createdAt: r.created_at, finishedAt: r.finished_at, threadId: r.thread_id ?? null });
 
 interface RoomRow {
   id: string; kind: string; name?: string | null; member_id: string; agent: string; session_id: string | null;
@@ -269,7 +269,7 @@ export class ChatRoomStore {
   participants(roomId: string): ChatParticipant[] {
     return this.db.prepare('SELECT * FROM chat_participants WHERE room_id = ? ORDER BY added_at, id').all<PartRow>(roomId).map((p) => ({
       roomId: p.room_id, kind: p.kind === 'agent' ? 'agent' : 'member', id: p.id, sessionId: p.session_id,
-      syncedTurns: p.synced_turns, syncedMark: p.synced_mark, seenSeq: p.seen_seq, hop: p.hop ?? 0, acting: p.acting ?? null,
+      syncedTurns: p.synced_turns, syncedMark: p.synced_mark, seenSeq: p.seen_seq, hop: p.hop ?? 0, acting: p.acting ?? null, grant: !!p.room_grant,
     }));
   }
 
@@ -295,6 +295,10 @@ export class ChatRoomStore {
   }
 
   /** How far into the room this agent has been shown — the next message it gets carries what came after. */
+  setRoomGrant(roomId: string, agent: string, on: boolean): void {
+    this.db.prepare("UPDATE chat_participants SET room_grant = ? WHERE room_id = ? AND kind = 'agent' AND id = ?").run(on ? 1 : 0, roomId, agent);
+  }
+
   setLaneSeen(roomId: string, agent: string, seq: number): void {
     this.db.prepare("UPDATE chat_participants SET seen_seq = ? WHERE room_id = ? AND kind = 'agent' AND id = ?").run(seq, roomId, agent);
   }
@@ -314,7 +318,7 @@ export class ChatRoomStore {
   allRooms(): ChatRoom[] { return this.db.prepare("SELECT * FROM chat_rooms WHERE kind = 'room'").all<RoomRow>().map(toRoom); }
 
   // ── Jobs: background runs + reminders ──
-  addJob(j: { data?: Record<string, unknown>; roomId: string; kind: 'bg' | 'remind' | 'fanout' | 'run'; agent: string; memberId: string; request: string; sessionId?: string | null; status: ChatJob['status']; dueAt?: number | null; thread?: number | null }): ChatJob {
+  addJob(j: { data?: Record<string, unknown>; roomId: string; kind: 'bg' | 'remind' | 'fanout' | 'run' | 'queue'; agent: string; memberId: string; request: string; sessionId?: string | null; status: ChatJob['status']; dueAt?: number | null; thread?: number | null }): ChatJob {
     const id = `job_${randomBytes(6).toString('hex')}`;
     this.db.prepare('INSERT INTO chat_jobs (id, room_id, kind, agent, member_id, request, session_id, status, due_at, created_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, j.roomId, j.kind, j.agent, j.memberId, j.request, j.sessionId ?? null, j.status, j.dueAt ?? null, Date.now(), j.thread ?? null);
@@ -374,5 +378,7 @@ export interface ChatParticipant {
   syncedTurns: number; syncedMark: string | null; seenSeq: number;
   /** Agent lane: how many agent→agent hops from a person the turn it is answering sits, and who it acts for. */
   hop: number; acting: string | null;
+  /** Agent lane: everyone in the room may talk to it HERE, whether or not they could run it elsewhere. */
+  grant: boolean;
 }
-interface PartRow { room_id: string; kind: string; id: string; session_id: string | null; synced_turns: number; synced_mark: string | null; seen_seq: number; added_at: number; hop?: number; acting?: string | null }
+interface PartRow { room_id: string; kind: string; id: string; session_id: string | null; synced_turns: number; synced_mark: string | null; seen_seq: number; added_at: number; hop?: number; acting?: string | null; room_grant?: number | null }

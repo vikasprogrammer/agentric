@@ -1613,6 +1613,8 @@ function migrate(db: Db): void {
   addColumn(db, 'chat_reads', 'pinged_at', 'INTEGER');           // an away-ping went to this member and hasn't been read yet
   addColumn(db, 'chat_rooms', 'pinged_at', 'INTEGER');           // dm: an away-ping went out and hasn't been read yet
   addColumn(db, 'chat_participants', 'hop', 'INTEGER NOT NULL DEFAULT 0'); // agent lane: hops from a human in the turn it is answering
+  addColumn(db, 'term_sessions', 'launched_as', 'TEXT');       // the member whose accounts the LIVE process was launched with (run_as can move per turn; this cannot)
+  addColumn(db, 'chat_participants', 'room_grant', 'INTEGER');  // agent lane: 1 = everyone in the room may talk to it here (NULL/0 = only people who can run it)
   addColumn(db, 'chat_participants', 'acting', 'TEXT');          // agent lane: the member that turn acts for // kind 'room': its name; NULL = an unnamed group
 
   // SUGGESTED_ASSIGNEE: who an agent thinks should work the task it PROPOSED ('agent:<id>' | member id).
