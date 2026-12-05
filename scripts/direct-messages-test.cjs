@@ -37,6 +37,15 @@ tm.backend.spawn = (_s, o) => { spawned.push(o.tmuxName); livePanes.add(o.tmuxNa
 tm.backend.kill = (_s, tmux) => { livePanes.delete(tmux); };
 tm.backend.capturePane = () => '';
 tm.backend.hasClient = () => false;
+// A change of speaker RELAUNCHES the process on the same transcript (its accounts are minted at launch),
+// so a message can reach an agent as the relaunch's prompt instead of as keystrokes. Either way it was
+// handed over — record both in `injected`, so "what was the agent given" has one answer.
+const switched = new Set();
+{
+  const audit = tm.audit.bind(tm), take = tm.takeLaunchInbox.bind(tm);
+  tm.audit = (id, who, type, data) => { if (type === 'chat.identity.switch') switched.add(id); return audit(id, who, type, data); };
+  tm.takeLaunchInbox = (id, task) => { const out = take(id, task); if (switched.delete(id) || out !== task) injected.push({ tmux: 'aos-' + id, text: out, relaunch: true }); return out; };
+}
 
 const dms = new DirectMessages(aos, tm);
 const alice = aos.team.invite({ email: 'alice@example.com', role: 'admin' }).member;
@@ -61,6 +70,10 @@ const setWorking = (id, on) => {
   if (!on) { const f = path.join(projects, `${row(id).claude_session_id}.jsonl`); if (fs.existsSync(f)) { const t = new Date(Date.now() - 10_000 - (aged++)); fs.utimesSync(f, t, t); } }
 };
 let aged = 0;
+
+// Every agent in a room has finished its turn. Since a room hands an agent ONE person's request at a time,
+// a test about something else must not leave a lane mid-turn for one person and then have another speak.
+const rest = (roomId) => { for (const p of aos.chatRooms.participants(roomId)) if (p.kind === 'agent' && p.sessionId) aos.db.prepare('UPDATE term_sessions SET busy_since = NULL WHERE id = ?').run(p.sessionId); };
 
 // A launch is scheduled, not synchronous — let it land before asserting on the pane.
 const settle = () => new Promise((r) => setTimeout(r, 400));
@@ -277,6 +290,7 @@ console.log('\n\x1b[1m9) rooms: membership, @-addressing, a session per agent, c
   assert(sticky.delivered.join() === 'helper', 'an untagged line right after an agent\'s reply goes straight to that agent');
   const m5 = dms.roomSend(C, id, '@Helper one more pass please');
   assert(m5.delivered.join() === 'helper' && lane().sessionId === hs, 'a second mention reuses the same session (case-insensitive)');
+  await settle(); // Carol is a new speaker for this lane: the hand-over is a relaunch, and her second line joins its prompt
   const typed = injected.slice(inj).map((i) => i.text).join(' ');
   assert(/Carol to you: make it punchier/.test(typed) && /Carol to you: @Helper one more pass/.test(typed) && !/launch is thursday/.test(typed), 'and is never shown again what it has already seen', typed.slice(0, 200));
   assert(row(hs).run_as === carol.id, 'now acting for Carol');
@@ -284,6 +298,7 @@ console.log('\n\x1b[1m9) rooms: membership, @-addressing, a session per agent, c
   const m6 = dms.roomSend(B, id, '@helper do it for me');
   assert(m6.ok && m6.delivered.length === 0 && m6.notes.length === 1, 'a member who cannot run the agent posts, but does not wake it');
 
+  rest(id);
   const both = dms.roomSend(A, id, '@agent-author and @helper: status?');
   await settle();
   assert(both.delivered.length === 2, 'two mentions wake two agents');
@@ -795,6 +810,7 @@ console.log('\n\x1b[1m14b) threads: replies sit under their message — in DMs a
   const inj2 = injected.length;
   const rr = dms.roomSend(C, rid, 'make it shorter', { thread: rroot.seq });
   assert(rr.ok && rr.delivered.join() === 'helper' && rr.message.threadId === rroot.seq, 'a reply in an agent\'s thread reaches that agent with no @mention');
+  await settle();
   const rtyped = injected.slice(inj2).map((i) => i.text).join(' ');
   setWorking(hs, true); write(hs, [user(rtyped), say('Shorter version done.')]); setWorking(hs, false);
   const tv = dms.roomThread(C, rid, { thread: rroot.seq }).threadView;
@@ -982,7 +998,9 @@ console.log('\n\x1b[1m14e) the room orchestrator: untagged messages find their a
   // naming an agent without an @ is addressing it — deterministically, in auto AND suggest
   dms.roomSend(C, rid, 'ok');
   const n0 = asked.length, i0 = injected.length;
+  rest(rid);
   const nm = dms.roomSend(A, rid, 'Hey Agent Author, are you there?');
+  await settle();
   assert(nm.delivered.join() === 'agent-author' && asked.length === n0 && /Hey Agent Author, are you there\?/.test(injected.slice(i0).map((i) => i.text).join(' ')), 'an agent named in plain words gets the message — no @, no model call');
   dms.roomSend(C, rid, 'ok');
   assert(dms.roomSend(A, rid, 'hey agentauthor you there').delivered.join() === 'agent-author' && dms.roomSend(A, rid, 'agent_author: ping').delivered.join() === 'agent-author', 'however the name is spaced');
@@ -1055,6 +1073,9 @@ console.log('\n\x1b[1m14e2) a running conversation with one agent never waits on
   assert(asked.length === a1 + 1, 'so that line is put to the model again');
 
   // 3) a line addressed to an agent, then an untagged follow-up; then a person is addressed
+  // Carol's line was routed to helper while it was on Alice's request, so it queued. Let Alice's turn end,
+  // Carol's be handed over and end too, before Alice speaks to the agent again.
+  rest(rid); dms.sweepJobs(rid); await settle(); rest(rid);
   const at = dms.roomSend(A, rid, '@helper add a changelog link');
   assert(dms.roomSend(A, rid, 'at the very top').delivered.join() === 'helper', 'an untagged line after your own @agent line stays with that agent');
   dms.roomSend(A, rid, '@carol can you check the tone?');
@@ -1260,6 +1281,81 @@ console.log('\n\x1b[1m14f) orchestrator: fan-out + merge, stuck detection, rolli
   const task = row(aos.chatRooms.participants(sr).find((p) => p.id === AGENT).sessionId).task;
   assert(rs.delivered.join() === AGENT && /Summary of the conversation before that: The team chose option B/.test(task) && /point number 31/.test(task) && !/point number 3\b/.test(task), 'an agent brought in late gets the summary + only the recent messages');
   setRoomBrain(aos, null);
+}
+
+console.log('\n\x1b[1m14g) several people, one agent: a per-room grant, a visible queue, accounts that follow the speaker\x1b[0m');
+{
+  const oid = aos.team.invite({ email: 'olivia@example.com', role: 'owner' }).member.id;
+  aos.db.prepare("UPDATE members SET status = 'active', name = 'Olivia' WHERE id = ?").run(oid);
+  const O = aos.team.getMember(oid);
+  const A = aos.team.getMember(alice.id), B = aos.team.getMember(bob.id);
+  const before = aos.team.getAssignment('helper');
+  aos.team.setAssignment('helper', { allowedRoles: [], allowedMembers: [], ownerOnly: true });
+  const audits = (type) => aos.db.prepare('SELECT run_id, data FROM audit_events WHERE type = ? ORDER BY ts').all(type).map((r) => ({ run: r.run_id, ...JSON.parse(r.data) }));
+  assert(!aos.team.canRun(A, 'helper') && aos.team.canRun(O, 'helper'), 'an owner-only agent: the admin cannot run it');
+  const rid = dms.createRoom(O, { name: 'leaders', members: [A.id, B.id], agents: ['helper'] }).id;
+  const lane = () => aos.chatRooms.participants(rid).find((p) => p.id === 'helper');
+  const queue = (me) => dms.roomThread(me, rid).jobs.filter((j) => j.kind === 'queue');
+
+  // 1) the grant
+  const r0 = dms.roomSend(A, rid, '@helper send the test email');
+  assert(r0.delivered.length === 0 && !lane().sessionId && aos.chatRooms.messages(rid).some((m) => m.authorKind === 'system' && /didn't get Alice's message/.test(m.body)), 'with no grant, being in the room is not enough — and the room says so');
+  assert(dms.roomGrant(A, rid, 'helper', true).ok === false && dms.roomGrant(B, rid, 'helper', true).ok === false && !lane().grant, 'someone who cannot run the agent cannot open it to the room');
+  assert(dms.roomGrant(O, rid, 'helper', true).ok && lane().grant === true, 'someone who can run it opens it to the room');
+  const g = audits('chat.room.grant').filter((d) => d.room === rid);
+  assert(g.length === 1 && g[0].grant === true && g[0].ownerOnly === true && g[0].agent === 'helper', 'the grant is audited, flagged as widening an owner-only agent', JSON.stringify(g));
+  const seenO = dms.roomThread(O, rid).room.agents[0], seenA = dms.roomThread(A, rid).room.agents[0];
+  assert(seenO.grant && seenO.canGrant && seenO.restricted && seenA.grant && !seenA.canGrant, 'everyone sees the room can use it; only someone who can run it may change that');
+  const r1 = dms.roomSend(A, rid, '@helper send the test email');
+  await settle();
+  const sid = lane().sessionId;
+  assert(r1.delivered.join() === 'helper' && sid && row(sid).run_as === A.id && row(sid).launched_as === A.id, 'the admin now reaches it — as themselves, on a process launched with their accounts');
+  assert(dms.canChat(A, 'helper') !== null && dms.send(A, 'helper', 'hi there').ok === false && dms.createRoom(A, { name: 'mine', members: [B.id], agents: ['helper'] }).ok === false, 'the grant is this room only: no DM, no adding it elsewhere');
+  const other = dms.createRoom(O, { name: 'other', members: [A.id], agents: ['helper'] }).id;
+  assert(dms.roomSend(A, other, '@helper hello').delivered.length === 0, 'and a second room with the same agent starts closed');
+  const made = dms.createRoom(O, { name: 'open', members: [A.id], agents: ['helper'], grant: true }).id;
+  assert(aos.chatRooms.participants(made).find((p) => p.id === 'helper').grant === true && audits('chat.room.grant').some((d) => d.room === made), 'the choice can be made when the room is created');
+
+  // 2) the queue: someone else speaks while the agent is on Alice's request
+  setWorking(sid, true);
+  let i0 = injected.length, s0 = spawned.length;
+  const r2 = dms.roomSend(B, rid, '@helper also cc finance on it');
+  assert(r2.ok && r2.delivered.length === 0 && /queued/.test(r2.notes.join(' ')) && injected.length === i0 && spawned.length === s0, 'a second person\'s message is not typed into the first person\'s turn');
+  const qB = queue(B), qA = queue(A);
+  assert(qB.length === 1 && qB[0].by === 'You' && qB[0].behind === "Alice's" && qA[0].by === 'Bob' && qA[0].behind === 'your', 'the room shows it queued, and behind whose request', JSON.stringify(qB));
+  assert(lane().acting === A.id && row(sid).run_as === A.id, 'the turn in flight still belongs to the first person');
+  const r3 = dms.roomSend(A, rid, '@helper use the new template');
+  assert(r3.delivered.join() === 'helper' && injected.length === i0 + 1, 'the person whose turn it is can still add to it');
+  dms.sweepJobs(rid);
+  assert(queue(B).length === 1 && spawned.length === s0, 'nothing is handed over while that turn is running');
+  aos.db.prepare("INSERT INTO questions (id, run_id, tenant, agent, prompt, status, created_at) VALUES ('q_mh1', ?, ?, 'helper', 'Which list?', 'pending', ?)").run(sid, aos.tenant, Date.now());
+  write(sid, [user('send it'), say('Which list should it go to?')]);
+  setWorking(sid, false);
+  dms.sweepJobs(rid);
+  assert(queue(B).length === 1 && spawned.length === s0, 'nor while the agent is waiting on the first person\'s answer');
+  aos.db.prepare("UPDATE questions SET status = 'answered' WHERE id = 'q_mh1'").run();
+
+  // 3) the hand-over: its own request, on a process relaunched with the second person's accounts
+  dms.sweepJobs(rid);
+  await settle();
+  const sw = audits('chat.identity.switch').filter((d) => d.run === sid);
+  assert(queue(B).length === 0 && spawned.length === s0 + 1 && sw.length === 1 && sw[0].from === A.id && sw[0].to === B.id, 'when the turn ends the queued message is handed over on a RELAUNCHED process', JSON.stringify(sw));
+  assert(row(sid).run_as === B.id && row(sid).launched_as === B.id && lane().acting === B.id, 'which acts as — and carries the accounts of — the person who sent it');
+  assert(/A separate request from Bob, sent while you were working on Alice's/.test(row(sid).task) && /do not pick a side/.test(row(sid).task) && /also cc finance/.test(row(sid).task), 'and the agent is told it is a separate request, and what to do if the two conflict', row(sid).task.slice(0, 200));
+  i0 = injected.length;
+  dms.roomSend(B, rid, '@helper thanks');
+  assert(spawned.length === s0 + 1 && injected.length === i0 + 1, 'the same person speaking again costs no relaunch');
+  setWorking(sid, true);
+  assert(tm.chatSend(sid, 'from elsewhere', A.id) === 'sent' && spawned.length === s0 + 1 && audits('chat.identity.mismatch').some((d) => d.run === sid), 'a process is never replaced under a turn in flight');
+  setWorking(sid, false);
+
+  // 4) order holds, and a queued message can be withdrawn
+  setWorking(sid, true);
+  dms.roomSend(A, rid, '@helper one more for me');
+  const mine = queue(A)[0];
+  assert(mine && mine.by === 'You' && dms.cancelJob(A, mine.id).ok && queue(A).length === 0, 'a queued message can be cancelled before its turn');
+  setWorking(sid, false);
+  aos.team.setAssignment('helper', before);
 }
 
 console.log('\n\x1b[1m15) the chat socket pushes threads and lists\x1b[0m');

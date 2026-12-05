@@ -3986,7 +3986,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // rule; an agent runs only when addressed, as the member who addressed it (who must be able to run it).
   if (p === '/api/rooms' && method === 'POST') {
     const b = await readBody(req);
-    const r = new DirectMessages(os, tm).createRoom(me, { name: typeof b.name === 'string' ? b.name : undefined, members: Array.isArray(b.members) ? b.members : [], agents: Array.isArray(b.agents) ? b.agents : [] });
+    const r = new DirectMessages(os, tm).createRoom(me, { name: typeof b.name === 'string' ? b.name : undefined, members: Array.isArray(b.members) ? b.members : [], agents: Array.isArray(b.agents) ? b.agents : [], grant: b.grant === true });
     return r.ok ? sendJson(res, 200, r) : sendJson(res, r.status, { error: r.error });
   }
   const roomMatch = p.match(/^\/api\/rooms\/(room_[0-9a-f]+)(?:\/(send|participants|stop))?$/);
@@ -4000,6 +4000,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     }
     if (!sub && method === 'PATCH') {
       const b = await readBody(req);
+      // Open one of the room's agents to everyone in it (or close it again) — only someone who can run it.
+      if (typeof b.grantAgent === 'string') return out(dms.roomGrant(me, id, b.grantAgent, b.grant === true));
       if (typeof b.orchestrate === 'string') return out(dms.roomSetOrchestrate(me, id, b.orchestrate === 'off' || b.orchestrate === 'suggest' ? b.orchestrate : 'auto'));
       return out(dms.roomRename(me, id, String(b.name ?? '')));
     }
@@ -4014,7 +4016,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     }
     if (sub === 'participants' && method === 'POST') {
       const b = await readBody(req);
-      return out(dms.roomAdd(me, id, { members: Array.isArray(b.members) ? b.members : [], agents: Array.isArray(b.agents) ? b.agents : [] }));
+      return out(dms.roomAdd(me, id, { members: Array.isArray(b.members) ? b.members : [], agents: Array.isArray(b.agents) ? b.agents : [], grant: b.grant === true }));
     }
     if (sub === 'participants' && method === 'DELETE') {
       const kind = url.searchParams.get('kind') === 'agent' ? 'agent' : 'member';

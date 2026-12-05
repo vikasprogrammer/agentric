@@ -543,15 +543,40 @@ function Picker({ people, agents, renderIcon, pickedPeople, pickedAgents, onPeop
   )
 }
 
+/**
+ * The one choice a room adds to an agent: may everyone here talk to it, or only the people who could
+ * already run it? On by default — except for an owner-only agent, where it is asked and never assumed.
+ */
+function GrantChoice({ picked, agents, value, onChange }: { picked: string[]; agents: DmDirectoryAgent[]; value: boolean | null; onChange: (v: boolean) => void }) {
+  if (!picked.length) return null
+  const restricted = picked.filter((id) => agents.find((a) => a.id === id)?.restricted)
+  const on = value ?? restricted.length === 0
+  const names = picked.map(prettyAgent).join(', ')
+  return (
+    <label className={`flex shrink-0 cursor-pointer items-start gap-2 rounded-lg border p-2 text-xs ${restricted.length ? 'border-amber-500/40 bg-amber-500/5' : 'bg-muted/30'}`}>
+      <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} className="mt-0.5" />
+      <span className="min-w-0 text-muted-foreground">
+        <span className="font-medium text-foreground">Let everyone in this room talk to {names}</span>
+        <span className="block">{restricted.length
+          ? `${restricted.map(prettyAgent).join(', ')} ${restricted.length === 1 ? 'is' : 'are'} owner-only. Ticking this lets the people here use ${restricted.length === 1 ? 'it' : 'them'} in this room only, each acting as themselves.`
+          : 'Otherwise only people already assigned to it get an answer. It applies in this room only.'}</span>
+      </span>
+    </label>
+  )
+}
+/** What the checkbox means when nobody touched it. */
+const grantDefault = (value: boolean | null, picked: string[], agents: DmDirectoryAgent[]) => picked.length > 0 && (value ?? !picked.some((id) => agents.find((a) => a.id === id)?.restricted))
+
 function NewRoom({ me, people, agents, renderIcon, onCreated, onClose }: { me: Member; people: RoomPerson[]; agents: DmDirectoryAgent[]; renderIcon: IconRenderer; onCreated: (id: string) => void; onClose: () => void }) {
   const [name, setName] = useState('')
   const [pp, setPp] = useState<string[]>([])
   const [aa, setAa] = useState<string[]>([])
+  const [grant, setGrant] = useState<boolean | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const create = async () => {
     setBusy(true); setErr('')
-    const r = await api.roomCreate({ name: name.trim() || undefined, members: pp, agents: aa })
+    const r = await api.roomCreate({ name: name.trim() || undefined, members: pp, agents: aa, grant: pp.length > 0 && grantDefault(grant, aa, agents) })
     setBusy(false)
     if (r.error || !r.id) { setErr(r.error || 'could not create the room'); return }
     onCreated(r.id)
@@ -570,6 +595,7 @@ function NewRoom({ me, people, agents, renderIcon, onCreated, onClose }: { me: M
         <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Room name (optional) — e.g. launch-week" maxLength={60} className="h-9 pl-8 text-sm" />
       </div>
       <Picker people={people.filter((p) => p.id !== me.id)} agents={agents} renderIcon={renderIcon} pickedPeople={pp} pickedAgents={aa} onPeople={setPp} onAgents={setAa} />
+      {pp.length > 0 && <GrantChoice picked={aa} agents={agents} value={grant} onChange={setGrant} />}
       <div className="flex shrink-0 items-center justify-between gap-3">
         <span className="text-xs text-destructive">{err}</span>
         <Button disabled={busy || pp.length + aa.length === 0} onClick={create}>{name.trim() ? 'Create room' : 'Start group message'}{pp.length + aa.length > 0 ? ` · ${pp.length + aa.length + 1}` : ''}</Button>
@@ -586,6 +612,7 @@ function RoomDetails({ me, room, people, agents, renderIcon, onChanged, onLeft, 
   const [adding, setAdding] = useState(false)
   const [pp, setPp] = useState<string[]>([])
   const [aa, setAa] = useState<string[]>([])
+  const [grant, setGrant] = useState<boolean | null>(null)
   const [name, setName] = useState(room.name ?? '')
   const [err, setErr] = useState('')
   const canRemove = room.createdBy === me.id || me.role !== 'member'
@@ -617,8 +644,9 @@ function RoomDetails({ me, room, people, agents, renderIcon, onChanged, onLeft, 
       {adding ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2">
           <Picker people={people.filter((p) => !room.members.some((m) => m.id === p.id))} agents={agents.filter((a) => !room.agents.some((r) => r.id === a.id))} renderIcon={renderIcon} pickedPeople={pp} pickedAgents={aa} onPeople={setPp} onAgents={setAa} />
+          <GrantChoice picked={aa} agents={agents} value={grant} onChange={setGrant} />
           <div className="flex shrink-0 gap-2">
-            <Button size="sm" className="flex-1" disabled={pp.length + aa.length === 0} onClick={() => act(async () => { const r = await api.roomAdd(room.id, { members: pp, agents: aa }); if (!r.error) { setAdding(false); setPp([]); setAa([]) } return r })}>Add {pp.length + aa.length || ''}</Button>
+            <Button size="sm" className="flex-1" disabled={pp.length + aa.length === 0} onClick={() => act(async () => { const r = await api.roomAdd(room.id, { members: pp, agents: aa, grant: grantDefault(grant, aa, agents) }); if (!r.error) { setAdding(false); setPp([]); setAa([]); setGrant(null) } return r })}>Add {pp.length + aa.length || ''}</Button>
             <Button size="sm" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
           </div>
         </div>
@@ -637,7 +665,11 @@ function RoomDetails({ me, room, people, agents, renderIcon, onChanged, onLeft, 
             <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Agents · {room.agents.length}</div>
             {room.agents.map((a) => (
               <div key={a.id} className="group flex items-center gap-2 rounded px-1 py-1 text-sm">
-                <Avatar agent={a.id} icon={a.icon} renderIcon={renderIcon} size="sm" /><span className="min-w-0 flex-1 truncate">{prettyAgent(a.id)}</span><PresenceDot presence={a.presence} />
+                <Avatar agent={a.id} icon={a.icon} renderIcon={renderIcon} size="sm" /><span className="min-w-0 flex-1 truncate">{prettyAgent(a.id)}</span>
+                {a.canGrant
+                  ? <button onClick={() => act(() => api.roomGrant(room.id, a.id, !a.grant))} title={a.grant ? `Everyone in this room can talk to ${prettyAgent(a.id)}. Click to limit it to people who can already run it.` : `Only people who can already run ${prettyAgent(a.id)} get an answer here${a.restricted ? ' (it is owner-only)' : ''}. Click to let everyone in this room talk to it.`} className={`shrink-0 rounded-full border px-1.5 py-px text-[10px] ${a.grant ? 'border-primary/40 bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'}`}>{a.grant ? 'Everyone here' : 'Assigned only'}</button>
+                  : <span title={a.grant ? 'Everyone in this room can talk to it' : 'Only people assigned to it get an answer here'} className="shrink-0 text-[10px] text-muted-foreground">{a.grant ? 'Everyone here' : 'Assigned only'}</span>}
+                <PresenceDot presence={a.presence} />
                 {canRemove && x(() => act(() => api.roomRemove(room.id, 'agent', a.id)), `Remove ${prettyAgent(a.id)}`)}
               </div>
             ))}
@@ -1199,9 +1231,9 @@ function Conversation({ me, target, messages, people, agents, renderIcon, render
         <div className="min-h-[1.5rem] shrink-0 px-5">
           {(view?.jobs ?? []).map((j) => (
             <div key={j.id} className="mb-1 flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1 text-xs text-muted-foreground">
-              {j.kind === 'remind' ? <Clock className="h-3.5 w-3.5 shrink-0" /> : <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
+              {j.kind === 'remind' || j.kind === 'queue' ? <Clock className="h-3.5 w-3.5 shrink-0" /> : <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
               <span className="min-w-0 flex-1 truncate">
-                {j.kind === 'fanout' ? <>Waiting for <span className="font-medium text-foreground">{j.agent.split(',').map(prettyAgent).join(' and ')}</span> — their answers will be combined into one</> : j.kind === 'bg' ? <><span className="font-medium text-foreground">{prettyAgent(j.agent)}</span> is working in the background · {ago(j.createdAt)} — {j.request}</> : <>Reminder {j.dueAt ? new Date(j.dueAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''} — {j.request}</>}
+                {j.kind === 'queue' ? <><span className="font-medium text-foreground">Queued{j.behind ? ` behind ${j.behind} request` : ''}</span> — {prettyAgent(j.agent)} takes {j.by === 'You' ? 'your' : `${j.by}'s`} message next: {j.request}</> : j.kind === 'fanout' ? <>Waiting for <span className="font-medium text-foreground">{j.agent.split(',').map(prettyAgent).join(' and ')}</span> — their answers will be combined into one</> : j.kind === 'bg' ? <><span className="font-medium text-foreground">{prettyAgent(j.agent)}</span> is working in the background · {ago(j.createdAt)} — {j.request}</> : <>Reminder {j.dueAt ? new Date(j.dueAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''} — {j.request}</>}
               </span>
               <button className="shrink-0 hover:text-foreground hover:underline" onClick={async () => { const r = await api.chatJobCancel(j.id); if (r.error) setErr(r.error); load() }}>Cancel</button>
             </div>

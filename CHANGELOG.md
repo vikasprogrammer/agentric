@@ -8,6 +8,27 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.499.0] - 2026-12-05
+### Added
+- **Several people can share one agent in a room, safely.** A room keeps one session per agent for
+  everyone in it, and three things were wrong with that. (1) A message from a second person while the
+  agent was mid-turn was typed into the same process and merged with the first request by the agent,
+  silently — it now waits as a visible `queue` job ("Queued behind Alice's request", cancellable) and is
+  handed over when the turn ends as a request of its own, with the agent told to answer by name and to
+  raise a conflict in the room rather than settle it. (2) The agent's connected accounts did not follow
+  the speaker: connectors, the Composio user, shell secrets and host credentials are minted at launch,
+  while `run_as` was re-stamped per turn, so a turn audited as one person could send from another's
+  account. `term_sessions.launched_as` records whose accounts the live process carries and `chatSend`
+  relaunches on the same transcript when the speaker changes (`chat.identity.switch`), never under a
+  turn in flight (`TerminalManager.turnInFlight`); a message arriving during that launch joins its
+  prompt rather than starting a second process. (3) Being in a room granted nothing: an admin in a room
+  with an owner-only agent was simply refused. Someone who can run an agent may now open it to a room
+  (`chat_participants.room_grant`, audited `chat.room.grant`), which lets that room's members address it
+  there — only there, each as themselves, through the same gate. The cost is a cold start on each
+  change of speaker. Console rooms only; Slack/Discord channels are unchanged. Pinned by section 14g of
+  `scripts/direct-messages-test.cjs`; design in `docs/messages.md` → Several people, one agent.
+  **For users:** In a room, your message to an agent that is busy with someone else's request now shows as queued and is answered next, as its own request, using your own connected accounts. If an agent doesn't answer you in a room, ask someone who can run it to switch it to "Everyone here" in the room's details. [Open Chat](#/chat)
+
 ## [0.498.2] - 2026-12-04
 
 ### Changed

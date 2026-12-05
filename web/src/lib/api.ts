@@ -229,15 +229,15 @@ export interface ThreadView { root: DmMessage; replies: DmMessage[] }
 export interface DmContact { agent: string; roomId: string; description: string; icon?: string; presence: DmPresence; lastText?: string; lastFromMe?: boolean; lastAt: number; unread: number; notify?: NotifyLevel; /** decisions waiting on me here */ waiting?: number; sessionId: string | null }
 // Rooms & group DMs: several members and agents in one conversation. `name` null = an unnamed group.
 export interface RoomPerson { id: string; name: string; avatar?: string }
-export interface RoomAgent { id: string; description: string; icon?: string; presence: DmPresence }
+export interface RoomAgent { id: string; description: string; icon?: string; presence: DmPresence; /** everyone in the room may talk to it here */ grant?: boolean; /** I may change that */ canGrant?: boolean; /** owner-only outside this room */ restricted?: boolean }
 export interface RoomSummary { id: string; name: string | null; members: RoomPerson[]; agents: RoomAgent[]; createdBy: string; lastText?: string; lastAuthor?: string; lastAt: number; unread: number; mentions?: number; notify?: NotifyLevel; /** decisions waiting on me here */ waiting?: number; /** how untagged messages reach agents */ orchestrate?: 'auto' | 'suggest' | 'off'; /** the orchestrator's rolling summary */ summary?: string }
 export interface RoomThread { room: RoomSummary; messages: DmMessage[]; typing: { agent: string; label: string; steps: DmStep[]; thread?: number | null; since?: number }[]; threadView?: ThreadView | null; sessionIds: string[]; cardSessionIds?: string[]; jobs?: DmJob[]; handoffs?: DmHandoff[]; peopleTyping?: string[]; deciding?: { thread: number | null }; answering?: Answering; error?: string }
 /** A background run or reminder still in flight in a conversation. */
-export interface DmJob { id: string; kind: 'bg' | 'remind' | 'fanout'; agent: string; request: string; status: string; createdAt: number; dueAt: number | null }
+export interface DmJob { id: string; kind: 'bg' | 'remind' | 'fanout' | 'queue'; /** queue: who sent it ('You' or a first name) and whose request it waits behind ('your' / "Vikas's") */ by?: string; behind?: string; agent: string; request: string; status: string; createdAt: number; dueAt: number | null }
 /** Work the conversation's agent handed to another agent. */
 export interface DmHandoff { sessionId: string; agent: string; title: string; status: string; working: boolean; blocked: boolean; summary?: string; createdAt: number; kind: string; progress?: { text: string; step?: number; of?: number; at: number } }
 export interface ChatFile { name: string; dataB64: string }
-export interface DmDirectoryAgent { id: string; description: string; icon?: string; category?: string }
+export interface DmDirectoryAgent { id: string; description: string; icon?: string; category?: string; /** owner-only: only an owner can run it */ restricted?: boolean }
 export interface DmThread { agent: string; roomId: string; sessionId: string | null; presence: DmPresence; messages: DmMessage[]; typing: { label: string; steps: DmStep[]; since?: number; thread?: number | null } | null; threadView?: ThreadView | null; stalled?: boolean; cardSessionIds?: string[]; jobs?: DmJob[]; handoffs?: DmHandoff[]; answering?: Answering; error?: string }
 /** The agent's open question my next message will be taken as the answer to. */
 export interface Answering { id: string; agent: string; prompt: string }
@@ -2223,11 +2223,13 @@ export const api = {
   conversation: (id: string) => call<ConversationResp>('GET', `/api/sessions/${id}/conversation`),
   // Messages — DM an agent like a teammate. The session behind a conversation is the server's business.
   dmList: () => call<{ contacts: DmContact[]; directory: DmDirectoryAgent[]; rooms?: RoomSummary[]; people?: RoomPerson[]; error?: string }>('GET', '/api/dm'),
-  roomCreate: (input: { name?: string; members: string[]; agents: string[] }) => call<{ ok?: boolean; id?: string; error?: string }>('POST', '/api/rooms', input),
+  roomCreate: (input: { name?: string; members: string[]; agents: string[]; grant?: boolean }) => call<{ ok?: boolean; id?: string; error?: string }>('POST', '/api/rooms', input),
   roomThread: (id: string, o: { before?: number; read?: boolean; thread?: number } = {}) =>
     call<RoomThread>('GET', `/api/rooms/${id}?${o.before != null ? `before=${o.before}&` : ''}${o.thread ? `thread=${o.thread}&` : ''}${o.read ? 'read=1' : ''}`),
   roomSend: (id: string, message: string, files?: ChatFile[], thread?: number, plain?: boolean) => call<{ ok?: boolean; delivered?: string[]; notes?: string[]; held?: boolean; error?: string }>('POST', `/api/rooms/${id}/send`, { message, files, thread, plain }),
-  roomAdd: (id: string, input: { members?: string[]; agents?: string[] }) => call<{ ok?: boolean; error?: string }>('POST', `/api/rooms/${id}/participants`, input),
+  /** Let everyone in the room talk to one of its agents there (or stop that) — needs run rights on the agent. */
+  roomGrant: (id: string, agent: string, grant: boolean) => call<{ ok?: boolean; error?: string }>('PATCH', `/api/rooms/${id}`, { grantAgent: agent, grant }),
+  roomAdd: (id: string, input: { members?: string[]; agents?: string[]; grant?: boolean }) => call<{ ok?: boolean; error?: string }>('POST', `/api/rooms/${id}/participants`, input),
   roomRemove: (id: string, kind: 'member' | 'agent', who: string) => call<{ ok?: boolean; deleted?: boolean; error?: string }>('DELETE', `/api/rooms/${id}/participants?kind=${kind}&id=${encodeURIComponent(who)}`),
   roomOrchestrate: (id: string, orchestrate: 'auto' | 'suggest' | 'off') => call<{ ok?: boolean; error?: string }>('PATCH', `/api/rooms/${id}`, { orchestrate }),
   roomRename: (id: string, name: string) => call<{ ok?: boolean; error?: string }>('PATCH', `/api/rooms/${id}`, { name }),

@@ -98,7 +98,7 @@ export interface Answering { id: string; agent: string; prompt: string }
 
 // ── Rooms & group DMs (kind 'room') ──
 export interface RoomPerson { id: string; name: string; avatar?: string }
-export interface RoomAgent { id: string; description: string; icon?: string; presence: DmPresence }
+export interface RoomAgent { id: string; description: string; icon?: string; presence: DmPresence; /** everyone in the room may talk to it here */ grant?: boolean; /** the viewer may change that (they can run it) */ canGrant?: boolean; /** owner-only outside this room */ restricted?: boolean }
 export interface RoomSummary {
   id: string; name: string | null; members: RoomPerson[]; agents: RoomAgent[]; createdBy: string; orchestrate: OrchestrateMode;
   /** The orchestrator's rolling summary of the room, once there is enough to summarise. */
@@ -273,7 +273,7 @@ const MAX_REFS = 4;
 export interface DmHandoff { sessionId: string; agent: string; title: string; status: string; working: boolean; blocked: boolean; summary?: string; createdAt: number; kind: string;
   /** The delegate's newest one-line `update`, while it is still at it. */
   progress?: { text: string; step?: number; of?: number; at: number } }
-export interface DmJob { id: string; kind: 'bg' | 'remind' | 'fanout'; agent: string; request: string; status: string; createdAt: number; dueAt: number | null; thread: number | null }
+export interface DmJob { /** 'queue' = a message waiting for the agent to finish someone else's request */ id: string; kind: 'bg' | 'remind' | 'fanout' | 'queue'; /** queue: who sent it, and whose request it waits behind */ by?: string; behind?: string; agent: string; request: string; status: string; createdAt: number; dueAt: number | null; thread: number | null }
 export interface InboundFile { name: string; data: Buffer }
 /** What both thread shapes carry beyond the messages themselves. */
 export interface ThreadExtras {
@@ -314,11 +314,23 @@ export class DirectMessages {
   private get rooms() { return this.os.chatRooms; }
 
   /** Agents this member could add as a contact: ones they may run, on a runtime that can hold a conversation. */
-  reachableAgents(me: Member): { id: string; description: string; icon?: string; category?: string }[] {
+  reachableAgents(me: Member): { id: string; description: string; icon?: string; category?: string; restricted?: boolean }[] {
     return [...this.os.agents.values()]
       .filter((a) => runtimeSupports(a.runtime, 'residentChat') && this.os.team.canRun(me, a.id))
-      .map((a) => ({ id: a.id, description: a.description, icon: a.icon, category: a.category }))
+      .map((a) => ({ id: a.id, description: a.description, icon: a.icon, category: a.category, ...(this.os.team.getAssignment(a.id).ownerOnly ? { restricted: true } : {}) }))
       .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /**
+   * May `me` talk to `agent` IN THIS ROOM? Either they could run it anywhere (`canChat`), or someone who
+   * can opened it to the room (`room_grant`). The grant is the room's only: it starts nothing elsewhere,
+   * and every effect the agent has still passes the same gate, as the person who spoke.
+   */
+  private canUse(me: Member, parts: ChatParticipant[], agent: string): string | null {
+    const denied = this.canChat(me, agent);
+    if (!denied || this.os.team.canRun(me, agent)) return denied;
+    const lane = parts.find((p) => p.kind === 'agent' && p.id === agent);
+    return lane?.grant && parts.some((p) => p.kind === 'member' && p.id === me.id) ? null : denied;
   }
 
   canChat(me: Member, agent: string): string | null {
@@ -580,7 +592,7 @@ export class DirectMessages {
       if (p.kind !== 'agent') continue;
       const r = this.syncLane(this.lane(room, p));
       const a = this.os.agents.get(p.id);
-      agents.push({ id: p.id, description: a?.description ?? '', icon: a?.icon, presence: r.presence });
+      agents.push({ id: p.id, description: a?.description ?? '', icon: a?.icon, presence: r.presence, ...(p.grant ? { grant: true } : {}), ...(this.os.team.canRun(me, p.id) ? { canGrant: true } : {}), ...(this.os.team.getAssignment(p.id).ownerOnly ? { restricted: true } : {}) });
       if (r.typing) typing.push({ agent: p.id, label: r.typing.label, steps: r.typing.steps, thread: r.typing.thread ?? null, since: r.typing.since });
       if (p.sessionId) sessionIds.push(p.sessionId);
     }
@@ -616,7 +628,7 @@ export class DirectMessages {
     return room;
   }
 
-  createRoom(me: Member, input: { name?: string; members?: string[]; agents?: string[] }): { ok: true; id: string } | Fail {
+  createRoom(me: Member, input: { name?: string; members?: string[]; agents?: string[]; /** let everyone in the room talk to the agents added */ grant?: boolean }): { ok: true; id: string } | Fail {
     const name = (input.name ?? '').trim().replace(/^#/, '').slice(0, 60) || null;
     const members = [...new Set([me.id, ...(input.members ?? []).map(String)])];
     const agents = [...new Set((input.agents ?? []).map(String))];
@@ -631,11 +643,11 @@ export class DirectMessages {
     }
     const room = this.rooms.createRoom(me.id, name);
     for (const m of members) this.rooms.addParticipant(room.id, 'member', m);
-    for (const a of agents) this.rooms.addParticipant(room.id, 'agent', a);
+    for (const a of agents) { this.rooms.addParticipant(room.id, 'agent', a); if (input.grant) this.grant(me, room.id, a, true, false); }
     return { ok: true, id: room.id };
   }
 
-  roomAdd(me: Member, roomId: string, input: { members?: string[]; agents?: string[] }): { ok: true } | Fail {
+  roomAdd(me: Member, roomId: string, input: { members?: string[]; agents?: string[]; grant?: boolean }): { ok: true } | Fail {
     const room = this.roomFor(me, roomId);
     if ('ok' in room) return room;
     const parts = this.rooms.participants(roomId);
@@ -647,7 +659,26 @@ export class DirectMessages {
     for (const a of agents) { const denied = this.canChat(me, a); if (denied) return { ok: false, status: 403, error: denied }; }
     const who = me.name || me.email;
     for (const m of members) if (this.rooms.addParticipant(roomId, 'member', m)) this.rooms.post(roomId, 'system', me.id, `${who} added ${this.person(m).name}`);
-    for (const a of agents) if (this.rooms.addParticipant(roomId, 'agent', a)) this.rooms.post(roomId, 'system', me.id, `${who} added ${pretty(a)}`);
+    for (const a of agents) if (this.rooms.addParticipant(roomId, 'agent', a)) { this.rooms.post(roomId, 'system', me.id, `${who} added ${pretty(a)}`); if (input.grant) this.grant(me, roomId, a, true, true); }
+    return { ok: true };
+  }
+
+  /** Record a room grant: the row, the audit event (it widens who reaches an agent), and a line in the room. */
+  private grant(me: Member, roomId: string, agent: string, on: boolean, say: boolean): void {
+    this.rooms.setRoomGrant(roomId, agent, on);
+    this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: me.email, type: 'chat.room.grant', data: { room: roomId, agent, grant: on, ownerOnly: this.os.team.getAssignment(agent).ownerOnly } });
+    if (say) this.rooms.post(roomId, 'system', me.id, on ? `${me.name || me.email} let everyone in this room talk to ${pretty(agent)}` : `${me.name || me.email} limited ${pretty(agent)} to the people who can already run it`);
+  }
+
+  /** Open an agent to everyone in the room, or close it again — only someone who can run that agent. */
+  roomGrant(me: Member, roomId: string, agent: string, on: boolean): { ok: true } | Fail {
+    const room = this.roomFor(me, roomId);
+    if ('ok' in room) return room;
+    const lane = this.rooms.participants(roomId).find((p) => p.kind === 'agent' && p.id === agent);
+    if (!lane) return { ok: false, status: 404, error: 'not in this room' };
+    const denied = this.canChat(me, agent);
+    if (denied) return { ok: false, status: 403, error: `only someone who can run "${agent}" can decide who talks to it here` };
+    if (lane.grant !== on) { this.grant(me, roomId, agent, on, true); chatBus.emit('changed', this.os); }
     return { ok: true };
   }
 
@@ -687,7 +718,7 @@ export class DirectMessages {
   /** Decide what to do with an unaddressed message. Returns the agents handed it synchronously (sticky). */
   private orchestrate(me: Member, room: ChatRoom, parts: ChatParticipant[], message: ChatMessage): string[] {
     if (room.orchestrate === 'off' || message.body.trim().length < 3) return [];
-    const eligible = parts.filter((p) => p.kind === 'agent' && !this.canChat(me, p.id)).map((p) => p.id);
+    const eligible = parts.filter((p) => p.kind === 'agent' && !this.canUse(me, parts, p.id)).map((p) => p.id);
     if (!eligible.length) return [];
     const thread = message.threadId ?? null;
     const stream = (thread ? this.rooms.replies(room.id, thread) : this.rooms.messages(room.id, { limit: 30 })).filter((m) => m.authorKind !== 'system' && m.seq < message.seq);
@@ -961,7 +992,7 @@ export class DirectMessages {
 
     const root = this.threadRoot(roomId, opts.thread);
     if (root === false) return { ok: false, status: 404, error: 'that thread no longer exists' };
-    const delivered: string[] = [], notes: string[] = [], missed: string[] = [];
+    const delivered: string[] = [], notes: string[] = [], missed: string[] = [], queued: string[] = [];
     let to = this.addressed(body, parts);
     // A reply in a thread an automation run posted in goes back to THAT run — unless it names someone else.
     const run = root ? this.runBehind(room, root) : undefined;
@@ -989,11 +1020,14 @@ export class DirectMessages {
     for (const agent of to) {
       const staged = files.length ? this.tm.stageFilesForAgent(agent, files, me.email) : [];
       const d = this.roomDeliver(me, room, parts, agent, `${body}${staged.length ? ` (attached: ${staged.join(', ')})` : ''}${this.threadHint(root)}`, me.name || me.email, 0, undefined, root?.seq);
-      if (!d.ok) { if (d.held) return d; notes.push(`${pretty(agent)} didn't get this — ${d.error}.`); missed.push(`${pretty(agent)} didn't get ${me.name || me.email}'s message — ${d.error.replace(/^you are/, 'they are')}`); continue; }
+      if (!d.ok) { if (d.held) return d; notes.push(`${pretty(agent)} didn't get this — ${d.error}.`); missed.push(`${pretty(agent)} didn't get ${me.name || me.email}'s message — ${d.error.replace(/^you are/, 'they are')}${/not assigned/.test(d.error) ? '. Someone who can run it can open it to this room from the room\'s details' : ''}`); continue; }
+      if (d.queued) { queued.push(d.queued); notes.push(`${pretty(agent)} is ${d.behind ? `on ${this.person(d.behind).name.split(' ')[0]}'s request` : 'catching up'} — yours is queued and goes next.`); continue; }
       delivered.push(agent);
     }
     const message = this.rooms.post(roomId, 'member', me.id, body, undefined, Date.now(), { files: files.map((f) => f.name), thread: root?.seq, mentions: this.peopleMentioned(body, parts, me.id) });
     for (const agent of delivered) this.rooms.setLaneSeen(roomId, agent, message.seq);
+    // A queued hand-over is shown what was said up to THIS message when its turn comes.
+    for (const id of queued) { const j = this.rooms.job(id); if (j) this.rooms.setJobData(id, { ...j.data, seq: message.seq }); }
     // Said in the ROOM, not only to the sender: otherwise everyone else just sees an agent ignoring a colleague.
     for (const line of missed) this.rooms.post(roomId, 'system', me.id, line, undefined, Date.now(), { thread: root?.seq });
     if (viaRun) delivered.push(run!.agent);
@@ -1016,12 +1050,26 @@ export class DirectMessages {
    * "<Agent> (agent)"). The agent is first shown what it missed since its last turn. `hop` is how many
    * agent→agent hand-offs separate this turn from a person.
    */
-  private roomDeliver(me: Member, room: ChatRoom, parts: ChatParticipant[], agent: string, body: string, from: string, hop: number, upto?: number, thread?: number | null):
-    { ok: true } | { ok: false; status: number; error: string; held?: boolean } {
-    const denied = this.canChat(me, agent);
+  private roomDeliver(me: Member, room: ChatRoom, parts: ChatParticipant[], agent: string, body: string, from: string, hop: number, upto?: number, thread?: number | null, fromQueue = false):
+    { ok: true; /** not delivered yet: waiting behind this person's request (the queue job's id) */ queued?: string; behind?: string } | { ok: false; status: number; error: string; held?: boolean } {
+    const denied = this.canUse(me, parts, agent);
     if (denied) return { ok: false, status: 403, error: denied };
     const p = parts.find((x) => x.kind === 'agent' && x.id === agent);
     if (!p) return { ok: false, status: 404, error: 'not in this room' };
+    // One person's request at a time. A message from someone else while the agent is mid-turn used to be
+    // typed into the same process and merged with the first request by the agent, silently; it now waits
+    // its turn, visibly, and is handed over as a request of its own (`sweepJobs`).
+    if (hop === 0 && !fromQueue && p.sessionId) {
+      const waiting = this.rooms.openJobs(room.id).some((j) => j.kind === 'queue' && j.agent === agent);
+      const busy = this.tm.turnInFlight(p.sessionId);
+      if (busy ? !!p.acting && p.acting !== me.id : waiting) {
+        const held = this.tm.holdHumanPrompt(p.sessionId, body, 'reply', me.email);
+        if (held) return { ok: false, status: 422, error: held, held: true };
+        const behind = busy && p.acting ? p.acting : undefined;
+        const job = this.rooms.addJob({ roomId: room.id, kind: 'queue', agent, memberId: me.id, request: body, status: 'scheduled', thread: thread ?? null, data: { from, seq: upto ?? null, behind: behind ?? null } });
+        return { ok: true, queued: job.id, behind };
+      }
+    }
     const who = me.name || me.email;
     const label = room.name ? `#${room.name}` : 'group chat';
     // What the agent missed: everything said in the room since it was last shown, minus its own words.
@@ -1080,6 +1128,7 @@ export class DirectMessages {
       ACTIONS_HINT,
       MEDIA_HINT,
       'So answer the way a teammate would in a group chat: reply to the person who asked, lead with the answer, keep it short, and do the work rather than describing it. You act on behalf of whoever addressed you.',
+      'Several people share you here, and each message is ONE person\'s own request. Answer that person by name, act with their accounts and on their authority only, and never fold two people\'s requests into one. If what one person asks conflicts with what another asked, do not pick a side: say so in the room and ask them to settle it.',
     ];
     if (missed.length) { lines.push('', 'Said in the room so far (most recent last):'); lines.push(...missed); }
     lines.push('', `${who} to you: ${body}`);
@@ -1360,7 +1409,7 @@ export class DirectMessages {
       // runs replying into it, and the runs its agent handed work to — a delegate blocked on an approval
       // is this conversation's business, and used to be visible only in the Inbox.
       cardSessionIds: [...new Set([...this.tm.dmSessionIds(roomId), ...this.rooms.openJobs(roomId).filter((j) => j.kind === 'run' && j.sessionId).map((j) => j.sessionId!), ...handoffs.map((h) => h.sessionId)])],
-      jobs: this.rooms.openJobs(roomId).filter((j) => j.kind !== 'run').map((j) => ({ id: j.id, kind: j.kind as DmJob['kind'], agent: j.agent, request: j.request, status: j.status, createdAt: j.createdAt, dueAt: j.dueAt, thread: j.threadId })),
+      jobs: this.rooms.openJobs(roomId).filter((j) => j.kind !== 'run').map((j) => ({ id: j.id, kind: j.kind as DmJob['kind'], ...(j.kind === 'queue' ? { by: j.memberId === me.id ? 'You' : this.person(j.memberId).name.split(' ')[0], behind: typeof j.data.behind === 'string' ? (j.data.behind === me.id ? 'your' : `${this.person(j.data.behind).name.split(' ')[0]}'s`) : undefined } : {}), agent: j.agent, request: j.kind === 'queue' ? clip(j.request.replace(/\s+/g, ' '), 140) : j.request, status: j.status, createdAt: j.createdAt, dueAt: j.dueAt, thread: j.threadId })),
       handoffs,
     };
   }
@@ -1503,6 +1552,7 @@ export class DirectMessages {
   /** Finish background runs that have ended (post the result) and fire reminders that are due. */
   sweepJobs(roomId?: string): void {
     const now = Date.now();
+    const handing = new Set<string>(); // lanes already dealt with this pass — a queue drains one message per turn
     for (const job of this.rooms.openJobs(roomId)) {
       const room = this.rooms.get(job.roomId);
       if (!room) { this.rooms.finishJob(job.id, 'cancelled'); continue; }
@@ -1511,6 +1561,27 @@ export class DirectMessages {
         const r = this.syncLane(this.runLane(room, job));
         const mark = String(this.rooms.job(job.id)?.data?.mark ?? '');
         if (r.presence === 'away' && !mark.endsWith(':unsettled') && now - job.createdAt > 60_000) { this.rooms.finishJob(job.id, 'done'); liveTyping.delete(`${room.id}:run:${job.sessionId}`); }
+        continue;
+      }
+      if (job.kind === 'queue') {
+        // A message that waited behind someone else's request: hand it over once that turn is over.
+        const parts = this.rooms.participants(room.id);
+        const lane = parts.find((p) => p.kind === 'agent' && p.id === job.agent);
+        const me = this.os.team.getMember(job.memberId);
+        if (!lane || !me || me.status !== 'active') { this.rooms.finishJob(job.id, 'cancelled'); continue; }
+        if (handing.has(lane.id + room.id)) continue;                                  // one at a time, oldest first
+        if (lane.sessionId && this.tm.turnInFlight(lane.sessionId)) { handing.add(lane.id + room.id); continue; }
+        const pulse = lane.sessionId ? this.tm.sessionPulse(lane.sessionId) : undefined;
+        if (pulse?.mtime && now - pulse.mtime < SETTLE_MS) { handing.add(lane.id + room.id); continue; } // let the finished reply land first
+        handing.add(lane.id + room.id);
+        this.rooms.finishJob(job.id, 'done');
+        const who = me.name || me.email;
+        const prev = typeof job.data.behind === 'string' ? this.person(job.data.behind).name : '';
+        const note = `[A separate request from ${who}${prev && prev !== who ? `, sent while you were working on ${prev}'s` : ''}. Treat it on its own and answer ${who.split(/\s+/)[0]} by name.${prev && prev !== who ? ` If it conflicts with what ${prev} asked, do not pick a side — say so here and ask them to settle it.` : ''}]`;
+        const seq = typeof job.data.seq === 'number' ? job.data.seq : undefined;
+        const d = this.roomDeliver(me, room, parts, job.agent, `${note} ${job.request}`, typeof job.data.from === 'string' ? job.data.from : who, 0, seq, job.threadId, true);
+        if (!d.ok) this.rooms.post(room.id, 'system', me.id, `${pretty(job.agent)} didn't get ${who}'s queued message — ${d.error.replace(/^you are/, 'they are')}`, undefined, now, { thread: job.threadId });
+        chatBus.emit('changed', this.os);
         continue;
       }
       if (job.kind === 'bg') {
@@ -1539,7 +1610,7 @@ export class DirectMessages {
         if (me && agent && !this.canChat(me, agent)) {
           const text = `This is a reminder ${me.name || me.email} set earlier: ${job.request}`;
           if (room.kind === 'dm') this.dmDeliver(me, this.sync(room).room, text, back);
-          else { const parts = this.rooms.participants(room.id); this.roomDeliver(me, room, parts, agent, text, me.name || me.email, 0, undefined, back); }
+          else { const parts = this.rooms.participants(room.id); this.roomDeliver(me, room, parts, agent, text, me.name || me.email, 0, undefined, back, true); }
         }
         chatBus.emit('changed', this.os);
       }
