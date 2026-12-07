@@ -80,7 +80,10 @@ emit_allow_note() {
 # so `read` would COLLAPSE the empty agent_type/agent_id fields of a normal top-level call and shove the
 # JSON into the wrong variable. U+001F is non-whitespace (no collapsing, empty fields preserved) and can
 # never appear literally in INPUT because JSON.stringify escapes all control chars < 0x20.
-IFS=$'\x1f' read -r TOOL SUBTYPE SUBID INPUT <<<"$(printf '%s' "$EVENT" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const e=JSON.parse(d||"{}");const S="\x1f";process.stdout.write([e.tool_name||"",e.agent_type||"",e.agent_id||"",JSON.stringify(e.tool_input||{})].join(S))})')"
+# `cwd` is the runtime's own record of the shell's working directory (Claude Code and Codex both send
+# it). The enricher uses it to place a `rm -rf ../wt-old` the agent typed after an earlier `cd`; it is
+# set by the harness, not by the model, and is optional — an event without it classifies as before.
+IFS=$'\x1f' read -r TOOL SUBTYPE SUBID HOOKCWD INPUT <<<"$(printf '%s' "$EVENT" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const e=JSON.parse(d||"{}");const S="\x1f";process.stdout.write([e.tool_name||"",e.agent_type||"",e.agent_id||"",typeof e.cwd==="string"?e.cwd.replace(/[\x00-\x1f]/g,""):"",JSON.stringify(e.tool_input||{})].join(S))})')"
 
 # The OS-owned tools (memory recall/remember, ask/report, policy preview) are internal and never
 # touch the outside world, so they bypass the gate entirely. Claude namespaces MCP tools
@@ -182,7 +185,7 @@ case "$TOOL" in
   *) exit 0 ;;  # any other built-in tool isn't a world side effect → allow
 esac
 
-payload=$(node -e 'const[s,a,cap,t,inp,st,si]=process.argv.slice(1);let input={};try{input=JSON.parse(inp||"{}")}catch(e){};const o={sessionId:s,agent:a,capability:cap,args:{tool:t,input},reasoning:(process.env.AOS_RUNTIME||"claude-code")+" PreToolUse: "+t};if(st){o.subagentType=st;if(si)o.subagentId=si;}console.log(JSON.stringify(o))' "$SESSION" "$AGENT" "$CAP" "$TOOL" "$INPUT" "$SUBTYPE" "$SUBID")
+payload=$(node -e 'const[s,a,cap,t,inp,st,si,cwd]=process.argv.slice(1);let input={};try{input=JSON.parse(inp||"{}")}catch(e){};const args={tool:t,input};if(cwd&&cwd[0]==="/")args.cwd=cwd;const o={sessionId:s,agent:a,capability:cap,args,reasoning:(process.env.AOS_RUNTIME||"claude-code")+" PreToolUse: "+t};if(st){o.subagentType=st;if(si)o.subagentId=si;}console.log(JSON.stringify(o))' "$SESSION" "$AGENT" "$CAP" "$TOOL" "$INPUT" "$SUBTYPE" "$SUBID" "$HOOKCWD")
 
 # FAIL-CLOSED classify. Retry the gate until it returns a usable decision; a transient failure (server
 # restart, network blip, the documented stale-server 401/404 window) must NEVER fall through to "allow".
