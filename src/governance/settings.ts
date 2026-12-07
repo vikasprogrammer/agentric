@@ -61,6 +61,8 @@ const DIGEST_ENABLED_KEY = 'digest_enabled'; // whether the end-of-day fleet dig
 const INSIGHTS_ALERTS_KEY = 'insights_alerts'; // proactive intelligence alerts → admins' Inbox ('on'|'off', default on)
 const DIGEST_CHANNEL_KEY = 'digest_channel'; // Slack channel (id or name) the EOD digest posts to; '' = unset
 const DIGEST_DISCORD_CHANNEL_KEY = 'digest_discord_channel'; // Discord channel id the EOD digest posts to; '' = unset
+const DECISIONS_DIGEST_KEY = 'decisions_digest'; // per-person daily Decisions DM: 'off' disables (default on)
+const DECISIONS_DIGEST_HOUR_KEY = 'decisions_digest_hour'; // server-local hour (0–23); default 9
 const DIGEST_HOUR_KEY = 'digest_hour'; // server-local hour (0–23) the EOD digest fires at; default 18
 const DREAMING_STATE_KEY = 'dreaming_state'; // compounding self-learning state (cumulative totals/topics/recent)
 const LEARNED_GUIDANCE_KEY = 'learned_guidance'; // distilled imperatives injected into every agent's prompt
@@ -870,6 +872,25 @@ export class SettingsStore {
     const clamped = Number.isFinite(n) ? Math.min(Math.max(Math.floor(n), 0), 23) : 18;
     this.set(DIGEST_HOUR_KEY, String(clamped), by);
     return this.digestHour();
+  }
+  /** Whether each person gets the daily "Decisions waiting on you" DM (src/edge/decisions.ts). Default ON:
+   *  it only fires for someone with an item that has waited 4h+, once a day, so a quiet tenant sends nothing. */
+  decisionsDigestEnabled(): boolean {
+    return this.getRow(DECISIONS_DIGEST_KEY)?.value !== 'off';
+  }
+  setDecisionsDigestEnabled(on: boolean, by?: string): boolean {
+    this.set(DECISIONS_DIGEST_KEY, on ? 'on' : 'off', by);
+    return this.decisionsDigestEnabled();
+  }
+  /** Server-local hour (0–23) the Decisions DM goes out at; default 9 (start of the working day). */
+  decisionsDigestHour(): number {
+    const n = Number(this.getRow(DECISIONS_DIGEST_HOUR_KEY)?.value);
+    return Number.isInteger(n) && n >= 0 && n <= 23 ? n : 9;
+  }
+  setDecisionsDigestHour(hour: number, by?: string): number {
+    const n = Number(hour);
+    this.set(DECISIONS_DIGEST_HOUR_KEY, String(Number.isFinite(n) ? Math.min(Math.max(Math.floor(n), 0), 23) : 9), by);
+    return this.decisionsDigestHour();
   }
   /** Who last touched the digest config (never a secret — the channel is not sensitive). */
   digestMeta(): { updatedAt?: number; updatedBy?: string } {
