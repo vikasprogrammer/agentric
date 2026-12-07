@@ -8427,11 +8427,25 @@ export class TerminalManager {
    * "ask a teammate for info / a confirmation" channel — and both the inbox card and the DM target them,
    * and {@link canViewQuestion} grants them the answer. Returns `{ error }` when `to` matches no member.
    */
-  askQuestion(sessionId: string, agent: string, prompt: string, to?: string, options?: string[], durable?: AskDurability): { id?: string; error?: string; to?: string } {
+  askQuestion(sessionId: string, agent: string, prompt: string, to?: string, options?: string[], durable?: AskDurability, supersedes?: string[] | 'previous'): { id?: string; error?: string; to?: string; superseded?: string[]; otherPending?: Array<{ id: string; prompt: string }> } {
     let target: Member | undefined;
     if (to && to.trim()) {
       target = this.resolveMember(to);
       if (!target) return { error: `no teammate matches "${to}"` };
+    }
+    // Validate a `supersedes` list BEFORE posting: naming a question that is not this agent's own pending
+    // one is refused, so a typo can't post a duplicate card next to the one it meant to replace.
+    let replace: string[] = [];
+    if (supersedes === 'previous') {
+      replace = this.db
+        .prepare("SELECT id FROM questions WHERE run_id = ? AND agent = ? AND status = 'pending'")
+        .all<{ id: string }>(sessionId, agent).map((r) => r.id);
+    } else if (supersedes?.length) {
+      for (const qid of supersedes) {
+        const q = this.db.prepare('SELECT agent, status FROM questions WHERE id = ?').get<{ agent: string; status: string }>(qid);
+        if (!q || q.agent !== agent) return { error: `supersedes: "${qid}" is not a question you asked` };
+        if (q.status === 'pending') replace.push(qid); // already answered/cancelled → nothing to withdraw
+      }
     }
     const id = newId('question');
     const kind = durable?.multi ? 'many' : (options?.length ? 'one' : 'text');
@@ -8461,7 +8475,38 @@ export class TerminalManager {
     // question into that thread. Both best-effort, off the hot path.
     try { this.questionNotifier?.({ questionId: id, sessionId, agent, prompt, to: target?.id, ...(cleanOptions?.length ? { options: cleanOptions } : {}) }); } catch { /* notifications are advisory */ }
     try { this.chatMirror?.(sessionId, (p) => `❓ ${agent} needs your input:\n${prompt}\n\nAnswer in the ${chatLink(p, consolePage(this.publicOrigin, 'inbox'), 'Agentric Inbox')}.`); } catch { /* advisory */ }
-    return { id, to: target?.email };
+    const superseded = replace.length ? this.supersedeQuestions(replace, id, sessionId, agent) : [];
+    // This agent's OTHER questions still waiting on a human — handed back so the asker can see it left an
+    // earlier card open and withdraw it next time (`supersedes`), instead of a human answering a stale one.
+    const otherPending = this.db
+      .prepare("SELECT id, prompt FROM questions WHERE agent = ? AND status = 'pending' AND id <> ? ORDER BY created_at DESC LIMIT 5")
+      .all<{ id: string; prompt: string }>(agent, id)
+      .map((q) => ({ id: q.id, prompt: q.prompt.length > 120 ? `${q.prompt.slice(0, 120)}…` : q.prompt }));
+    return { id, to: target?.email, ...(superseded.length ? { superseded } : {}), ...(otherPending.length ? { otherPending } : {}) };
+  }
+
+  /**
+   * Withdraw questions an agent has REPLACED with a newer one (`ask({ supersedes })`). On the fleet ~15% of
+   * questions were still open when the same agent asked again, and a human then answered the stale card in
+   * more than half of those ("Short v3 is ready — it replaces v1 and v2: please ignore those" left three
+   * live cards for one decision). Each is cancelled with `answered_by = system:superseded:<newId>` so the
+   * card reads "replaced" rather than "dismissed", its DM/mirror lose their pending state, and a poller
+   * on the old id unblocks. Returns the ids actually withdrawn (still pending at the time).
+   */
+  supersedeQuestions(ids: string[], byQuestionId: string, sessionId: string, agent: string): string[] {
+    const now = Date.now();
+    const done: string[] = [];
+    for (const qid of ids) {
+      const r = this.db
+        .prepare("UPDATE questions SET status = 'cancelled', answered_by = ?, answered_at = ? WHERE id = ? AND agent = ? AND status = 'pending'")
+        .run(`system:superseded:${byQuestionId}`, now, qid, agent);
+      if (!r.changes) continue;
+      try { this.db.prepare("UPDATE messages SET status = 'cancelled' WHERE question_id = ? AND status IN ('pending','open')").run(qid); } catch { /* advisory */ }
+      this.questionPolledAt.delete(qid);
+      this.audit(sessionId, agent, 'question.superseded', { questionId: qid, by: byQuestionId });
+      done.push(qid);
+    }
+    return done;
   }
 
   /** A human answers a pending question (from the inbox). */
@@ -8938,11 +8983,15 @@ export class TerminalManager {
   }
 
   /** Question status + answer for the polling ask-human MCP tool. */
-  questionStatus(id: string): { status: 'pending' | 'answered' | 'cancelled'; answer?: string } {
-    const q = this.db.prepare('SELECT status, answer FROM questions WHERE id = ?').get<{ status: string; answer: string | null }>(id);
+  questionStatus(id: string): { status: 'pending' | 'answered' | 'cancelled'; answer?: string; supersededBy?: string } {
+    const q = this.db.prepare('SELECT status, answer, answered_by FROM questions WHERE id = ?').get<{ status: string; answer: string | null; answered_by: string | null }>(id);
     if (!q) return { status: 'pending' };
     if (q.status === 'answered') return { status: 'answered', answer: q.answer ?? undefined };
-    if (q.status === 'cancelled') { this.questionPolledAt.delete(id); return { status: 'cancelled' }; }
+    if (q.status === 'cancelled') {
+      this.questionPolledAt.delete(id);
+      const by = q.answered_by?.startsWith('system:superseded:') ? q.answered_by.slice('system:superseded:'.length) : undefined;
+      return { status: 'cancelled', ...(by ? { supersededBy: by } : {}) };
+    }
     this.questionPolledAt.set(id, Date.now()); // someone is waiting on this — see answerQuestion
     return { status: 'pending' };
   }

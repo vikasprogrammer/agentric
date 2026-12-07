@@ -8,6 +8,20 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.500.0] - 2026-12-07
+### Added
+- **An agent can replace a question it already asked.** `ask_human` takes `supersedes`: `"previous"`
+  withdraws this run's still-pending questions, or comma-separated question ids withdraw specific ones
+  (any run of the same agent). The withdrawn cards leave "Needs you" and read "replaced by a newer
+  question" instead of "dismissed"; a DM reply lands on the replacement; audited `question.superseded`.
+  Another agent's question or an unknown id is refused before anything is posted, and nothing is
+  replaced automatically — overtaken questions are often a legitimate second topic. Every ask now also
+  tells the agent which of its OTHER questions are still open, and a parked ask names its id, so it has
+  what it needs to replace one. Measured on the fleet over 30 days: 56 of 379 questions (15%) were still
+  open when the same agent asked again, and a human answered the stale card in 32 of them. Pinned by
+  `scripts/question-supersede-test.cjs`.
+  **For users:** When an agent re-asks or corrects a question, the old card now disappears from your Inbox marked "replaced", so you only answer the current one.
+
 ## [0.499.1] - 2026-12-07
 ### Fixed
 - **The destructive-command check stops denying routine agent work.** A 14-day fleet replay found 206

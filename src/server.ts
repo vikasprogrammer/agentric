@@ -1694,8 +1694,15 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     }
     const goalId = typeof b.goal === 'string' && b.goal.trim() ? b.goal.trim() : undefined;
     if (goalId && !os.goals.get(goalId)) return sendJson(res, 400, { error: `no goal "${goalId}"` });
+    // `supersedes`: this question REPLACES earlier ones — "previous" (this run's pending questions) or
+    // explicit question ids (any run of this agent). See TerminalManager.supersedeQuestions.
+    const sup = b.supersedes;
+    const supersedes: string[] | 'previous' | undefined =
+      sup === 'previous' || sup === true ? 'previous'
+        : typeof sup === 'string' && sup.trim() ? sup.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10)
+          : Array.isArray(sup) ? (sup as unknown[]).map((x) => String(x).trim()).filter(Boolean).slice(0, 10) : undefined;
     const out = tm.askQuestion(session, agent, question, to, options?.length ? options : undefined,
-      (multi || defaultAnswer || expiresAt || goalId) ? { multi, defaultAnswer, expiresAt, goalId } : undefined);
+      (multi || defaultAnswer || expiresAt || goalId) ? { multi, defaultAnswer, expiresAt, goalId } : undefined, supersedes);
     return sendJson(res, out.error ? 400 : 200, { ...out, ...(expiresAt ? { expiresAt } : {}), ...(defaultAnswer ? { default: defaultAnswer } : {}) });
   }
   const askMatch = p.match(/^\/api\/ask\/([\w-]+)$/);
