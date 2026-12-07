@@ -12,7 +12,7 @@ import * as zlib from 'zlib';
 import * as nodeOs from 'node:os';
 import { AgentOS, loadAgentOS } from './kernel';
 import { VERSION } from './version';
-import { TenantRegistry, TenantRuntime, notifyLoginLink, notifyInsightAlert } from './tenant-registry';
+import { TenantRegistry, TenantRuntime, notifyLoginLink, notifyInsightAlert, deliverDecisionsDM } from './tenant-registry';
 import { ProcessJanitor } from './edge/process-janitor';
 import { hostMetrics, availableBytes } from './edge/host-metrics';
 import { pruneAuditMirror } from './governance/audit';
@@ -89,6 +89,7 @@ import { buildSetupStatus, skipSetupStep, dismissSetup, SETUP_STEP_IDS, type Set
 import { DreamingEngine, recommendationResolved, guidanceStale } from './edge/dreaming';
 import { Consolidation, CONSOLIDATOR_ID } from './edge/consolidation';
 import { Digest } from './edge/digest';
+import { decisionsFor, decisionStats, teamLines, maybeSendDecisions } from './edge/decisions';
 import { measureLearning } from './edge/measurement';
 import { buildInsights } from './edge/insights';
 import { BUILTIN_OUTPUT_STYLES, outputStyleAdoption, outputStyleWarning, starterOutputStyle, validOutputStyleName } from './edge/output-styles';
@@ -686,6 +687,10 @@ export function startServer(port = Number(process.env.PORT) || 3010): http.Serve
     // Slack post (enabled + channel + past digestHour + not yet posted today); the dashboard/KB render
     // live on demand, so nothing here is needed to keep them fresh. No-op unless the tenant opted in.
     void new Digest(os).maybePostEod(new Date(), registry.consoleOrigin(os.tenant)).catch(() => { /* never let the digest crash the scheduler */ });
+    // Decisions digest — each person's "what is still waiting on YOU" DM, once a day at decisionsDigestHour,
+    // only for someone with an item 4h+ old (src/edge/decisions.ts). Default on; self-guarded per member/day.
+    void maybeSendDecisions(os, rt.tm, (m, text) => deliverDecisionsDM(os, rt.slack, rt.discord, m, text), registry.consoleOrigin(os.tenant))
+      .catch(() => { /* never let the digest crash the scheduler */ });
     // Proactive intelligence alerts — the OS comes to the owner. Detect notable conditions (struggling
     // agent, recurring rejections, success drop), push each NEW one (past its per-key cooldown) as an
     // admins' Inbox card + DM. No-op if disabled or nothing warrants attention.
@@ -5578,6 +5583,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       stuckGoals: stuckGoals(os), // active goals with no progress in 7+ days — plan-able from the Goals tile
       troubledAutomations: troubledAutomations(os), // errored/idle automations — triage from the Automations tile
       digest: { enabled: os.settings.digestEnabled(), channel: os.settings.digestChannel(), discordChannel: os.settings.digestDiscordChannel(), hour: os.settings.digestHour(), slackConfigured: os.settings.slackConfigured(), discordConfigured: os.settings.discordConfigured(), lastPostedAt: lastPosted?.t ?? undefined },
+      decisions: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() },
     });
   }
   // The OS intelligence layer, standalone — per-agent scorecard + friction map + improvement tiles + the
@@ -5732,7 +5738,23 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       if (d.discordChannel !== undefined) os.settings.setDigestDiscordChannel(String(d.discordChannel), me.email);
       if (d.hour !== undefined) os.settings.setDigestHour(Number(d.hour), me.email);
     }
-    return sendJson(res, 200, { ok: true, everyHours: os.settings.dreamingEveryHours(), applyLearnings: os.settings.applyLearnings(), digest: { enabled: os.settings.digestEnabled(), channel: os.settings.digestChannel(), discordChannel: os.settings.digestDiscordChannel(), hour: os.settings.digestHour() } });
+    if (b.decisions && typeof b.decisions === 'object') {
+      const d = b.decisions as { enabled?: boolean; hour?: number };
+      if (typeof d.enabled === 'boolean') os.settings.setDecisionsDigestEnabled(d.enabled, me.email);
+      if (d.hour !== undefined) os.settings.setDecisionsDigestHour(Number(d.hour), me.email);
+    }
+    return sendJson(res, 200, { ok: true, everyHours: os.settings.dreamingEveryHours(), applyLearnings: os.settings.applyLearnings(), digest: { enabled: os.settings.digestEnabled(), channel: os.settings.digestChannel(), discordChannel: os.settings.digestDiscordChannel(), hour: os.settings.digestHour() }, decisions: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() } });
+  }
+  // The Decisions digest, on demand: what is waiting on ME (oldest first) + my time-to-decide; owner/admin
+  // also get the per-teammate lines. Read-only — the DM itself is the scheduler's (src/edge/decisions.ts).
+  if (method === 'GET' && p === '/api/decisions') {
+    const now = Date.now();
+    return sendJson(res, 200, {
+      items: decisionsFor(tm, me),
+      stats: decisionStats(os, me, now),
+      team: isAdmin(me) ? teamLines(os, tm, me, now).map((t) => ({ member: { id: t.member.id, name: t.member.name, email: t.member.email }, waiting: t.waiting, oldestAt: t.oldestAt, stats: t.stats })) : [],
+      settings: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() },
+    });
   }
   // The daily digest — today's model for the console dashboard (owner/admin), live from the DB.
   if (method === 'GET' && p === '/api/digest/today') {

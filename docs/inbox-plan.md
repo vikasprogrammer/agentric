@@ -291,6 +291,25 @@ human reaching the card later found it dead — fleet, 30 days: 57 of 88 approva
 
 Pinned by `scripts/durable-approval-test.cjs`.
 
+## 5c. The Decisions digest (v0.502.0)
+
+Every Inbox item is pinged ONCE when raised (approval/question/review DMs) and then sinks; fleet questions
+took 7–35 h to answer and most `partial` outcomes were an agent waiting on a person. `src/edge/decisions.ts`
+sends each person ONE DM a day listing what is still on them.
+
+- **What counts** = the person's `mine` Inbox filtered by the server port of the console's
+  `isActionRequired` (keep the two in step): approvals they can clear (`canApprove`), unanswered questions,
+  open `task.proposed`, blocked task cards, open review cards. Session `notification` cards are excluded.
+- **When**: hourly upkeep tick, at/after `decisionsDigestHour` (server-local, default 9), once per person
+  per day (guard = `decisions.digest.sent` / `.undeliverable` audit). Only if an item has waited ≥4 h and
+  <14 d; older items are one "probably stale" footer line and never trigger (live inboxes held cards up to
+  138 days old). No linked chat account → recorded once, not retried.
+- **Speed**: the person's median time to decide (30 days, `approvals.resolved_by` + `questions.answered_by`);
+  owners/admins also get one line per teammate with current items. `GET /api/decisions` serves the same
+  model on demand. Toggle + hour in Insights → Daily digest (`PUT /api/dreaming { decisions }`), default ON.
+
+Pinned by `scripts/decisions-digest-test.cjs`.
+
 ## 6. Roadmap summary
 
 | Batch | Scope | Status |

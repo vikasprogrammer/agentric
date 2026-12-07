@@ -2464,7 +2464,8 @@ export const api = {
     call<{ ok: boolean; bet?: Bet; error?: string }>('PATCH', `/api/bets/${id}`, b),
   /** Force the arithmetic early on a `running` bet — the verdict, never the decision (owner/admin). */
   judgeBet: (id: string) => call<{ ok: boolean; bet?: Bet; verdict?: BetVerdict; note?: string; observedLift?: number; error?: string }>('POST', `/api/bets/${id}/judge`),
-  dreaming: () => call<{ everyHours: number; lastDreamedAt?: number; stale?: boolean; applyLearnings?: boolean; guidance?: string; recommendations?: Recommendation[]; digest?: DigestConfig; state?: DreamingState; measurement?: Measurement; insights?: Insights; improvements?: ImprovementTile[]; proposals?: string[]; stuckGoals?: StuckGoal[]; troubledAutomations?: TroubledAutomation[]; alertsEnabled?: boolean; error?: string }>('GET', '/api/dreaming'),
+  dreaming: () => call<{ everyHours: number; lastDreamedAt?: number; stale?: boolean; applyLearnings?: boolean; guidance?: string; recommendations?: Recommendation[]; digest?: DigestConfig; state?: DreamingState; measurement?: Measurement; insights?: Insights; improvements?: ImprovementTile[]; proposals?: string[]; stuckGoals?: StuckGoal[]; troubledAutomations?: TroubledAutomation[]; alertsEnabled?: boolean; decisions?: DecisionsConfig; error?: string }>('GET', '/api/dreaming'),
+  setDecisionsDigest: (decisions: Partial<DecisionsConfig>) => call<{ ok: boolean; decisions: DecisionsConfig; error?: string }>('PUT', '/api/dreaming', { decisions }),
   applyRecommendation: (id: string) => call<{ ok: boolean; applied?: unknown; error?: string }>('POST', `/api/dreaming/recommendation/${id}/apply`),
   dismissRecommendation: (id: string) => call<{ ok: boolean; error?: string }>('POST', `/api/dreaming/recommendation/${id}/dismiss`),
   setDreaming: (everyHours: number) => call<{ ok: boolean; everyHours: number; error?: string }>('PUT', '/api/dreaming', { everyHours }),
@@ -2747,3 +2748,6 @@ export const api = {
 
 /** One "What's new" entry — generated server-side from a `**For users:**` line in CHANGELOG.md. */
 export interface WhatsNewEntry { id: string; version: string; date?: string; text: string; audience: 'all' | 'admins' }
+
+/** The per-person daily "Decisions waiting on you" DM (src/edge/decisions.ts). */
+export type DecisionsConfig = { enabled: boolean; hour: number }

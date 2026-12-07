@@ -901,6 +901,11 @@ function maybePokeCaller(autos: Automations, os: AgentOS, notice: TaskNotice): v
  * DM the admins about a proactive insight alert (the Inbox card is posted separately by the tick). The
  * intelligence layer coming to the human — a struggling agent, a capability that keeps getting rejected.
  */
+/** The daily Decisions digest DM (src/edge/decisions.ts) — one member, through the shared deliverDM path. */
+export function deliverDecisionsDM(os: AgentOS, slack: Pick<SlackSocket, 'dmUser' | 'userIdForEmail'>, discord: Pick<DiscordSocket, 'dmUser'>, member: Member, text: (platform: ChatPlatform) => string): Promise<number> {
+  return deliverDM(slack, discord, os, [member], text);
+}
+
 export async function notifyInsightAlert(os: AgentOS, slack: Pick<SlackSocket, 'dmUser' | 'userIdForEmail'>, discord: Pick<DiscordSocket, 'dmUser'>, consoleOrigin: string, alert: InsightAlert): Promise<void> {
   const recipients = resolveRecipients(os, { kind: 'admins' });
   if (!recipients.length) return;

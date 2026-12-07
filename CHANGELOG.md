@@ -8,6 +8,21 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.502.0] - 2026-12-07
+### Added
+- **A daily "decisions waiting on you" DM for each person.** Every approval, question and review card is
+  pinged once when it is raised and then sinks under the day's other pings — fleet questions took 7–35 h
+  to answer and most `partial` outcomes were an agent waiting on a person. Now, once a day (default 9:00
+  server time), each person gets one private Slack/Discord/Telegram message listing what is still on
+  THEM — approvals they can clear, unanswered questions, proposed tasks, blocked tasks, open reviews —
+  oldest first, with a one-tap Inbox link and their own median time to decide over the last 30 days.
+  Owners and admins also see what is waiting on each teammate. It is sent only when something has waited
+  4 hours or more, at most once a day; items older than 14 days are summarised as one "probably stale"
+  line and never trigger it on their own. `GET /api/decisions` returns the same list on demand; audited
+  `decisions.digest.sent` / `.undeliverable`. Pinned by `scripts/decisions-digest-test.cjs`; design in
+  `docs/inbox-plan.md` §5c.
+  **For users:** Each morning you get one DM listing everything still waiting on you, oldest first, with a link straight to your Inbox. Owners can turn it off or change the hour in Insights → Daily digest. [Open Insights](#/insights)
+
 ## [0.501.0] - 2026-12-07
 ### Changed
 - **An approval asked by an unattended run no longer dies when the run ends.** The gate gives an
