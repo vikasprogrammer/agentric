@@ -95,6 +95,19 @@ console.log('\n\x1b[1m2) the hook sends Monitor to the gate as shell.exec\x1b[0m
   assert(wsDec.permissionDecision === 'deny', 'the ws form is denied', wsOut.trim());
   assert(!seen.some((s) => s.args?.input?.ws), 'and is never sent to the gate as an empty shell.exec');
 
+  // The runtime's own `cwd` rides along as args.cwd (the enricher places `rm -rf ../wt-x` with it);
+  // an event without one, or with a relative one, sends none.
+  console.log('\n\x1b[1m3) the hook forwards the runtime-reported cwd\x1b[0m');
+  await run({ tool_name: 'Bash', cwd: '/home/agent-os/data/agents/x/work/repo', tool_input: { command: 'rm -rf ../wt-old' } });
+  const withCwd = seen.find((s) => s.args?.input?.command === 'rm -rf ../wt-old');
+  assert(withCwd && withCwd.args.cwd === '/home/agent-os/data/agents/x/work/repo', 'args.cwd carries the event cwd', withCwd && withCwd.args.cwd);
+  await run({ tool_name: 'Bash', cwd: 'relative/dir', tool_input: { command: 'ls one' } });
+  await run({ tool_name: 'Bash', tool_input: { command: 'ls two' } });
+  const rel = seen.find((s) => s.args?.input?.command === 'ls one');
+  const none = seen.find((s) => s.args?.input?.command === 'ls two');
+  assert(rel && !('cwd' in rel.args), 'a relative cwd is not forwarded');
+  assert(none && !('cwd' in none.args) && none.args.input.command === 'ls two', 'no cwd → none sent, the input still parses');
+
   server.close();
   console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m\n`);
   process.exit(fail ? 1 : 0);

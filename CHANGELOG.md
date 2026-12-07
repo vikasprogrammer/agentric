@@ -8,6 +8,26 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.499.1] - 2026-12-07
+### Fixed
+- **The destructive-command check stops denying routine agent work.** A 14-day fleet replay found 206
+  calls hard-denied as `destructive`; 172 still classified that way on main, and most were ordinary:
+  an agent's own scratch cleanup, a safe force push, a file edit that happens to contain SQL. Now:
+  `rm -rf` resolves the command's own nested `VAR=` assignments (nearest preceding), `$(mktemp …)`,
+  `$TMPDIR`, `$PWD`, loop variables over plain names, and an unknown trailing part under a known-safe
+  folder; `docker run --rm` / `docker rm` / `git rm` are not file deletes; a quoted target on an `echo`
+  line is no longer blanked to `""`; only RECURSIVE deletes are judged; `../sibling` is placed via a
+  preceding `cd` or the runtime's own `cwd`, which `gate-hook.sh` now forwards as `args.cwd`.
+  `git push --force-with-lease` / `--force-if-includes` are allowed, while `-f` anywhere after `push`
+  (and `--force` after the refspec) is now caught. `truncate` counts only as a SQL statement (not a CSS
+  class, `f.truncate()` or `truncate -s`); `dd` only when it writes a device; SQL text in a Python/Node
+  heredoc with no way to execute it (no driver, subprocess, eval) is ignored; a connector's prose fields
+  (description, body, markdown…) are not scanned for SQL. A heredoc's interpreter is judged on the
+  command it FEEDS — `cat <<EOF | python3` now classifies as executed code, and a `mysql` earlier on the
+  same line no longer makes `cat > x.py <<EOF` read as one. Replay: 172 → 67 still denied (34 of them
+  true positives by rule, 14 unverifiable clipped audit rows), with no new denies on 4,831 allowed
+  commands beyond two real `git push -q -f`. Pinned by `scripts/destructive-classifier-test.cjs`.
+
 ## [0.499.0] - 2026-12-05
 ### Added
 - **Several people can share one agent in a room, safely.** A room keeps one session per agent for

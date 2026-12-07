@@ -33,16 +33,33 @@ import { computeHostFacts, type HostGrant } from './host-match';
 import { screenInjection } from './semantic-guard';
 import type { ScriptBody } from './script-bodies';
 
+// A force push that can clobber someone else's commits. `--force-with-lease` / `--force-if-includes`
+// are the SAFE forms (they refuse when the remote moved) and are what an agent rebasing its own PR
+// branch types — 9 of 183 fleet denies in 2026-11 were exactly that. The flag may sit anywhere after
+// `push` (`git push origin br --force` slipped past the old `push\s+(--force|-f)`).
+const FORCE_PUSH = /\bgit\s+push\b[^\n;&|]*?\s(?:--force(?![-=\w])|-f(?![-\w]))/i;
+// SQL TRUNCATE as a STATEMENT — `TRUNCATE TABLE x`, or `truncate x` opening a statement (after a quote,
+// `;`, `(` or a line start). The bare word was the single noisiest pattern on the fleet: a Tailwind
+// `class="truncate"`, Python `f.truncate()`, `truncate -s 2G file`, a `# truncate notes` comment.
+const SQL_TRUNCATE = /\btruncate\s+table\b|(?:^|[;"'`(])[ \t]*truncate\s+(?!-)[\w`."$]+[ \t]*(?:[;"'`)]|$)/im;
+// `dd` is destructive when it WRITES A DEVICE (`of=/dev/sda`). `dd if=/dev/zero of=./big bs=1M` is a
+// file write (disk benchmarks, test fixtures) and `dd if=/dev/sda of=img` only reads one.
+const DD_DEVICE = /\bdd\b[^\n;&|]*\bof=\/dev\/(?!null\b|zero\b|stdout\b|stderr\b|fd\/)/i;
 const DESTRUCTIVE: RegExp[] = [
   /\bdrop\s+(database|table|schema)\b/i,
-  /\btruncate\b/i,
+  SQL_TRUNCATE,
   /\bdelete\s+from\b(?![\s\S]*\bwhere\b)/i, // DELETE FROM ... with no WHERE → whole-table wipe
   /\bmkfs\b/i,
-  /\bdd\s+(if|of)=/i,
+  DD_DEVICE,
   /\bterraform\s+destroy\b/i,
   /\bkubectl\s+delete\b/i,
-  /\bgit\s+push\s+(--force|-f)\b/i,
+  FORCE_PUSH,
 ];
+// The SQL patterns above, applied to a CONNECTOR call's input. Prose fields are skipped for these:
+// a ClickUp task whose description says "delete from bank" or a Google Doc mentioning DROP TABLE is
+// text, not a query (2 fleet denies). A SQL tool's `query`/`sql`/`statement` field is still scanned.
+const SQL_DESTRUCTIVE = new Set<RegExp>([DESTRUCTIVE[0], SQL_TRUNCATE, DESTRUCTIVE[2]]);
+const PROSE_KEY = /^(description|markdown|markdown_text|text|content|body|html|plain_text|notes?|comment|comment_text|name|title|summary|message|subject|caption)$/i;
 // What a script BODY an agent runs may contribute (script-bodies.ts). Deliberately narrower than a typed
 // command: the unambiguous destructive ops only. Two built-in heuristics are left out because they over-
 // fired on a week of real globex traffic (1,700+ flips, 2026-09-29): the `rm -rf` path check can't
@@ -53,14 +70,16 @@ const SCRIPT_DESTRUCTIVE: RegExp[] = [
   /\bdrop\s+(database|table|schema)\b/i,
   /\btruncate\s+table\b/i,
   /\bmkfs\b/i,
-  /\bdd\s+(if|of)=/i,
+  DD_DEVICE,
   /\bterraform\s+destroy\b/i,
   /\bkubectl\s+delete\b/i,
-  /\bgit\s+push\s+(--force|-f)\b/i,
+  FORCE_PUSH,
 ];
 // `rm -rf` is handled separately (path-aware, below): deleting a scratch/tmp/relative dir is routine
 // agent work, so it's destructive ONLY when a target is a real system/absolute path or unresolvable.
-const RM_RF = /\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brm\s+-r\b/i;
+// `(?<![\w-])` keeps `docker run --rm -v …` from reading as an `rm` call; `rmCalls` also drops `docker
+// rm`/`git rm`/`docker network rm` (a container, an index entry — not a recursive file delete).
+const RM_RF = /(?<![\w-])rm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\b|-R\b|--recursive\b)/i;
 const DESTRUCTIVE_TOOL = /delete_site|drop_database|drop_table|drop_schema/i;
 const MUTATION_TOOL = /create|send|update|delete|remove|write|post|put|patch|merge|publish|upload|deploy|pay|refund|archive|invite|execute/i;
 // Risky-shell keywords, but NOT when they're part of a hyphenated flag or compound token: the lookarounds
@@ -140,10 +159,45 @@ export function isInterpreter(opener: string): boolean {
     const tok = tokens[i];
     if (tok === '>' || tok === '>>') { i++; continue; }        // `> file` — the operand is not a command
     if (/^>>?./.test(tok)) continue;                           // `>file` — glued redirect, same thing
-    const base = tok.slice(tok.lastIndexOf('/') + 1);
+    const word = tok.split(/[(`=]/).pop() ?? tok; // `x=$(python3`, `(bash` → the command word
+    const base = word.slice(word.lastIndexOf('/') + 1);
     if (INTERPRETERS.test(base)) return true;
   }
   return false;
+}
+
+/** The command a heredoc actually FEEDS: the last `;`/`&&`/`||`-separated command of its opener line,
+ *  plus any pipeline after the tag. `docker exec db mysql …; cat > x.py <<EOF` feeds `cat` (a file
+ *  write — the `mysql` before it never sees the body), while `cat <<EOF | python3` feeds python. */
+export function heredocCommand(opener: string, rest: string): string {
+  const head = opener.split(/;|&&|\|\||\n/).pop() ?? opener;
+  const tail = rest.split(/;|&&|\|\|/)[0] ?? '';
+  return `${head} <<HEREDOC ${tail}`;
+}
+
+/** Python / Node heredoc bodies with no way to run a query or a command can't EXECUTE the SQL or shell
+ *  text in their string literals — they are file edits (`s.replace('DROP TABLE a', …)`, a regex that
+ *  parses a dump, a test fixture written to disk). 15 fleet denies in 2026-11 were exactly that. Any
+ *  executor (subprocess, os.system, a DB driver, `.execute(`, eval/exec, child_process, a DB client
+ *  module) keeps the body intact, so a real query issued from Python still classifies. */
+const PY_EXECUTOR = /\b(?:subprocess|os\.(?:system|popen|exec\w*|spawn\w*)|pty\.|sqlite3|pymysql|MySQLdb|psycopg2?|mysql\.connector|sqlalchemy|pexpect|paramiko|fabric|asyncpg|aiomysql|__import__|importlib)\b|\.execute(?:many|script)?\s*\(|(?<!\.)\b(?:exec|eval|compile)\s*\(/;
+const NODE_EXECUTOR = /\b(?:child_process|execSync|execFileSync|spawnSync|spawn|exec|execFile|mysql2?|pg|sqlite3?|better-sqlite3|knex|sequelize|prisma|DatabaseSync|Function|eval|vm)\b/;
+function stripInertInterpreterStrings(command: string): string {
+  return command.replace(
+    /(^|\n)([^\n]*?)(<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\4)([^\n]*)\n([\s\S]*?)\n([ \t]*\5[ \t]*)(?=\n|$)/g,
+    (full, nl: string, pre: string, op: string, _q: string, _tag: string, rest: string, body: string, close: string) => {
+      const opener = `${pre}${op}${rest}`;
+      const toks = heredocCommand(pre, rest).split(/\s+/).map((t) => (t.split(/[(`=]/).pop() ?? t)).map((t) => t.slice(t.lastIndexOf('/') + 1));
+      const py = toks.some((t) => /^python[0-9.]*$/.test(t));
+      const node = !py && toks.some((t) => t === 'node');
+      if (!py && !node) return full;
+      if ((py ? PY_EXECUTOR : NODE_EXECUTOR).test(body)) return full;
+      const lit = py
+        ? /[rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|#[^\n]*/g
+        : /`(?:[^`\\]|\\.)*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+      return `${nl}${opener}\n${body.replace(lit, '""')}\n${close}`;
+    },
+  );
 }
 
 /**
@@ -168,21 +222,23 @@ export function isInterpreter(opener: string): boolean {
  *   - `git commit -q -F - <<'MSG'` — no `cat`/`tee`, no redirect, so not a sink: the whole COMMIT
  *     MESSAGE was scanned as code and the word "prod" in a prose paragraph tripped the gate.
  */
-export function sanitizeForIntent(command: string): string {
-  let s = command;
+export function sanitizeForIntent(command: string, opts: { keepDataLines?: boolean } = {}): string {
+  let s = stripInertInterpreterStrings(command);
   // (a) Heredoc bodies whose opener is a file sink (cat/tee or a `>`/`>>` redirect) and NOT an
   //     interpreter — drop the body, keep the opener + tag so surrounding code still scans.
   s = s.replace(
     /(^|\n)([ \t]*[^\n]*?)<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\3([^\n]*)\n[\s\S]*?\n[ \t]*\4[ \t]*(?=\n|$)/g,
     (full, nl: string, opener: string, _q: string, tag: string, rest: string) => {
-      const sink = /(^|[|&;])\s*(cat|tee)\b/.test(opener) || /[^<>]>>?[^>]/.test(` ${opener} `);
+      const cmd = heredocCommand(opener, rest);
+      const head = cmd.slice(0, cmd.indexOf(' <<HEREDOC'));
+      const sink = /(^|[|&;])\s*(cat|tee)\b/.test(head) || /[^<>]>>?[^>]/.test(` ${head} `);
       // The heredoc is a MESSAGE, not code: `git commit -F -`, `git tag -F -`, `gh pr create
       // --body-file -`. The `-` operand is required (a real FILE argument means the heredoc isn't the
       // message), and the leading command must be git/gh/hub so `curl -F` can't widen this.
       const msg =
-        /(^|[|&;])\s*(git|gh|hub)\b/.test(opener) &&
-        /(?:^|\s)(?:-F|--file|--body-file|--message-file|--notes-file)(?:=|\s+)-(?=\s|$)/.test(opener);
-      return (sink || msg) && !isInterpreter(opener) ? `${nl}${opener}<<${tag}${rest}\n${tag}` : full;
+        /(^|[|&;])\s*(git|gh|hub)\b/.test(head) &&
+        /(?:^|\s)(?:-F|--file|--body-file|--message-file|--notes-file)(?:=|\s+)-(?=\s|$)/.test(head);
+      return (sink || msg) && !isInterpreter(cmd) ? `${nl}${opener}<<${tag}${rest}\n${tag}` : full;
     },
   );
   // (b) Message/body CLI arg VALUES — replace the quoted value after the flag with an empty string.
@@ -203,6 +259,9 @@ export function sanitizeForIntent(command: string): string {
   //     a string (`sh -c`, `eval`, `xargs`, which we must leave intact) — blank the quoted strings.
   //     Stripping only REMOVES data: a real `rm -rf /etc` on such a line is either unquoted, or (if quoted)
   //     loses its target and stays destructive — so this can only make classification MORE conservative.
+  // `keepDataLines` skips (d): the rm-target check reads a delete's OPERANDS, and blanking `"$x"` on an
+  // `echo …; rm -rf "$x"` line to `""` turned a resolvable target into an unknown one (8 fleet denies).
+  if (opts.keepDataLines) return s;
   const DATA_CMD = /(?:^|[\n;&|]|\bthen\b|\bdo\b)\s*(?:sudo\s+|env\s+|[A-Za-z_]\w*=\S*\s+)*(?:echo|printf|e?grep|fgrep|rg|ag)\b/;
   const EXEC_STR = /\b(?:sh|bash|zsh|dash|ksh|python[0-9.]*|node|ruby|perl|php)\s+-\w*c\b|\b(?:eval|xargs)\b/;
   s = s
@@ -238,27 +297,155 @@ function isSafeDeletePath(target: string, workdir?: string): boolean {
   return true; // relative, no escape → inside the agent's cwd sandbox
 }
 
-/** Does every target of every `rm` in this command look safe (scratch/tmp/relative)? Resolves simple
- *  `VAR=value` assignments made INLINE in the same command (`SCRATCH=/tmp/x … rm -rf "$SCRATCH"`) so the
- *  common scratch-cleanup idiom is recognised. Returns false (→ stays destructive) on any unknown or
- *  unsafe target. Best-effort + conservative: it can only DOWNGRADE an `rm -rf` that is provably safe. */
-function rmTargetsAllSafe(command: string, workdir?: string): boolean {
-  const vars: Record<string, string> = {};
-  for (const m of command.matchAll(/(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s;&|)]+)/g)) {
-    vars[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+/** Parent commands whose `rm` subcommand is not a filesystem delete (`docker rm`, `git rm`, `docker
+ *  network rm`, `incus rm`) — their operands are containers/index entries, never paths to judge. */
+const RM_SUBCOMMAND_PARENT = /^(docker|podman|nerdctl|network|volume|container|image|compose|incus|lxc|git|worktree|stash|branch|remote|npm|pnpm|yarn|brew|pip3?|cargo|snap|wp|tmux)$/;
+/** Shell variables that hold the session's own scratch dir. The launcher points TMPDIR/TMP/TEMP at a
+ *  per-session folder under `/tmp/aos-runs` (or leaves the system temp), so `rm -rf "$TMPDIR/x"` is a
+ *  scratch delete — unless the command reassigns it, which the assignment lookup sees first. */
+const SCRATCH_ENV = /^(TMPDIR|TMP|TEMP)$/;
+
+interface ShellFacts {
+  assigns: { name: string; raw: string; pos: number }[];
+  loops: { name: string; words: string[]; pos: number }[];
+  cds: { raw: string; pos: number }[];
+}
+
+/** One pass over a command for the facts the rm-target check needs: `NAME=value` assignments (incl.
+ *  `export`/`local`, and `$( … )` values), `for NAME in words` loops, and `cd DIR` steps — each with its
+ *  position, so a target is resolved against the assignment/cd that PRECEDES it, not one that follows. */
+function shellFacts(text: string): ShellFacts {
+  const assigns: ShellFacts['assigns'] = [];
+  const re = /(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|\$\((?:[^()]|\([^()]*\))*\)|[^\s;&|)]+)/g;
+  for (const m of text.matchAll(re)) assigns.push({ name: m[1], raw: m[2], pos: m.index ?? 0 });
+  const loops: ShellFacts['loops'] = [];
+  for (const m of text.matchAll(/\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]*?)\s*(?:;|\n)\s*do\b/g)) {
+    loops.push({ name: m[1], words: m[2].split(/\s+/).filter(Boolean), pos: m.index ?? 0 });
   }
-  const expand = (tok: string): string =>
-    tok.replace(/^['"]|['"]$/g, '').replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_m, n: string) => vars[n] ?? '\0');
-  const calls = [...command.matchAll(/\brm\s+((?:-[A-Za-z]+\s+)*)([^\n;&|]+)/g)];
+  const cds: ShellFacts['cds'] = [];
+  for (const m of text.matchAll(/(?:^|[\n;&|(]|\b(?:then|do)\s)\s*cd\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|)]+)/g)) {
+    cds.push({ raw: m[1], pos: (m.index ?? 0) + m[0].length });
+  }
+  return { assigns, loops, cds };
+}
+
+const UNKNOWN = '\0';
+const unquote = (t: string): string => t.replace(/^(['"])([\s\S]*)\1$/, '$2');
+
+/** Resolve a shell word to the path it names, as far as the command itself says. Anything we cannot
+ *  see (a `$( … )` other than mktemp, an unassigned variable, a loop over globs) becomes the UNKNOWN
+ *  marker, which `isSafeDeletePath` refuses — so resolution can only ever turn a delete SAFE when the
+ *  command spells out where it points. */
+function resolveWord(word: string, pos: number, f: ShellFacts, depth = 0): string {
+  if (depth > 6) return UNKNOWN;
+  const w = unquote(word.trim());
+  const mk = w.match(/^\$\(\s*(?:([A-Za-z_]\w*)=(\S+)\s+)?mktemp\b([^)]*)\)$/);
+  if (mk) return mktempPath(mk[1] === 'TMPDIR' ? mk[2] : undefined, mk[3], pos, f, depth);
+  if (w.includes('$(') || w.includes('`')) return UNKNOWN;
+  return w.replace(/\$\{([A-Za-z_]\w*)(%%?\/|:?-[^}]*)?\}|\$([A-Za-z_]\w*)/g, (_m, n1: string, op: string | undefined, n2: string) => {
+    const name = n1 ?? n2;
+    const a = [...f.assigns].reverse().find((x) => x.name === name && x.pos < pos);
+    if (a) return resolveWord(a.raw, a.pos, f, depth + 1);
+    if (op && /^:?-/.test(op)) return resolveWord(op.replace(/^:?-/, ''), pos, f, depth + 1);
+    if (SCRATCH_ENV.test(name)) return '/tmp/aos-session-tmp';
+    if (name === 'PWD') return '.'; // `$PWD/x` is `./x` — the same cwd trust a bare relative path gets
+    // A loop variable over plain names (`for m in a b c; do rm -rf "$S/$m"`) stands for one path
+    // SEGMENT: every value is a bare name, so it can't climb (`..`), go absolute, or glob.
+    const loop = [...f.loops].reverse().find((l) => l.name === name && l.pos < pos);
+    if (loop && loop.words.length && loop.words.every((x) => /^[\w.@+-]+$/.test(x) && x !== '.' && x !== '..')) return 'loopitem';
+    return UNKNOWN;
+  });
+}
+
+/** Where `mktemp` creates its file/dir: `-p DIR`/`--tmpdir=DIR`, a template with a directory, an
+ *  inline `TMPDIR=DIR`, else the system temp. Returned as a strict SUBPATH of that dir. */
+function mktempPath(tmpdirEnv: string | undefined, argStr: string, pos: number, f: ShellFacts, depth: number): string {
+  const args = argStr.trim().split(/\s+/).filter(Boolean);
+  let dir: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-p' || a === '--tmpdir') dir = args[++i];
+    else if (a.startsWith('--tmpdir=')) dir = a.slice(9);
+    else if (/^\d?>/.test(a)) break; // `2>/dev/null` — a redirect, not an operand
+    else if (!a.startsWith('-') && a.includes('/')) dir = path.posix.dirname(unquote(a));
+  }
+  dir = dir ?? tmpdirEnv;
+  const base = dir ? resolveWord(dir, pos, f, depth + 1) : '/tmp';
+  return base.includes(UNKNOWN) ? UNKNOWN : `${base.replace(/\/+$/, '')}/mktemp.X`;
+}
+
+/** Every `rm` CALL in a command — not `--rm`, not `docker rm` — with its operand string and position. */
+function rmCalls(text: string): { pos: number; args: string }[] {
+  const out: { pos: number; args: string }[] = [];
+  for (const m of text.matchAll(/(?<![\w-])rm\s+([^\n;&|`)]*)/g)) {
+    const pos = m.index ?? 0;
+    const prev = text.slice(Math.max(0, pos - 40), pos).match(/(\S+)\s+$/)?.[1];
+    if (prev && RM_SUBCOMMAND_PARENT.test(prev)) continue;
+    out.push({ pos, args: m[1] });
+  }
+  return out;
+}
+
+/** Does every target of every `rm` in this command look safe (scratch/tmp/the agent's tree)? Resolves
+ *  the command's own `VAR=…` assignments (nested, nearest-preceding), `$(mktemp …)`, `$TMPDIR`, loop
+ *  variables over plain names, `$PWD`, and a preceding `cd` to a KNOWN absolute directory (so
+ *  `../sibling` is judged by where it really lands). Returns false (→ stays destructive) on any unknown or unsafe target.
+ *  Best-effort + conservative: it only DOWNGRADES an `rm -rf` whose every target is provably safe. */
+export function rmTargetsAllSafe(fullCommand: string, workdir?: string, shellCwd?: string): boolean {
+  // A Python/Node/PHP/SQL heredoc body is not shell: its `new = ''` is not an assignment and its
+  // strings are not `rm` calls. Drop those bodies first. An `rm` that only exists inside one (a
+  // `os.system("rm -rf …")`) then leaves no shell call to vouch for, so the command stays destructive.
+  const command = fullCommand.replace(
+    /(^|\n)([^\n]*?)(<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\4)([^\n]*)\n[\s\S]*?\n([ \t]*\5[ \t]*)(?=\n|$)/g,
+    (full, nl: string, pre: string, op: string, _q: string, _t: string, rest: string, close: string) =>
+      heredocCommand(pre, rest)
+        .split(/\s+/)
+        .map((t) => t.split(/[(`=]/).pop() ?? t)
+        .some((t) => /^(python[0-9.]*|node|php|ruby|perl|psql|mysql|mariadb|sqlite3)$/.test(t.slice(t.lastIndexOf('/') + 1)))
+        ? `${nl}${pre}${op}${rest}\n${close}`
+        : full,
+  );
+  const f = shellFacts(command);
+  const calls = rmCalls(command);
   if (!calls.length) return false;
-  const targets: string[] = [];
+  let n = 0;
   for (const c of calls) {
-    for (const tok of c[2].split(/\s+/)) {
-      if (!tok || tok.startsWith('-')) continue;
-      targets.push(expand(tok));
+    // Only RECURSIVE deletes are judged. A lone `rm -f file` was never destructive, so one sitting
+    // next to a safe `rm -rf "$S/x"` must not make the whole command so (`rm -f $DST.new`, unresolved).
+    if (!RM_RF.test(`rm ${c.args}`)) continue;
+    const cd = [...f.cds].reverse().find((x) => x.pos < c.pos);
+    // The cwd a `../x` is relative to: a `cd` earlier in this command, else the runtime-reported shell
+    // cwd (the hook's `cwd`, from the agent's previous `cd`s).
+    const cwd = cd ? resolveWord(cd.raw, cd.pos, f) : shellCwd;
+    const knownCwd = cwd && cwd.startsWith('/') && !cwd.includes(UNKNOWN) ? cwd : undefined;
+    const toks = c.args.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    for (let i = 0; i < toks.length; i++) {
+      let tok = toks[i];
+      if (tok === '>' || tok === '>>' || /^\d>>?$/.test(tok)) { i++; continue; } // `> file`: redirect operand
+      if (/^(\d|&)?>/.test(tok)) continue;                                       // `2>/dev/null`, `>log`
+      if (tok === '--' || tok.startsWith('-')) continue;
+      tok = tok.replace(/^(['"])(.*)\1$/, '$2').replace(/['"]+$/, ''); // `sh -c 'rm -f x'` → x
+      if (!tok) return false;
+      let t = resolveWord(tok, c.pos, f);
+      // An unknown TRAILING part under a known-safe folder (`d="$S/mut/$name"` from a `read` loop,
+      // `"$OUT/$1"` in a function) names something inside that folder; the folder itself must be a
+      // safe delete (a strict subpath of scratch/the workdir, or relative), so `/tmp/$x` and `$HOME/$x`
+      // still refuse. A value that smuggles `../..` in can escape — the same residual the pre-v0.500
+      // matcher had; obfuscation beats any intent check, `AOS_UID_ISOLATION` is the wall.
+      if (t.includes(UNKNOWN)) {
+        const head = t.slice(0, t.indexOf(UNKNOWN));
+        const dir = head.endsWith('/') ? head.slice(0, -1) : '';
+        if (!dir || !isSafeDeletePath(dir, workdir)) return false;
+        t = `${dir}/item`;
+      }
+      // `../sibling` is judged by where it lands, when a preceding `cd` names a known directory
+      // (`cd "$WT" && rm -rf ../wt-old`). A plain relative target keeps the cwd trust it always had.
+      if (knownCwd && /(^|\/)\.\.(\/|$)/.test(t) && !t.startsWith('/')) t = path.posix.resolve(knownCwd, t);
+      n++;
+      if (!isSafeDeletePath(t, workdir)) return false;
     }
   }
-  return targets.length > 0 && targets.every((t) => isSafeDeletePath(t, workdir));
+  return n > 0;
 }
 
 const SECRET_RE = /\b(gh[posru]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,})\b/g;
@@ -353,12 +540,23 @@ export function enrichArgs(
   const commandIntent = isShell ? sanitizeForIntent(command) : command;
   const classifyText = isShell ? commandIntent : haystack;
 
+  // The shell's working directory as the RUNTIME reports it (gate-hook forwards the hook event's
+  // `cwd`). Absolute only; anything else is ignored.
+  const shellCwd = typeof args.cwd === 'string' && args.cwd.startsWith('/') ? path.posix.normalize(args.cwd) : undefined;
   let destructive = args.destructive === true;
   if (!destructive && !isFileWrite) {
-    const otherDestructive = DESTRUCTIVE.some((re) => re.test(classifyText)) || (!!tool && DESTRUCTIVE_TOOL.test(tool));
+    // A connector's prose fields (a task description, a doc body) are text, not a query: the SQL
+    // patterns read only its other values. Shell commands and non-SQL patterns see everything.
+    const connectorQueryText = isShell ? classifyText : `${command}\n${scan(Object.fromEntries(entries.filter(([k]) => !PROSE_KEY.test(k)))).text}`;
+    const otherDestructive =
+      DESTRUCTIVE.some((re) => re.test(SQL_DESTRUCTIVE.has(re) ? connectorQueryText : classifyText)) ||
+      (!!tool && DESTRUCTIVE_TOOL.test(tool));
     // `rm -rf` is destructive only when a target is a real system/absolute path (or unresolvable) — a
-    // scratch/tmp/relative delete is routine agent work, not an irreversible world effect.
-    const dangerousRm = RM_RF.test(classifyText) && !rmTargetsAllSafe(classifyText, workdir);
+    // scratch/tmp/relative delete is routine agent work, not an irreversible world effect. Targets are
+    // read from the command WITHOUT the data-line blanking, which would turn `"$x"` into `""`.
+    const dangerousRm =
+      RM_RF.test(classifyText) &&
+      !rmTargetsAllSafe(isShell ? sanitizeForIntent(command, { keepDataLines: true }) : classifyText, workdir, shellCwd);
     const scriptDestructive = !!scriptText && SCRIPT_DESTRUCTIVE.some((re) => re.test(scriptText));
     destructive = otherDestructive || dangerousRm || scriptDestructive;
   }
