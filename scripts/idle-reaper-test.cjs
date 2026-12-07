@@ -148,7 +148,10 @@ tm.reapIdleSessions();
 
 assert(killed.includes('aos-' + doneOrphan), 'done orphan with a pending approval → pane killed');
 assert(statusOf(doneOrphan) === 'done', 'its outcome is preserved (stays done)');
-assert(aos.approvals.statusOf(apr) === 'cancelled', 'the undeliverable approval is cancelled, not left hanging');
+// v0.501.0: an UNATTENDED run's approval outlives the run — carried (still pending, `carried_at` set, it
+// expires after 72 h) instead of cancelled, so a human who gets to it later can still approve it.
+assert(aos.approvals.statusOf(apr) === 'pending' && aos.db.prepare('SELECT carried_at FROM approvals WHERE id = ?').get(apr).carried_at,
+  'the approval is carried past the run (durable), not cancelled');
 assert(!killed.includes('aos-' + runningBlocked), 'a still-running run blocked on a question → left alone');
 assert(statusOf(runningBlocked) === 'running', '…and still running');
 assert(qStatus(qst) === 'pending', '…with its question still open for an answer');

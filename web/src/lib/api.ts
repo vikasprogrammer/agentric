@@ -1161,6 +1161,8 @@ export interface Msg {
   policyReason?: string
   /** approval/question: who resolved/answered it (email) — shown on the resolved card. */
   resolvedBy?: string
+  /** Approval: its unattended run ended while pending; approving resumes the agent. */
+  carried?: boolean
   answeredBy?: string
   /** The session's live display name — the inbox leads with this; `agent` is the secondary line. */
   sessionTitle?: string

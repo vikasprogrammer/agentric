@@ -430,7 +430,7 @@ export class WakeupQueue {
   private coalesce(rows: Row[]): string {
     if (rows.length === 1) return rows[0].message;
     if (rows.every((r) => r.kind === WAKE_KIND_ANSWER)) {
-      return `${rows.length} of your questions have been answered — all of them, in order:\n\n` +
+      return `${rows.length} decisions you were waiting on have come in — all of them, in order:\n\n` +
         rows.map((r, i) => `— ${i + 1} of ${rows.length} —\n${r.message}`).join('\n\n');
     }
     return `You have ${rows.length} updates waiting on work you handed off — all of them, in order:\n\n` +

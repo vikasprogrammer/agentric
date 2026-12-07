@@ -387,6 +387,26 @@ export class TenantRegistry {
           + 'Pick the work back up from here — this is the decision you were waiting on.',
       });
     };
+    // A human approved an approval whose (unattended) run had already given up and ended — a CARRIED
+    // approval. Resume the conversation that asked, pinned to its transcript like a durable answer; the
+    // approval stands as a one-shot grant for that exact action, so the resumed run can perform it. A
+    // rejection is recorded but spawns nothing: the run already ended without the action.
+    tm.setApprovalDeliverer((n) => {
+      if (!n.approved) return;
+      const row = askerTranscript(n.sessionId);
+      if (!row?.transcript) return;
+      autos.wakeups.enqueue({
+        agent: n.agent,
+        source: `approval:${n.approvalId}`,
+        kind: WAKE_KIND_ANSWER,
+        transcript: row.transcript,
+        runAs: row.runAs ?? undefined,
+        title: 'Your approval came through',
+        message: `The approval you were waiting on (${n.approvalId}, session ${n.sessionId}) was APPROVED by ${n.by} after your run had ended`
+          + `${n.headline ? ` — "${n.headline}"` : ''}.\n\nApproved action (\`${n.capability}\`):\n${n.action}\n\n`
+          + 'Run exactly that action now — it is cleared once, for the next 24 hours, without another card — then finish the work it was blocking and report.',
+      });
+    });
     // Task lifecycle → Inbox: a create/assign/status change lands an audience-addressed inbox card for
     // the right human (assignee/owner) — routed via resolveRecipients — and DMs them. Fires for EVERY
     // mutation path (console, agent MCP, dispatcher) because the sink lives on the store, not the routes.

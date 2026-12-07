@@ -8,6 +8,20 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.501.0] - 2026-12-07
+### Changed
+- **An approval asked by an unattended run no longer dies when the run ends.** The gate gives an
+  unattended run 3 minutes and then blocks the action, and the run's end used to cancel the approval, so
+  a human who reached the card later found it dead (fleet, 30 days: 57 of 88 approvals cancelled by the
+  system ~17 minutes after asking; the decided ones took ~4 hours) and the next scheduled run raised the
+  same card again. Now the approval is CARRIED: it stays pending in the Inbox for up to 72 hours, a later
+  run asking the same action joins the open card instead of raising another, and approving it resumes
+  the conversation that asked, with exactly that action cleared once for 24 hours. A rejection wakes
+  nobody; a person stopping the run, or an attended run ending, still cancels. Audited
+  `approval.carried` / `approval.deduped` / `approval.delivered` / `approval.grant_used` /
+  `approval.expired`. Pinned by `scripts/durable-approval-test.cjs`; design in `docs/inbox-plan.md` §5b.
+  **For users:** Approval cards from scheduled runs now stay open after the run ends — approve one hours later and the agent picks the work back up and does exactly that action.
+
 ## [0.500.0] - 2026-12-07
 ### Added
 - **An agent can replace a question it already asked.** `ask_human` takes `supersedes`: `"previous"`
