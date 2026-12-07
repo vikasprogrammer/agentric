@@ -394,7 +394,7 @@ Key modules:
   `mirror.ts` (`MirroredMemoryProvider`) which copies every write into that table — recall goes to the
   upgraded store, the self-learning loop keeps working. The `sqlite` backend IS the table (no wrap).
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
-  **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 73 always-on tools
+  **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 75 always-on tools
   + 13 conditional (chat-reply / egress / media / multi-org `github_token`, each exposed only when its
   env flag is set; full list in `docs/agent-mcp-tools.md`). Memory: `recall`/`remember`/`revise`/`forget` (recall returns each memory's id, the
   handle for revise/forget). Episodic self-query (the run-history companion to semantic memory):
@@ -435,7 +435,10 @@ Key modules:
   watched `.claude/skills` + injects `/reload-skills` (claude ≥2.1.152) so it's usable same-session —
   headless runs, which exit, still get it next run. `.claude/skills` is always created at launch even for
   a zero-skill agent, since claude only watches a dir that existed at startup). Scheduling: `schedule`/`unschedule`
-  (one-shot deferred self-run via a `type:'once'` automation) + `stop` (the session ENDS ITSELF —
+  (one-shot deferred self-run via a `type:'once'` automation) + `wait_for`/`wait_cancel` (event-driven:
+  resume this conversation when a PR merges / an app connects / a task finishes / a secret arrives —
+  re-checked server-side with no session running, `src/edge/waits.ts`; `connection_request`/`secret_request`
+  register one automatically) + `stop` (the session ENDS ITSELF —
   loopback to `/api/agent/stop` → the same `TerminalManager.stopSession` halt the console kill button
   performs, `by` = the agent id). Tasks (shared work queue):
   `task_create`/`task_list`/`task_get`/`task_claim`/`task_update`/`task_wait`/`task_dispatch`/`task_attach`

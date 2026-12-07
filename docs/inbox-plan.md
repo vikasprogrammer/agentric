@@ -310,6 +310,30 @@ sends each person ONE DM a day listing what is still on them.
 
 Pinned by `scripts/decisions-digest-test.cjs`.
 
+**PRs waiting to merge (v0.503.0)** — an open `wait_for({ pr })` (§5d) is the structured "this PR is
+waiting on a merge" signal the digest had no source for. Each open PR wait becomes ONE `merge` item (🔀,
+"merge or close", with the PR link) for the run-as member, or owners/admins when the run had none.
+
+## 5d. Event-driven waits (v0.503.0)
+
+The other side of a human gate: what the AGENT does while it waits. Before this it could end and hope
+(127 "awaiting merge" reports in 14 days, never followed up) or `schedule` a check-back — 452 of those
+fired in 14 days and 45% reported "still blocked, no change". `src/edge/waits.ts` + the `agent_waits`
+table make the wait a row the scheduler re-reads with plain code:
+
+- **Conditions**: `pr` (merged / closed-unmerged; member token → bot token → anonymous; every 10 min),
+  `connection` (ACTIVE Composio account on the company or run-as shelf; every 5 min — the request card
+  going `fulfilled` only means the OAuth started), `task` (`done` = done/cancelled, or `accepted` = left
+  `proposed`), `secret` (a readable vault row written since, or the request card fulfilled).
+- **Resolution** (`met` / `dismissed` / `expired`) enqueues ONE `WAKE_KIND_ANSWER` wake-up pinned to the
+  waiting transcript, carrying the agent's own `then`. Expiry (default 14 d, ≤30) wakes once to decide.
+- **Free waits**: `connection_request` and `secret_request` register one automatically (`origin:'auto'`),
+  and a dismissed request card ends it as `dismissed`. Already-true conditions answer at once, store nothing.
+- Same agent + kind + target (+ task `until` / connection scope) refreshes the open wait; ≤25 open/agent.
+  Audited `wait.created|updated|met|dismissed|expired|cancelled`.
+
+Pinned by `scripts/event-waits-test.cjs`.
+
 ## 6. Roadmap summary
 
 | Batch | Scope | Status |

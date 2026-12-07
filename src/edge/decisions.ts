@@ -29,6 +29,7 @@ import type { FeedMessage, TerminalManager } from '../terminal';
 import { canApprove, type ApprovalLevel, type Member } from '../types';
 import { chatLink, consolePage, type ChatPlatform } from '../governance/chat-links';
 import { localDayBounds } from './digest';
+import { prWaitsFor } from './waits';
 
 /** An item must have waited this long to earn a place in a digest that is otherwise empty. */
 export const MIN_WAIT_MS = 4 * 3_600_000;
@@ -47,7 +48,7 @@ const REVIEW_KINDS = new Set([
   'secret.request', 'automation.proposed', 'agent.update.proposed', 'goal.update.proposed', 'app.proposed',
 ]);
 
-export type DecisionKind = 'approval' | 'question' | 'proposed' | 'blocked' | 'review';
+export type DecisionKind = 'approval' | 'question' | 'proposed' | 'blocked' | 'review' | 'merge';
 
 export interface DecisionItem {
   id: string;
@@ -66,13 +67,26 @@ export interface DecisionStats {
 
 export interface TeamLine { member: Member; waiting: number; oldestAt: number; stats: DecisionStats }
 
-/** What a person must act on, oldest first. `mine`-scoped (addressed to them), like the Inbox default. */
-export function decisionsFor(tm: TerminalManager, member: Member): DecisionItem[] {
+/**
+ * What a person must act on, oldest first. `mine`-scoped (addressed to them), like the Inbox default. With
+ * `os`, also every PR an agent is `wait_for`-ing a merge on where this person is the one to merge it
+ * (edge/waits.ts) — one item per PR, however many agents wait on it.
+ */
+export function decisionsFor(tm: TerminalManager, member: Member, os?: AgentOS): DecisionItem[] {
   const out: DecisionItem[] = [];
   for (const m of tm.listMessages(member, 'mine')) {
     const kind = kindOf(m, member);
     if (!kind) continue;
     out.push({ id: m.id, kind, agent: m.agent || '', title: titleOf(m, kind), createdAt: m.createdAt });
+  }
+  if (os) {
+    const seen = new Set<string>();
+    for (const w of prWaitsFor(os.db, member)) {
+      if (seen.has(w.target)) continue;
+      seen.add(w.target);
+      const [repo, num] = w.target.split('#');
+      out.push({ id: w.id, kind: 'merge', agent: w.agent, title: `PR ${w.target} — https://github.com/${repo}/pull/${num}`, createdAt: w.created_at });
+    }
   }
   return out.sort((a, b) => a.createdAt - b.createdAt);
 }
@@ -126,7 +140,7 @@ export function teamLines(os: AgentOS, tm: TerminalManager, self: Member, now = 
   const out: TeamLine[] = [];
   for (const m of os.team.listMembers()) {
     if (m.id === self.id || m.status !== 'active') continue;
-    const items = decisionsFor(tm, m).filter((i) => now - i.createdAt < STALE_MS);
+    const items = decisionsFor(tm, m, os).filter((i) => now - i.createdAt < STALE_MS);
     if (!items.length) continue;
     out.push({ member: m, waiting: items.length, oldestAt: items[0].createdAt, stats: decisionStats(os, m, now) });
   }
@@ -140,8 +154,8 @@ export function ago(ms: number): string {
   return `${Math.round(h / 24)}d`;
 }
 
-const ICON: Record<DecisionKind, string> = { approval: '🟡', question: '❓', proposed: '📝', blocked: '⛔', review: '🔎' };
-const NOUN: Record<DecisionKind, string> = { approval: 'approve', question: 'answer', proposed: 'accept or dismiss', blocked: 'unblock', review: 'review' };
+const ICON: Record<DecisionKind, string> = { approval: '🟡', question: '❓', proposed: '📝', blocked: '⛔', review: '🔎', merge: '🔀' };
+const NOUN: Record<DecisionKind, string> = { approval: 'approve', question: 'answer', proposed: 'accept or dismiss', blocked: 'unblock', review: 'review', merge: 'merge or close' };
 
 /** The DM text, in one platform's markup. Pure. */
 export function renderDecisions(
@@ -206,7 +220,7 @@ export async function maybeSendDecisions(
   for (const member of os.team.listMembers()) {
     if (member.status !== 'active') continue;
     if (done.has(member.id)) { out.push({ member: member.id, outcome: 'already' }); continue; }
-    const items = decisionsFor(tm, member);
+    const items = decisionsFor(tm, member, os);
     if (!items.length) { out.push({ member: member.id, outcome: 'nothing' }); continue; }
     const current = items.filter((i) => t - i.createdAt < STALE_MS);
     if (!current.length) { out.push({ member: member.id, outcome: 'stale' }); continue; }

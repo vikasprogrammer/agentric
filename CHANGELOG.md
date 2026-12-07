@@ -8,6 +8,23 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.503.0] - 2026-12-07
+### Added
+- **Agents can wait for a PR merge, an app connection, a task or a secret, and get resumed when it happens.**
+  An agent blocked on something only a person or GitHub can do used to either end and hope — 127 runs in
+  14 days reported a PR "awaiting merge" and nothing ever told them it merged — or `schedule` itself to
+  come back and look: 452 such check-back runs fired in the same window and 45% found nothing had
+  changed. The new `wait_for` tool registers the condition (`pr`, `connection`, `task` with
+  `until: done|accepted`, or `secret`) plus what to do next; the server re-checks it with plain code, no
+  session running, and when it resolves resumes THAT conversation once with the agent's own instruction.
+  A deadline (default 14 days) wakes it once to decide; something already true is answered on the spot.
+  `connection_request` and `secret_request` now register a wait automatically, so a credential supplied
+  tomorrow reaches the agent that asked (a dismissed request tells it so). `wait_cancel` lists or cancels.
+  Open PR waits also appear in the daily Decisions DM as "merge or close" items for the person who has to
+  merge. Audited `wait.created` / `.met` / `.dismissed` / `.expired` / `.cancelled`. Pinned by
+  `scripts/event-waits-test.cjs`; design in `docs/inbox-plan.md` §5d.
+  **For users:** When an agent is waiting on you to merge a PR, connect an app or provide a secret, it now picks the work back up by itself as soon as you do — and PRs waiting on your merge show up in your daily decisions DM.
+
 ## [0.502.0] - 2026-12-07
 ### Added
 - **A daily "decisions waiting on you" DM for each person.** Every approval, question and review card is
