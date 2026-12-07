@@ -1095,6 +1095,37 @@ function migrate(db: Db): void {
     );
     CREATE INDEX IF NOT EXISTS idx_wakeups_pending ON agent_wakeups (status, agent);
 
+    -- Event-driven WAITS (edge/waits.ts): "resume this conversation when X happens" — a PR merges, an app
+    -- connects, a task finishes, a secret arrives. The scheduler re-reads each condition with plain code
+    -- (no model call) and, when it resolves, enqueues ONE pinned wake-up to the waiting transcript. Replaces
+    -- self-scheduled "is it done yet?" check-back runs (45% of which found nothing had changed).
+    CREATE TABLE IF NOT EXISTS agent_waits (
+      id            TEXT PRIMARY KEY,
+      tenant        TEXT NOT NULL,
+      agent         TEXT NOT NULL,          -- bare agent id
+      session_id    TEXT NOT NULL,          -- the run that started waiting
+      transcript    TEXT NOT NULL,          -- its pinned claude session id — what the wake-up resumes
+      run_as        TEXT,                   -- member the resumed run acts as
+      kind          TEXT NOT NULL,          -- 'pr' | 'connection' | 'task' | 'secret'
+      target        TEXT NOT NULL,          -- 'owner/repo#n' | toolkit slug | task id | vault key
+      scope         TEXT,                   -- connection: 'company' | 'personal'
+      until_state   TEXT,                   -- task: 'done' | 'accepted'
+      then_text     TEXT NOT NULL,          -- what to do when it resolves (the resumed run's instruction)
+      label         TEXT NOT NULL,
+      status        TEXT NOT NULL,          -- 'waiting' | 'met' | 'dismissed' | 'expired' | 'cancelled'
+      origin        TEXT NOT NULL,          -- 'tool' (wait_for) | 'auto' (connection/secret request)
+      checks        INTEGER NOT NULL DEFAULT 0,
+      last_error    TEXT,
+      detail        TEXT,                   -- what the resolving check found
+      created_at    INTEGER NOT NULL,
+      updated_at    INTEGER NOT NULL,
+      expires_at    INTEGER NOT NULL,
+      next_check_at INTEGER NOT NULL,
+      resolved_at   INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_waits_due ON agent_waits (status, next_check_at);
+    CREATE INDEX IF NOT EXISTS idx_waits_agent ON agent_waits (agent, status);
+
     -- Runtime account POOL for launch-time credential rotation, generic across coding runtimes. Each row is
     -- one set of credentials for a given runtime (claude-code | codex | …) the launcher can run a session
     -- under; when one hits its usage limit the selector rotates to the next available account for the SAME

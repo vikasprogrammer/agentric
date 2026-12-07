@@ -90,6 +90,7 @@ import { DreamingEngine, recommendationResolved, guidanceStale } from './edge/dr
 import { Consolidation, CONSOLIDATOR_ID } from './edge/consolidation';
 import { Digest } from './edge/digest';
 import { decisionsFor, decisionStats, teamLines, maybeSendDecisions } from './edge/decisions';
+import { parseWaitSpec, type WaitSpec } from './edge/waits';
 import { measureLearning } from './edge/measurement';
 import { buildInsights } from './edge/insights';
 import { BUILTIN_OUTPUT_STYLES, outputStyleAdoption, outputStyleWarning, starterOutputStyle, validOutputStyleName } from './edge/output-styles';
@@ -723,6 +724,21 @@ export function startServer(port = Number(process.env.PORT) || 3010): http.Serve
   return server;
 }
 
+/**
+ * The wait an agent gets for free when it asks a human for something (`connection_request` /
+ * `secret_request`): resume its conversation when the human delivers or dismisses. Best-effort — a run with
+ * no resumable transcript, or a condition already true, simply gets no wait. Returns the wait id.
+ */
+async function autoWait(autos: Automations, tm: TerminalManager, session: string, agent: string, spec: WaitSpec, reasoning: string): Promise<string | undefined> {
+  const transcript = tm.sessionClaudeId(session);
+  if (!transcript) return undefined;
+  const then = reasoning.trim()
+    ? `Carry on with what you needed it for: ${reasoning.trim()}`
+    : `Carry on with the work you needed ${spec.label} for.`;
+  const out = await autos.waits.create({ agent, sessionId: session, transcript, runAs: tm.sessionRunAs(session) ?? null, spec, then, origin: 'auto' }).catch(() => undefined);
+  return out && out.ok && out.status !== 'already' ? out.id : undefined;
+}
+
 async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req: http.IncomingMessage, res: http.ServerResponse, ttydPort?: number, slack?: SlackSocket, discord?: DiscordSocket, appSup?: AppSupervisor, clickup?: ClickupIngress, telegram?: TelegramSocket): Promise<void> {
   const url = new URL(req.url || '/', 'http://localhost');
   const p = url.pathname;
@@ -1273,7 +1289,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // short-circuit, so an expired credential has a route that isn't a human deleting and re-adding it.
     const rotate = b.rotate === true || b.rotate === 'true';
     const out = tm.requestSecret(session, agent, key, b.reasoning != null ? String(b.reasoning) : undefined, { rotate });
-    return sendJson(res, out.ok ? 200 : 400, out);
+    // Resume this conversation when the human provides/grants/rotates it (or dismisses the card) — the
+    // request used to end the agent's involvement, so a value supplied tomorrow reached nobody.
+    const wait = out.ok && (out.status === 'requested' || out.status === 'duplicate') && b.resume !== false
+      ? await autoWait(autos, tm, session, agent, { kind: 'secret', target: key, label: `the secret ${key}` }, b.reasoning != null ? String(b.reasoning) : '')
+      : undefined;
+    return sendJson(res, out.ok ? 200 : 400, { ...out, ...(wait ? { waitId: wait } : {}) });
   }
 
   // agent ASKS a human to CONNECT a Composio app it needs (`connection_request`) — the connection twin of
@@ -1307,7 +1328,48 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       return sendJson(res, 200, { ok: true, status: 'exists', scope });
     }
     const out = tm.requestConnection(session, agent, { toolkit, scope, member: scope === 'personal' ? member!.id : undefined, reasoning: b.reasoning != null ? String(b.reasoning) : undefined });
-    return sendJson(res, out.ok ? 200 : 400, { ...out, scope });
+    // Resume this conversation once it is actually CONNECTED (the card going "fulfilled" only means the
+    // OAuth was started). Replaces the agent re-checking daily — one tenant ran 13 days of those.
+    const wait = out.ok && b.resume !== false
+      ? await autoWait(autos, tm, session, agent, { kind: 'connection', target: toolkit, scope, label: `the ${toolkit} connection` }, b.reasoning != null ? String(b.reasoning) : '')
+      : undefined;
+    return sendJson(res, out.ok ? 200 : 400, { ...out, scope, ...(wait ? { waitId: wait } : {}) });
+  }
+
+  // ── Event-driven waits (`wait_for` / `wait_cancel` / `wait_list`) — edge/waits.ts ─────────────────────
+  // "Resume this conversation when a PR merges / an app connects / a task finishes / a secret arrives."
+  // The server re-reads the condition on its tick with plain code; nothing spawns until it resolves.
+  // Pre-auth loopback, session-secret gated; every wait is scoped to the calling agent.
+  if (method === 'POST' && p === '/api/agent/wait') {
+    const b = await readBody(req);
+    const session = String(b.session || '');
+    const agent = tm.sessionAgent(session);
+    if (!agent) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    const parsed = parseWaitSpec(b);
+    if (!parsed.ok) return sendJson(res, 200, { ok: false, error: parsed.error });
+    const out = await autos.waits.create({
+      agent, sessionId: session, transcript: tm.sessionClaudeId(session) ?? '', runAs: tm.sessionRunAs(session) ?? null,
+      spec: parsed.spec, then: String(b.then ?? ''), days: typeof b.days === 'number' ? b.days : undefined, origin: 'tool',
+    });
+    return sendJson(res, 200, out);
+  }
+  if (method === 'POST' && p === '/api/agent/wait/cancel') {
+    const b = await readBody(req);
+    const session = String(b.session || '');
+    const agent = tm.sessionAgent(session);
+    if (!agent) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    return sendJson(res, 200, { ok: true, cancelled: autos.waits.cancel(String(b.id || '').trim(), agent, session) });
+  }
+  if (method === 'GET' && p === '/api/agent/wait/list') {
+    const session = url.searchParams.get('session') || '';
+    const agent = tm.sessionAgent(session);
+    if (!agent) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    return sendJson(res, 200, {
+      waits: autos.waits.open(agent).map((w) => ({ id: w.id, label: w.label, kind: w.kind, target: w.target, then: w.then_text, since: w.created_at, expiresAt: w.expires_at, checks: w.checks, lastError: w.last_error ?? undefined, origin: w.origin })),
+    });
   }
 
   // ── Per-member GitHub token refresh, agent-facing (loopback, session-scoped) ──────────────────────
@@ -5750,7 +5812,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   if (method === 'GET' && p === '/api/decisions') {
     const now = Date.now();
     return sendJson(res, 200, {
-      items: decisionsFor(tm, me),
+      items: decisionsFor(tm, me, os),
       stats: decisionStats(os, me, now),
       team: isAdmin(me) ? teamLines(os, tm, me, now).map((t) => ({ member: { id: t.member.id, name: t.member.name, email: t.member.email }, waiting: t.waiting, oldestAt: t.oldestAt, stats: t.stats })) : [],
       settings: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() },

@@ -240,6 +240,10 @@ export const UNATTENDED_TURN_BRIEF =
   'comes, do not guess on anything risky: if you are working a task, `task_update` it `blocked` with ' +
   '`blockedOn: "human"` so the question travels with the task and the answer re-opens it, then `report` ' +
   'and stop. Ending the run cancels the Inbox question itself.\n' +
+  '- `wait_for` — when you are blocked on a PR merge, an app connection, a task someone else owns, or a ' +
+  'secret: register the wait with what to do next, `report`, and stop. The OS checks for free and resumes ' +
+  'THIS conversation when it happens. Prefer it to `schedule`-ing a check — a check that finds nothing ' +
+  'changed is a whole wasted run.\n' +
   '- `schedule` — defers a FUTURE run of yourself (minutes to days out) for something that cannot ' +
   'happen inside this run at all: a deploy settling, a reply you expect tomorrow. Report what you did ' +
   'first; the scheduled run picks it up.\n' +

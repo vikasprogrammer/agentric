@@ -32,6 +32,7 @@ import { sweepStrandedTasks } from './task-reconcile';
 import { applyTaskHygiene, archivedTotal } from './task-hygiene';
 import { refreshStaleUsage, BACKGROUND_USAGE_STALE_MS } from './runtime-account-usage';
 import { WakeupQueue } from './wakeups';
+import { AgentWaits } from './waits';
 import { AgentricCommand, AgentricSurface, agentricBody, agentricHelp, parseAgentricCommand } from './agentric-commands';
 import { consolePage } from '../governance/chat-links';
 import { OFFER_TTL_MS, backNotice, continuityVerdict, freshNotice, freshPreface, nudgeNotice, parseContinuityCommand } from './chat-continuity';
@@ -592,10 +593,13 @@ export class Automations {
   ) {
     this.db = os.db;
     this.wakeups = new WakeupQueue(os, tm, os.db);
+    this.waits = new AgentWaits(os, tm, this.wakeups);
   }
 
   /** The durable agent wake queue behind {@link pokeCaller} — enqueue + one deliverer, retried on tick. */
   readonly wakeups: WakeupQueue;
+  /** Event-driven waits (`wait_for`): conditions re-read on tick, resolved into a pinned wake-up. */
+  readonly waits: AgentWaits;
 
   /** Best-effort sink DMed once when a task passes its due date (wired in the tenant registry). */
   private overdueNotifier?: (task: Task) => void;
@@ -2628,6 +2632,7 @@ export class Automations {
     try { new DirectMessages(this.os, this.tm).sweep(now.getTime()); } catch { /* never let chat upkeep take down the scheduler */ }
     this.sweepExpiredQuestions(now);
     this.sweepCarriedApprovals(now);
+    this.sweepWaits(now);
     this.sweepBets(now);
     this.sweepLoginExpiry(now);
     this.sweepExpiredShares(now);
@@ -2700,6 +2705,11 @@ export class Automations {
    * Settle approvals that outlived their unattended run — expire stale ones, hand decided ones back to
    * the agent (see `TerminalManager.sweepCarriedApprovals`). Wrapped so a bad row never kills the tick.
    */
+  private sweepWaits(now: Date): void {
+    // Async (GitHub/Composio reads) and self-guarded against overlap; the tick never waits on it.
+    void this.waits.sweep(now.getTime()).catch(() => { /* never let a wait check take down the scheduler */ });
+  }
+
   private sweepCarriedApprovals(now: Date): void {
     try { this.tm.sweepCarriedApprovals(now.getTime()); } catch { /* never let an approval sweep take down the scheduler */ }
   }

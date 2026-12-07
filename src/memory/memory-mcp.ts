@@ -1145,7 +1145,9 @@ const TOOLS = [
       'won\'t matter — then make the task fully self-contained). Give either `in_minutes` (relative) or `at` ' +
       '(an absolute ISO time). Use this instead of trying to stay alive waiting: finish now, and let the ' +
       'scheduled run pick the work back up. One-shot (it fires once); it appears in the operator\'s Automations ' +
-      'page where it can be cancelled, and `unschedule` cancels it by id. Bounds: 1 minute to 30 days out.',
+      'page where it can be cancelled, and `unschedule` cancels it by id. Bounds: 1 minute to 30 days out. ' +
+      'Waiting for a PR merge, an app connection, a task or a secret? Use `wait_for` instead — it resumes you ' +
+      'when it actually happens rather than spending a run to find it has not.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1168,6 +1170,46 @@ const TOOLS = [
       additionalProperties: false,
       properties: { id: { type: 'string', description: 'The scheduled task id (returned by schedule).' } },
       required: ['id'],
+    },
+  },
+  {
+    name: 'wait_for',
+    description:
+      'Pause on something only a person or GitHub can do, and get RESUMED automatically when it happens — ' +
+      'instead of scheduling yourself to come back and check. The server re-checks for free (no session ' +
+      'runs while you wait) and, when the thing happens, resumes THIS conversation with `then` as your next ' +
+      'instruction. Wait on exactly ONE of: `pr` (a GitHub PR URL or "owner/repo#123" → resumes when it is ' +
+      'merged or closed), `connection` (a Composio toolkit slug → when it is connected), `task` (a task id → ' +
+      'when it is done/cancelled, or with until:"accepted" when a proposed task is accepted), `secret` (a ' +
+      'vault key → when a human provides it). If it already happened you are told so at once. If it has not ' +
+      'happened by the deadline (default 14 days) you are resumed anyway to decide what to do. ' +
+      'connection_request and secret_request already wait for you — no need to call this after them. ' +
+      'Typical use: you opened a PR that needs a human merge → wait_for({ pr, then: "verify the fix on ' +
+      'production" }) and end your turn.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        pr: { type: 'string', description: 'GitHub PR URL or "owner/repo#123".' },
+        connection: { type: 'string', description: 'Composio toolkit slug, e.g. "googleads".' },
+        scope: { type: 'string', enum: ['personal', 'company'], description: 'For connection: whose shelf (default personal when you run as a person, else company).' },
+        task: { type: 'string', description: 'Task id, e.g. "tsk_0123abcd".' },
+        until: { type: 'string', enum: ['done', 'accepted'], description: 'For task: done (default) or accepted (a proposed task was accepted).' },
+        secret: { type: 'string', description: 'Vault key name, e.g. "STRIPE_API_KEY".' },
+        then: { type: 'string', description: 'What to do when it happens — read as your next instruction in the resumed conversation.' },
+        days: { type: 'number', minimum: 0.05, maximum: 30, description: 'Give up after this many days (default 14); you are resumed either way.' },
+      },
+      required: ['then'],
+    },
+  },
+  {
+    name: 'wait_cancel',
+    description: 'List your open waits (no id), or cancel one by the id wait_for returned.',
+    annotations: { idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { id: { type: 'string', description: 'The wait id to cancel. Omit to list your open waits.' } },
     },
   },
   {
@@ -3064,6 +3106,43 @@ async function schedule(args: Record<string, unknown>): Promise<string> {
   return `Scheduled (id ${d.id}) — will run it at ${when} (${how}). Cancel with unschedule "${d.id}".`;
 }
 
+async function waitFor(args: Record<string, unknown>): Promise<string> {
+  const res = await fetch(AOS_URL + '/api/agent/wait', {
+    method: 'POST',
+    headers: H({ 'content-type': 'application/json' }),
+    body: JSON.stringify({
+      session: SESSION,
+      pr: args.pr, connection: args.connection, scope: args.scope, task: args.task, until: args.until, secret: args.secret,
+      then: args.then != null ? String(args.then) : '',
+      days: typeof args.days === 'number' ? args.days : undefined,
+    }),
+  });
+  const d = (await res.json().catch(() => ({}))) as { ok?: boolean; status?: string; id?: string; expiresAt?: number; detail?: string; error?: string };
+  if (!d.ok) return `Could not start waiting: ${d.error ?? `HTTP ${res.status}`}`;
+  if (d.status === 'already') return `No need to wait — it already happened: ${d.detail} Carry on now.`;
+  const until = d.expiresAt ? new Date(d.expiresAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'the deadline';
+  return `${d.status === 'updated' ? 'Updated your existing wait' : 'Waiting'} (id ${d.id}). Nothing runs meanwhile; this conversation is resumed when it happens, or at ${until} if it never does. You can end your turn now. Cancel with wait_cancel "${d.id}".`;
+}
+
+async function waitCancel(args: Record<string, unknown>): Promise<string> {
+  const id = String(args.id ?? '').trim();
+  if (!id) {
+    const res = await fetch(AOS_URL + `/api/agent/wait/list?session=${encodeURIComponent(SESSION)}`, { headers: H() });
+    const d = (await res.json().catch(() => ({}))) as { waits?: Array<{ id: string; label: string; then: string; since: number; expiresAt: number; lastError?: string }>; error?: string };
+    if (!d.waits) return `Could not list waits: ${d.error ?? `HTTP ${res.status}`}`;
+    if (!d.waits.length) return 'You have no open waits.';
+    return d.waits.map((w) => `- ${w.id}: ${w.label} (since ${new Date(w.since).toISOString().slice(0, 10)}, gives up ${new Date(w.expiresAt).toISOString().slice(0, 10)}) → then: ${w.then}${w.lastError ? ` [last check failed: ${w.lastError}]` : ''}`).join('\n');
+  }
+  const res = await fetch(AOS_URL + '/api/agent/wait/cancel', {
+    method: 'POST',
+    headers: H({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ session: SESSION, id }),
+  });
+  const d = (await res.json().catch(() => ({}))) as { cancelled?: boolean; error?: string };
+  if (d.error) return `Could not cancel: ${d.error}`;
+  return d.cancelled ? `Cancelled wait ${id}.` : `No open wait ${id} of yours (already resolved or cancelled?).`;
+}
+
 async function unschedule(args: Record<string, unknown>): Promise<string> {
   const id = String(args.id ?? '').trim();
   if (!id) return 'Which scheduled task? (id is required).';
@@ -3765,17 +3844,18 @@ async function secretRequest(args: Record<string, unknown>): Promise<string> {
     headers: H({ 'content-type': 'application/json' }),
     body: JSON.stringify({ session: SESSION, key, rotate, reasoning: args.reasoning != null ? String(args.reasoning) : undefined }),
   });
-  const d = (await res.json()) as { ok?: boolean; status?: string; mode?: string; locations?: string[]; error?: string };
+  const d = (await res.json()) as { ok?: boolean; status?: string; mode?: string; locations?: string[]; waitId?: string; error?: string };
   if (!d.ok) return `Could not request the secret: ${d.error ?? 'unknown error'}`;
+  const resume = d.waitId ? ` This conversation is resumed automatically when it is resolved (wait ${d.waitId}) — report and end your turn rather than checking back.` : '';
   // `exists` can't come back on a rotation — that short-circuit is exactly what rotate:true is for.
   if (d.status === 'exists') return `"${key}" is already in the vault and available to you — secret_get "${key}". If you HAVE it and it is being rejected (expired or revoked), ask for a replacement with secret_request({ key: "${key}", rotate: true, reasoning: "…" }).`;
-  if (d.status === 'duplicate') return `A request for "${key}" is already awaiting review.`;
+  if (d.status === 'duplicate') return `A request for "${key}" is already awaiting review.${resume}`;
   if (d.mode === 'rotate') {
     const n = d.locations?.length ?? 0;
-    return `Requested a ROTATION of "${key}" — an owner/admin will type a replacement value, overwriting the current one${n > 1 ? ` everywhere it is stored (${n} places)` : ''}. Do not keep retrying with the old value; it will not start working. Once rotated, secret_get "${key}" again for the new value (a shell env var only refreshes on your next session).`;
+    return `Requested a ROTATION of "${key}" — an owner/admin will type a replacement value, overwriting the current one${n > 1 ? ` everywhere it is stored (${n} places)` : ''}. Do not keep retrying with the old value; it will not start working. Once rotated, secret_get "${key}" again for the new value (a shell env var only refreshes on your next session).${resume}`;
   }
-  if (d.mode === 'access') return `Requested ACCESS to "${key}" — it's already in the vault but scoped away from you. An owner/admin will grant you access (the existing value is re-scoped to you; no one re-types it). Once granted, secret_get "${key}", or it'll be a shell env var on your next session if they inject it.`;
-  return `Requested "${key}" — an owner/admin will provide it into the vault (they type the value, you never see it pasted here). Once fulfilled, secret_get "${key}", or it'll be a shell env var on your next session if they inject it.`;
+  if (d.mode === 'access') return `Requested ACCESS to "${key}" — it's already in the vault but scoped away from you. An owner/admin will grant you access (the existing value is re-scoped to you; no one re-types it). Once granted, secret_get "${key}", or it'll be a shell env var on your next session if they inject it.${resume}`;
+  return `Requested "${key}" — an owner/admin will provide it into the vault (they type the value, you never see it pasted here). Once fulfilled, secret_get "${key}", or it'll be a shell env var on your next session if they inject it.${resume}`;
 }
 
 async function connectionRequest(args: Record<string, unknown>): Promise<string> {
@@ -3787,14 +3867,15 @@ async function connectionRequest(args: Record<string, unknown>): Promise<string>
     headers: H({ 'content-type': 'application/json' }),
     body: JSON.stringify({ session: SESSION, toolkit, scope, reasoning: args.reasoning != null ? String(args.reasoning) : undefined }),
   });
-  const d = (await res.json()) as { ok?: boolean; status?: string; scope?: string; error?: string };
+  const d = (await res.json()) as { ok?: boolean; status?: string; scope?: string; waitId?: string; error?: string };
   if (!d.ok) return `Could not request the connection: ${d.error ?? 'unknown error'}`;
   const s = d.scope ?? scope;
   if (d.status === 'exists') return `"${toolkit}" is already connected (${s}) — it'll be available to you next session.`;
-  if (d.status === 'duplicate') return `A ${s} request to connect "${toolkit}" is already awaiting a human.`;
+  const resume = d.waitId ? ` This conversation is resumed automatically once it is connected (wait ${d.waitId}) — don't schedule checks for it; report and end your turn.` : '';
+  if (d.status === 'duplicate') return `A ${s} request to connect "${toolkit}" is already awaiting a human.${resume}`;
   return s === 'company'
-    ? `Requested a COMPANY connection to "${toolkit}" — an owner/admin will complete the OAuth. Once connected it's available to every agent next session.`
-    : `Requested a PERSONAL connection to "${toolkit}" — the human you run as will complete the OAuth for their own account. Once connected it's available to you next session.`;
+    ? `Requested a COMPANY connection to "${toolkit}" — an owner/admin will complete the OAuth. Once connected it's available to every agent next session.${resume}`
+    : `Requested a PERSONAL connection to "${toolkit}" — the human you run as will complete the OAuth for their own account. Once connected it's available to you next session.${resume}`;
 }
 
 // ── Per-member GitHub token refresh: recover a live run whose ~8h GH_TOKEN went bad mid-flight ──────
@@ -4180,6 +4261,8 @@ async function handle(req: JsonRpc): Promise<void> {
         : name === 'session_open' ? await sessionOpen(args)
         : name === 'schedule' ? await schedule(args)
         : name === 'unschedule' ? await unschedule(args)
+        : name === 'wait_for' ? await waitFor(args)
+        : name === 'wait_cancel' ? await waitCancel(args)
         : name === 'message_send' ? await messageSend(args)
         : name === 'stop' ? await stop(args)
         : name === 'handoff' ? await handoff(args)
