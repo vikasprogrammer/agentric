@@ -6344,7 +6344,7 @@ function chatCard(m: Msg, me: Member, members: Member[], agents: AgentInfo[], on
         <span className="min-w-0">
           {m.type === 'approval'
             ? <>{m.status === 'approved' ? 'Approved' : m.status === 'rejected' ? 'Declined' : 'Cancelled'} — {m.policyReason || m.title}{m.resolvedBy ? ` · ${m.resolvedBy}` : ''}</>
-            : <><span className="italic">{m.body || m.title}</span>{m.status === 'answered' ? <> → <span className="font-medium text-foreground">{m.answer}</span>{m.answeredBy ? ` · ${m.answeredBy}` : ''}</> : ' — no answer'}</>}
+            : <><span className="italic">{m.body || m.title}</span>{m.status === 'answered' ? <> → <span className="font-medium text-foreground">{m.answer}</span>{m.answeredBy ? ` · ${m.answeredBy}` : ''}</> : m.answeredBy?.startsWith('system:superseded:') ? ' — replaced by a newer question' : ' — no answer'}</>}
         </span>
       </div>
     )
@@ -7664,8 +7664,10 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
   } else if (m.type === 'question') {
     Icon = HelpCircle; iconCls = m.status === 'cancelled' ? 'text-muted-foreground' : ROLE.needsHuman.tone
     const cancelled = m.status === 'cancelled'
-    verb = cancelled ? 'asked — dismissed unanswered' : 'asked'; detail = m.body
-    if (cancelled) badge = <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal text-muted-foreground">dismissed</Badge>
+    // The agent withdrew it by asking a newer version (`ask({ supersedes })`) — not a human dismissal.
+    const replaced = cancelled && !!m.answeredBy?.startsWith('system:superseded:')
+    verb = replaced ? 'asked — replaced by a newer question' : cancelled ? 'asked — dismissed unanswered' : 'asked'; detail = m.body
+    if (cancelled) badge = <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal text-muted-foreground">{replaced ? 'replaced' : 'dismissed'}</Badge>
     extra = m.answer ? <div className="mt-1 rounded bg-muted px-2 py-1 text-xs"><span className="mr-1 inline-flex items-center gap-1 text-muted-foreground">{m.answeredBy ? <><PrincipalTag id={m.answeredBy} members={members} />:</> : 'answer:'}</span>{m.answer}</div> : null
   } else if (isImportant(m)) {
     Icon = AlertTriangle; iconCls = 'text-amber-600'; highlight = true

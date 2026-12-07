@@ -642,6 +642,7 @@ const TOOLS = [
         default: { type: 'string', description: 'Optional. What should happen if nobody answers — it must be one of `options` when you give options. Setting it makes the question SURVIVE the end of this run: it stays in the human\'s Inbox, and when the deadline passes this answer is applied for you and delivered to you on a later run. Use it for anything you can sensibly proceed on alone.' },
         deadline_hours: { type: 'number', description: 'Optional. Hours until `default` applies (1–168, clamped). Omit with a `default` and you get a week. A question with a default or a deadline outlives this run — so prefer it over re-asking next run.' },
         goal: { type: 'string', description: 'Optional. The goal id this decision belongs to, so a stalled goal can show what it is waiting on.' },
+        supersedes: { description: 'Optional. Use when this question REPLACES one you asked earlier that is still unanswered (a new version, a corrected or re-asked question): "previous" withdraws your pending questions from this run, or the question id(s) shown when an earlier ask parked (comma-separated). The old card leaves the human\'s Inbox marked "replaced" — otherwise they may answer the stale one. Do NOT use it for an unrelated second question.', type: 'string' },
       },
       required: ['question'],
     },
@@ -2091,15 +2092,24 @@ async function ask(args: Record<string, unknown>): Promise<string> {
   const dflt = typeof args.default === 'string' && args.default.trim() ? args.default.trim() : undefined;
   const deadlineHours = Number.isFinite(Number(args.deadline_hours)) && Number(args.deadline_hours) > 0 ? Number(args.deadline_hours) : undefined;
   const goal = typeof args.goal === 'string' && args.goal.trim() ? args.goal.trim() : undefined;
+  const supersedes = typeof args.supersedes === 'string' || Array.isArray(args.supersedes) ? args.supersedes : undefined;
   const res = await fetch(AOS_URL + '/api/ask', {
     method: 'POST',
     headers: H({ 'content-type': 'application/json' }),
-    body: JSON.stringify({ session: SESSION, agent: AGENT, question, to: to || undefined, options: options?.length ? options : undefined, ...(multi ? { multi: true } : {}), ...(dflt ? { default: dflt } : {}), ...(deadlineHours ? { deadlineHours } : {}), ...(goal ? { goal } : {}) }),
+    body: JSON.stringify({ session: SESSION, agent: AGENT, question, to: to || undefined, options: options?.length ? options : undefined, ...(multi ? { multi: true } : {}), ...(dflt ? { default: dflt } : {}), ...(deadlineHours ? { deadlineHours } : {}), ...(goal ? { goal } : {}), ...(supersedes ? { supersedes } : {}) }),
   });
-  const posted = (await res.json()) as { id?: string; error?: string; to?: string; expiresAt?: number; default?: string };
+  const posted = (await res.json()) as { id?: string; error?: string; to?: string; expiresAt?: number; default?: string; superseded?: string[]; otherPending?: Array<{ id: string; prompt: string }> };
   if (posted.error) return `Could not ask: ${posted.error}`;
   const id = posted.id;
   if (!id) return 'Could not post the question.';
+  // Appended to whatever this call returns: what was withdrawn, and which earlier questions are STILL
+  // open — the only way an agent learns it left a card behind, and the ids it needs to replace one.
+  const tail = (posted.superseded?.length ? `\n\n(Withdrew ${posted.superseded.length} earlier question(s) this replaces: ${posted.superseded.join(', ')}.)` : '') +
+    (posted.otherPending?.length
+      ? `\n\n(You still have ${posted.otherPending.length} other unanswered question(s) open: ${posted.otherPending.map((q) => `${q.id} "${q.prompt}"`).join('; ')}. ` +
+        'If a later ask replaces one of them, pass `supersedes` with its id so the human does not answer a stale card.)'
+      : '');
+  const withTail = (s: string): string => s + tail;
   // Who we're waiting on, for the parking copy — the named teammate when `to` was given, else the operator.
   const who = posted.to || to || 'the operator';
   // Poll the inbox for the human's answer. An INTERACTIVE run waits ~1h (a human is at the terminal and
@@ -2118,26 +2128,26 @@ async function ask(args: Record<string, unknown>): Promise<string> {
   for (let i = 0; i < maxPolls; i++) {
     await sleep(2000);
     const r = await fetch(`${AOS_URL}/api/ask/${id}`);
-    const d = (await r.json()) as { status?: string; answer?: string };
-    if (d.status === 'answered') return d.answer || `(${who} gave no answer)`;
-    if (d.status === 'cancelled') return `${who} dismissed this question without answering. Proceed using your best judgement, or ask again if you are still blocked.`;
+    const d = (await r.json()) as { status?: string; answer?: string; supersededBy?: string };
+    if (d.status === 'answered') return withTail(d.answer || `(${who} gave no answer)`);
+    if (d.status === 'cancelled') return withTail(`${who} dismissed this question without answering. Proceed using your best judgement, or ask again if you are still blocked.`);
   }
   if (durable) {
     const when = posted.expiresAt ? new Date(posted.expiresAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : 'the deadline';
-    return `No answer yet — and you do not need to wait. This question OUTLIVES this run: it stays in ${who === 'the operator' ? "the operator's" : `${who}'s`} ` +
+    return withTail(`No answer yet (question ${id}) — and you do not need to wait. This question OUTLIVES this run: it stays in ${who === 'the operator' ? "the operator's" : `${who}'s`} ` +
       `Inbox, they have been notified, and if nobody answers by ${when} the default ` +
       `${posted.default ? `("${posted.default}") ` : ''}is applied for you. Either way the answer reaches you on a later run, ` +
       'so you will be told what was decided. Carry on with the rest of your work now, or `report` and end the run — ' +
-      'do NOT re-ask this question next run, and do NOT guess at a risky or irreversible action in the meantime.';
+      'do NOT re-ask this question next run (if you must change it, ask the new version with `supersedes: "' + id + '"`), and do NOT guess at a risky or irreversible action in the meantime.');
   }
   if (UNATTENDED) {
-    return `Nobody answered in the ${UNATTENDED_ASK_WAIT_S}s window on this unattended run (automation/cron/task). ` +
+    return withTail(`Nobody answered in the ${UNATTENDED_ASK_WAIT_S}s window on this unattended run (automation/cron/task). ` +
       `Your question is recorded in ${who === 'the operator' ? "the operator's" : `${who}'s`} Inbox and they have been ` +
       'notified, so it is NOT lost. Do NOT proceed with any risky or irreversible action on a guess. Wrap up ' +
       'now: call `report` to summarise what you did and note that you are blocked on this question, then end the ' +
-      'run. They will follow up (e.g. by answering and re-running you).';
+      'run. They will follow up (e.g. by answering and re-running you). Question id: ' + id + ' — to replace it with a corrected version later, ask with `supersedes: "' + id + '"`.');
   }
-  return `No answer yet (timed out waiting on ${who}). Proceed using your best judgement or ask again.`;
+  return withTail(`No answer yet (timed out waiting on ${who}; question ${id}). Proceed using your best judgement, or ask again — if the new question replaces this one, pass \`supersedes: "${id}"\`.`);
 }
 
 // Ask ANOTHER agent a question and block on its answer — the machine sibling of `ask_human`. Posts to
