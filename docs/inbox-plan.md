@@ -266,6 +266,31 @@ always-rule for owner sign-off (mirrors `skill_propose`).
 
 ---
 
+## 5b. Durable approvals (v0.501.0)
+
+An unattended run's gate-hook waits `AOS_UNATTENDED_APPROVAL_WAIT_S` (180 s) and then fails closed, and the
+run ends. Until v0.501.0 the run's end CANCELLED its pending approvals (`cancelPendingApprovals`), so a
+human reaching the card later found it dead — fleet, 30 days: 57 of 88 approvals cancelled by the system
+~17 min after asking, while the decided ones took ~4 h — and the next cron run raised the same card again.
+
+- **Carry, don't cancel.** When an UNATTENDED run ends and the ender is not a person (no `@` in `by`), its
+  pending approvals keep `status='pending'` and get `carried_at` (audited `approval.carried`). A person
+  stopping the run, or an attended run ending, still cancels. The card stays in "Needs you" with a
+  "the run has ended; approving resumes the agent" line (`FeedMessage.carried`).
+- **One card per action.** `approvals.action_key` = sha256 of capability + tool + the tool input minus
+  labels (`description`, `timeout`, …) — `approvalActionKey`. A later run of the same agent gating the same
+  key while a carried card is open JOINS it (`approval.deduped`, same `gateId`) instead of raising another.
+- **Hand back once.** `TerminalManager.sweepCarriedApprovals` (scheduler tick): a decided carried approval
+  is delivered once (`delivered_at`). If a live gate-hook polled it in the last 5 s (a run that joined it),
+  that run already has the answer (`approval.carried.used_live`). Otherwise an APPROVAL enqueues a pinned
+  `answer` wake-up to the asking transcript (`approval.delivered`); a rejection wakes nobody.
+- **Grant exactly that, once.** An approved carried approval is a one-shot grant: the next gate of the same
+  `action_key` by the same agent within 24 h is allowed without a card and stamps `consumed_at`
+  (`approval.grant_used`). Only the approve tier reaches this check, so it can never clear a `never` action.
+- **Expiry.** A carried approval nobody decides is cancelled after 72 h (`approval.expired`).
+
+Pinned by `scripts/durable-approval-test.cjs`.
+
 ## 6. Roadmap summary
 
 | Batch | Scope | Status |

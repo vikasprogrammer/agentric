@@ -7,7 +7,7 @@
  * Governance over a real terminal = the agent-runner / Claude PreToolUse hook calls
  * POST /api/gate before each effect; risky ones become inbox approval cards and BLOCK.
  */
-import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { tmpdir } from 'os';
@@ -651,6 +651,8 @@ export interface FeedMessage {
   body: string;
   status: 'open' | 'pending' | 'approved' | 'rejected' | 'answered' | 'cancelled' | 'superseded';
   approvalId?: string;
+  /** Approval only: its unattended run ended while it was pending, and approving resumes the agent. */
+  carried?: boolean;
   capability?: string;
   args?: unknown;
   level?: string;
@@ -767,6 +769,7 @@ interface MessageRow {
   approval_status: FeedMessage['status'] | null;
   approval_reason: string | null;
   approval_resolved_by: string | null;
+  approval_carried_at?: number | null;
   question_status: FeedMessage['status'] | null;
   question_answer: string | null;
   question_answered_by: string | null;
@@ -889,6 +892,19 @@ export interface AskDurability {
  *  late human answer, or the sweep applying a default. The registry hands it to the WAKE QUEUE, which
  *  owns the "how do I reach this agent" decision (inject into a live pane, else resume the transcript).
  *  `defaulted` separates "a person decided" from "the deadline decided", which the agent must be told. */
+/** A human decided an approval its run had already ended on (a CARRIED approval) — see
+ *  TerminalManager.sweepCarriedApprovals. Approved = the exact action is now grantable once. */
+export interface ApprovalDecisionNotice {
+  approvalId: string;
+  sessionId: string;
+  agent: string;
+  approved: boolean;
+  by: string;
+  capability: string;
+  headline?: string;
+  action: string;
+}
+
 export interface QuestionAnswerNotice {
   questionId: string;
   sessionId: string;
@@ -1133,6 +1149,14 @@ export class TerminalManager {
    *  {@link QuestionAnswerNotice}. Unset in tests/demo: the answer is still recorded, just not delivered. */
   private questionDeliverer?: (notice: QuestionAnswerNotice) => void;
   setQuestionDeliverer(fn: (notice: QuestionAnswerNotice) => void): void { this.questionDeliverer = fn; }
+  /** Where a CARRIED approval's decision goes once its run has ended — see {@link sweepCarriedApprovals}.
+   *  Unset in tests/demo: the decision (and the one-shot grant) is still recorded, just not delivered. */
+  private approvalDeliverer?: (notice: ApprovalDecisionNotice) => void;
+  setApprovalDeliverer(fn: (notice: ApprovalDecisionNotice) => void): void { this.approvalDeliverer = fn; }
+  /** When each approval's gate status was last polled (`GET /api/gate/:id`, every ~1s by a waiting
+   *  gate-hook). Liveness, not state: a carried approval approved while a live run polls it needs no
+   *  wake-up — that run proceeds by itself. */
+  private approvalPolledAt = new Map<string, number>();
   /**
    * When each pending question was last polled by its asker's `ask` tool (`GET /api/ask/:id`, every ~2s).
    * The only honest answer to "is anyone still waiting on this?" — a live PANE is not: `ask` stops polling
@@ -3447,7 +3471,7 @@ export class TerminalManager {
     const viewerId = viewer?.id ?? '';
     const rows = this.db
       .prepare(
-        `SELECT m.*, a.status AS approval_status, a.reason AS approval_reason, a.resolved_by AS approval_resolved_by,
+        `SELECT m.*, a.status AS approval_status, a.reason AS approval_reason, a.resolved_by AS approval_resolved_by, a.carried_at AS approval_carried_at,
                 q.status AS question_status, q.answer AS question_answer, q.answered_by AS question_answered_by,
                 ts.spawned_by AS session_spawned_by, ts.run_as AS session_run_as, ts.title AS session_title,
                 ms.read_at AS state_read_at
@@ -3523,7 +3547,7 @@ export class TerminalManager {
   sessionInbox(sessionId: string, limit = 20): FeedMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT m.*, a.status AS approval_status, a.reason AS approval_reason, a.resolved_by AS approval_resolved_by,
+        `SELECT m.*, a.status AS approval_status, a.reason AS approval_reason, a.resolved_by AS approval_resolved_by, a.carried_at AS approval_carried_at,
                 q.status AS question_status, q.answer AS question_answer, q.answered_by AS question_answered_by,
                 ts.spawned_by AS session_spawned_by, ts.run_as AS session_run_as, ts.title AS session_title
          FROM messages m
@@ -7324,6 +7348,21 @@ export class TerminalManager {
       return { decision: 'allow' };
     }
 
+    // A carried approval a human APPROVED after its run ended is a one-shot grant for exactly that action,
+    // for this agent, for a day (see sweepCarriedApprovals). Only reachable on the approve tier — the deny
+    // tier returned above — so a grant can never let an irreversible action through.
+    const actionKey = approvalActionKey(capability, args);
+    const grant = this.db
+      .prepare(`SELECT a.id FROM approvals a JOIN term_sessions t ON t.id = a.run_id
+                 WHERE a.action_key = ? AND t.agent = ? AND a.status = 'approved' AND a.carried_at IS NOT NULL
+                   AND a.consumed_at IS NULL AND a.resolved_at > ? ORDER BY a.resolved_at DESC LIMIT 1`)
+      .get<{ id: string }>(actionKey, agent, Date.now() - APPROVAL_GRANT_TTL_MS);
+    if (grant) {
+      this.db.prepare('UPDATE approvals SET consumed_at = ? WHERE id = ?').run(Date.now(), grant.id);
+      this.audit(sessionId, agent, 'approval.grant_used', { approvalId: grant.id, capability, signature: brief.signature });
+      return { decision: 'allow' };
+    }
+
     // Context-aware `ask` (governance P5): if an attended human who can approve this level started the
     // run, clear it without a self-addressed card — audited as auto-approved. The never tier (deny)
     // already returned above, so this can never auto-clear an irreversible action.
@@ -7333,6 +7372,19 @@ export class TerminalManager {
       return { decision: 'allow' };
     }
 
+    // The same exact action is already waiting on a human from an earlier run of this agent (carried
+    // past its run's end): join THAT card instead of raising another. On one live tenant the same suspend/reboot
+    // was re-raised by every cron run while the first card sat unanswered.
+    const open = this.db
+      .prepare(`SELECT a.id FROM approvals a JOIN term_sessions t ON t.id = a.run_id
+                 WHERE a.action_key = ? AND t.agent = ? AND a.status = 'pending' AND a.carried_at IS NOT NULL
+                 ORDER BY a.created_at DESC LIMIT 1`)
+      .get<{ id: string }>(actionKey, agent);
+    if (open) {
+      this.audit(sessionId, agent, 'approval.deduped', { approvalId: open.id, capability, signature: brief.signature });
+      return { decision: 'pending', gateId: open.id };
+    }
+
     const { req, decision: settle } = this.os.approvals.request({
       runId: sessionId,
       tenant: this.os.tenant,
@@ -7340,6 +7392,7 @@ export class TerminalManager {
       attempt,
       reason: decision.reason,
     });
+    this.db.prepare('UPDATE approvals SET action_key = ? WHERE id = ?').run(actionKey, req.id);
     // Address the card to whoever will be pinged: the session owner if they can clear this level,
     // else the approver tier. Card audience == DM audience, so it shows in exactly their "mine" inbox.
     const aud = approvalAudience(this.os, sessionId, decision.level);
@@ -7648,6 +7701,7 @@ export class TerminalManager {
 
   /** Gate status for the PreToolUse hook — derived from the approval's live row. */
   gateStatus(id: string): GateStatus {
+    this.approvalPolledAt.set(id, Date.now());
     const status = this.os.approvals.statusOf(id);
     if (status === 'approved') return 'allow';
     if (status === 'pending') return 'pending';
@@ -8975,11 +9029,72 @@ export class TerminalManager {
    */
   private cancelPendingApprovals(sessionId: string, by: string): number {
     const pending = this.os.approvals.pending(this.os.tenant).filter((a) => a.runId === sessionId);
+    // An UNATTENDED run's approval outlives the run, unless a PERSON stopped it (a member email). The
+    // gate-hook gives up after ~3 min on those runs and the run ends, so cancelling here meant every
+    // approval a human reached later was dead (fleet, 30 days: 57 of 88 approvals cancelled this way,
+    // ~17 min after asking; approvals that did get decided took ~4 h). Carried ones stay pending in the
+    // Inbox; deciding one is handed back to the agent (sweepCarriedApprovals) or expires after 72 h.
+    const headless = this.db.prepare('SELECT headless FROM term_sessions WHERE id = ?').get<{ headless: number | null }>(sessionId)?.headless === 1;
+    if (headless && !by.includes('@')) {
+      const now = Date.now();
+      for (const a of pending) {
+        this.db.prepare('UPDATE approvals SET carried_at = COALESCE(carried_at, ?) WHERE id = ? AND status = ?').run(now, a.id, 'pending');
+        this.approvalPolledAt.delete(a.id); // this run's gate-hook has stopped polling it — it's nobody's live wait now
+        this.audit(sessionId, by, 'approval.carried', { approvalId: a.id, capability: a.attempt.capabilityId });
+      }
+      return 0;
+    }
     for (const a of pending) {
       this.os.approvals.cancel(a.id, by);
       this.audit(sessionId, by, 'approval.cancelled', { approvalId: a.id, reason: 'session ended' });
     }
     return pending.length;
+  }
+
+  /**
+   * Settle carried approvals (see {@link cancelPendingApprovals}), off the scheduler tick:
+   *  - one still pending past {@link APPROVAL_CARRY_MAX_MS} is cancelled (`approval.expired`);
+   *  - one a human DECIDED is handed back once. If a live gate-hook is polling it (a later run joined the
+   *    card), that run already got the answer — mark it used. Otherwise notify the deliverer, which resumes
+   *    the asking conversation; an approval then stands as a one-shot grant for that exact action (the
+   *    gate's grant check), so the resumed run — or the next scheduled one — can perform it.
+   * Spawn-free and idempotent (guarded on `delivered_at`); survives restarts because it reads the table.
+   */
+  sweepCarriedApprovals(now = Date.now()): Array<{ id: string; outcome: 'expired' | 'delivered' | 'used_live' }> {
+    const out: Array<{ id: string; outcome: 'expired' | 'delivered' | 'used_live' }> = [];
+    const stale = this.db
+      .prepare("SELECT id, run_id FROM approvals WHERE status = 'pending' AND carried_at IS NOT NULL AND created_at < ?")
+      .all<{ id: string; run_id: string }>(now - APPROVAL_CARRY_MAX_MS);
+    for (const a of stale) {
+      if (!this.os.approvals.cancel(a.id, 'system:expired')) continue;
+      this.audit(a.run_id, 'system', 'approval.expired', { approvalId: a.id });
+      out.push({ id: a.id, outcome: 'expired' });
+    }
+    const decided = this.db
+      .prepare(`SELECT a.id, a.run_id, a.status, a.resolved_by, a.capability, a.args, t.agent
+                  FROM approvals a JOIN term_sessions t ON t.id = a.run_id
+                 WHERE a.carried_at IS NOT NULL AND a.delivered_at IS NULL AND a.status IN ('approved', 'rejected')`)
+      .all<{ id: string; run_id: string; status: string; resolved_by: string | null; capability: string; args: string; agent: string }>();
+    for (const a of decided) {
+      const polled = this.approvalPolledAt.get(a.id);
+      if (polled !== undefined && now - polled < APPROVAL_LIVE_POLL_MS) {
+        this.db.prepare('UPDATE approvals SET delivered_at = ?, consumed_at = COALESCE(consumed_at, ?) WHERE id = ?').run(now, a.status === 'approved' ? now : null, a.id);
+        this.audit(a.run_id, 'system', 'approval.carried.used_live', { approvalId: a.id, approved: a.status === 'approved' });
+        out.push({ id: a.id, outcome: 'used_live' });
+        continue;
+      }
+      this.db.prepare('UPDATE approvals SET delivered_at = ? WHERE id = ?').run(now, a.id);
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(a.args) as Record<string, unknown>; } catch { /* keep {} */ }
+      const brief = args.brief && typeof args.brief === 'object' ? (args.brief as { headline?: string }) : undefined;
+      const action = approvalActionText(a.capability, args);
+      const approved = a.status === 'approved';
+      this.audit(a.run_id, 'system', 'approval.delivered', { approvalId: a.id, approved });
+      try { this.approvalDeliverer?.({ approvalId: a.id, sessionId: a.run_id, agent: a.agent, approved, by: a.resolved_by ?? 'a human', capability: a.capability, headline: brief?.headline, action }); }
+      catch { /* advisory — the grant stands either way */ }
+      out.push({ id: a.id, outcome: 'delivered' });
+    }
+    return out;
   }
 
   /** Question status + answer for the polling ask-human MCP tool. */
@@ -11994,6 +12109,7 @@ function toMessage(r: MessageRow): FeedMessage {
     outcome: r.outcome ?? undefined,
     policyReason: r.type === 'approval' ? r.approval_reason ?? undefined : undefined,
     resolvedBy: r.type === 'approval' ? r.approval_resolved_by ?? undefined : undefined,
+    carried: r.type === 'approval' && r.approval_carried_at ? true : undefined,
     answeredBy: r.type === 'question' ? r.question_answered_by ?? undefined : undefined,
     sessionTitle: r.session_title ?? undefined,
     // read is per-member: present only when the console feed joined message_state for the viewer.
@@ -12042,6 +12158,37 @@ function audienceIdOf(a: Audience): string | undefined {
 
 
 /** The sentence a proposer is told when its new edit withdrew older pending cards for the same target. */
+/** How long a carried approval waits for a human before it expires. */
+export const APPROVAL_CARRY_MAX_MS = 72 * 60 * 60 * 1000;
+/** How long an approved carried action stays grantable (one use) after the decision. */
+export const APPROVAL_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
+/** A gate status poll this recent means a live run is waiting on the approval itself. */
+const APPROVAL_LIVE_POLL_MS = 5_000; // the gate-hook polls every second
+/** Fields of a tool input that label or tune a call without changing WHAT it does. */
+const ACTION_KEY_IGNORED = new Set(['description', 'timeout', 'run_in_background', 'cwd', 'dangerouslyDisableSandbox']);
+
+/** The exact action an approval is for: capability + the tool input minus labels, as a stable hash. Two
+ *  calls share a key only if they would do the same thing (same command / same connector input). */
+export function approvalActionKey(capability: string, args: Record<string, unknown>): string {
+  const input = (args.input && typeof args.input === 'object' ? args.input : args) as Record<string, unknown>;
+  const facts = new Set(['destructive', 'risky', 'brief', 'scriptsInspected', 'cwd']);
+  const clean: Record<string, unknown> = {};
+  for (const k of Object.keys(input).sort()) {
+    if (ACTION_KEY_IGNORED.has(k) || (input === args && facts.has(k))) continue;
+    clean[k] = input[k];
+  }
+  const tool = typeof args.tool === 'string' ? args.tool : '';
+  return createHash('sha256').update(`${capability}\n${tool}\n${JSON.stringify(clean)}`).digest('hex').slice(0, 32);
+}
+
+/** A short human/agent-readable rendering of the approved action (the shell command, or the tool). */
+function approvalActionText(capability: string, args: Record<string, unknown>): string {
+  const input = (args.input && typeof args.input === 'object' ? args.input : {}) as Record<string, unknown>;
+  const cmd = typeof input.command === 'string' ? input.command : '';
+  const text = cmd || (typeof args.tool === 'string' ? `${args.tool} ${JSON.stringify(input)}` : capability);
+  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+}
+
 function supersededNote(n: number, target: string): string {
   if (!n) return '';
   return ` This REPLACES your ${n === 1 ? 'earlier pending proposal' : `${n} earlier pending proposals`} for "${target}" — ${n === 1 ? 'it was' : 'they were'} withdrawn, so if ${n === 1 ? 'it' : 'they'} changed something this one doesn't, propose again with everything you still want.`;

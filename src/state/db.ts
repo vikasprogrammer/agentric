@@ -1119,6 +1119,14 @@ function migrate(db: Db): void {
   // it. Routes the wake-up: `human` cards the owner only, since waking the caller agent for a decision it
   // cannot make just spends a resumed run. NULL on older rows = unstated = wake the caller, as before.
   addColumn(db, 'tasks', 'blocked_on', 'TEXT');
+  // Durable approvals (see TerminalManager.carryPendingApprovals): an approval raised by an UNATTENDED run
+  // outlives it. `carried_at` = the run ended with it still pending; `action_key` = the exact action (so a
+  // later run asking the same thing joins the open card, and an approval grants exactly that action once);
+  // `delivered_at` = the decision was handed back to the agent; `consumed_at` = the granted action ran.
+  addColumn(db, 'approvals', 'carried_at', 'INTEGER');
+  addColumn(db, 'approvals', 'delivered_at', 'INTEGER');
+  addColumn(db, 'approvals', 'consumed_at', 'INTEGER');
+  addColumn(db, 'approvals', 'action_key', 'TEXT');
   // The goal's METRIC — the number the goal is actually judged on. `target` (free text) stays as the
   // human caption; these give it a machine-readable counterpart so a goal can be reviewed on movement
   // rather than on activity. All nullable: a goal with no metric behaves exactly as it did before.

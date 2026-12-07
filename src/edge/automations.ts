@@ -2627,6 +2627,7 @@ export class Automations {
     // reminders — the work a conversation needs done while nobody has it open. Self-throttled.
     try { new DirectMessages(this.os, this.tm).sweep(now.getTime()); } catch { /* never let chat upkeep take down the scheduler */ }
     this.sweepExpiredQuestions(now);
+    this.sweepCarriedApprovals(now);
     this.sweepBets(now);
     this.sweepLoginExpiry(now);
     this.sweepExpiredShares(now);
@@ -2693,6 +2694,14 @@ export class Automations {
         this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'system', type: 'question.swept', data: { questionId: r.id, outcome: r.outcome } });
       }
     } catch { /* never let a question sweep take down the scheduler */ }
+  }
+
+  /**
+   * Settle approvals that outlived their unattended run — expire stale ones, hand decided ones back to
+   * the agent (see `TerminalManager.sweepCarriedApprovals`). Wrapped so a bad row never kills the tick.
+   */
+  private sweepCarriedApprovals(now: Date): void {
+    try { this.tm.sweepCarriedApprovals(now.getTime()); } catch { /* never let an approval sweep take down the scheduler */ }
   }
 
   /**

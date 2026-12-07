@@ -210,8 +210,10 @@ export const AgentricGate = async () => {
           if (waited >= APPROVAL_WAIT_S) {
             throw new Error(
               `Agentric: no operator approved this within ${APPROVAL_WAIT_S}s on an unattended run —` +
-                " blocked (fail-closed). The approval is still in the inbox; a human can approve and" +
-                " re-run. Wrap up: report what you did and end the run.",
+                " blocked (fail-closed). The approval stays open in the inbox for up to 72h; if a human" +
+                " approves it, this conversation is resumed and that exact action is cleared once. Do not" +
+                " retry it or work around it now. Wrap up: report what you did, say what is waiting on the" +
+                " approval, and end the run.",
             );
           }
         }

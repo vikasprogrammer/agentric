@@ -6394,6 +6394,7 @@ function PendingCard({ m, me }: { m: Msg; /** the reader — decides which contr
               <div className="font-medium">{mayApprove ? 'Needs your OK' : `Waiting on ${level === 'owner' ? 'an owner' : 'an admin'} to approve`}</div>
               {me ? <ApprovalBrief m={m} /> : <div className="text-muted-foreground">{m.policyReason || m.title}</div>}
               {m.body && <div className="mt-1 whitespace-pre-wrap text-[13px]">{m.body}</div>}
+              {m.carried && <div className="mt-1 text-xs text-muted-foreground">The run that asked has ended. Approving resumes {m.agent || 'the agent'} to do exactly this, once.</div>}
             </div>
           </div>
           {mayApprove ? (
