@@ -8,6 +8,25 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.504.0] - 2026-12-08
+### Added
+- **A blocked task can be answered and restarted from its own page.** Opening a blocked task used to mean
+  three unconnected moves — type a reply in the Discussion (stored, but with no live run delivered to
+  nobody), flip the status dropdown in the sidebar from `blocked`, then press "Run again" — and nothing on
+  the page said the second and third were needed. The Discussion now carries the unblock: a banner pinned
+  above the conversation states why the agent stopped (the run's ask, else the agent's own last comment —
+  `lastComment(id, { agentOnly })`, so a human's reply never reads as the reason) with its one-click
+  choices and **Unblock & run** / Unblock / Cancel task; the composer's send becomes **Send & run** while
+  the task is blocked on a person and idle ("comment only" stays one click away); and a comment posted on
+  any agent-assigned task with no live run now says it reached nobody and offers **Run now**.
+  `POST /api/tasks/:id/dispatch` takes an optional `answer`, appended to the run's prompt — a resumed run
+  was only told "continue where you left off", so a reply sat unread until the agent thought to call
+  `task_get`. The detail payload gains `block` (reason + options) while a task is blocked.
+  **For users:** when an agent's task is blocked on you, open it and just reply — sending your answer restarts the agent with it. [Open Tasks](#/tasks)
+### Fixed
+- **"Run again" on a blocked task left it reading `blocked` while a session worked it.** A dispatch only
+  moves `todo→doing`; the sidebar button now un-parks the task first, as the Inbox card always did.
+
 ## [0.503.0] - 2026-12-07
 ### Added
 - **Agents can wait for a PR merge, an app connection, a task or a secret, and get resumed when it happens.**

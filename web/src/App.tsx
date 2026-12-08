@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type Recommendation, type DigestConfig, type DecisionsConfig, type DigestModel, type DreamingState, type Measurement, type Insights, type ImprovementTile, type MemoryCleanupPlan, type KbTidyPlan, type TaskReconcilePlan, type LibraryTidyPlan, type SessionTidyPlan, type StuckGoal, type TroubledAutomation, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
+import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type Recommendation, type DigestConfig, type DecisionsConfig, type DigestModel, type DreamingState, type Measurement, type Insights, type ImprovementTile, type MemoryCleanupPlan, type KbTidyPlan, type TaskReconcilePlan, type LibraryTidyPlan, type SessionTidyPlan, type StuckGoal, type TroubledAutomation, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
 import { type Branding, type PublicBranding, type NotificationPrefs, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
@@ -12319,7 +12319,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   // Leaving the room returns you WHERE YOU CAME FROM — a task opened from a goal's task list goes back to
   // that goal, not to the board you were never on. Falls back to the board for a deep link (no trail).
   const closeTask = () => { setEditing(false); backTo('tasks').go() }
-  const [detail, setDetail] = useState<{ task: Task; events: TaskEvent[]; attachments: TaskAttachment[]; dependents: string[]; children: TaskChild[]; runs: TaskRun[]; prs: TaskPr[]; discussion: TaskTimelineEntry[]; unread: number; choices: { id: string; agentId: string; message: string }[] } | null>(null)
+  const [detail, setDetail] = useState<{ task: Task; events: TaskEvent[]; attachments: TaskAttachment[]; dependents: string[]; children: TaskChild[]; runs: TaskRun[]; prs: TaskPr[]; discussion: TaskTimelineEntry[]; unread: number; choices: { id: string; agentId: string; message: string }[]; block?: TaskBlock } | null>(null)
   // The open task's goal's bets — the Bet picker under Goal (Goal → Bet → Task). Fetched per goal, only
   // while a task with a goal is open; a goal with no bets hides the picker unless the task already has one.
   const [goalBets, setGoalBets] = useState<Bet[]>([])
@@ -12514,7 +12514,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   useEffect(() => {
     if (!selId) { setDetail(null); return }
     if (editing) return // don't overwrite an in-progress edit on a background refresh
-    api.task(selId).then((r) => { if (r.task) setDetail({ task: r.task, events: r.events ?? [], attachments: r.attachments ?? [], dependents: r.dependents ?? [], children: r.children ?? [], runs: r.runs ?? [], prs: r.prs ?? [], discussion: r.discussion ?? [], unread: r.unread ?? 0, choices: r.choices ?? [] }) })
+    api.task(selId).then((r) => { if (r.task) setDetail({ task: r.task, events: r.events ?? [], attachments: r.attachments ?? [], dependents: r.dependents ?? [], children: r.children ?? [], runs: r.runs ?? [], prs: r.prs ?? [], discussion: r.discussion ?? [], unread: r.unread ?? 0, choices: r.choices ?? [], block: r.block }) })
   }, [selId, tasks, editing])
   useEffect(() => { setEditing(false); setConfirmDel(false); setRunSel('') }, [selId]) // fresh drawer per selection
 
@@ -12762,6 +12762,8 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   // run is the opposite: it exists to be driven, so it still opens on dispatch.
   const dispatch = async (t: Task) => {
     setBusy(true); setHint('')
+    // A dispatch only moves todo→doing, so a blocked task ran while still reading `blocked` — un-park it first.
+    if (t.status === 'blocked') await api.patchTask(t.id, { status: 'todo' })
     const r = await api.dispatchTask(t.id)
     setBusy(false)
     if (!r.ok) return setHint('⚠ ' + (r.error || 'could not dispatch'))
@@ -12790,10 +12792,10 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
     await api.patchTask(detail.task.id, { title: eTitle, body: eBody })
     setEditing(false); setBusy(false)
     await load()
-    const r = await api.task(detail.task.id); if (r.task) setDetail({ task: r.task, events: r.events ?? [], attachments: r.attachments ?? [], dependents: r.dependents ?? [], children: r.children ?? [], runs: r.runs ?? [], prs: r.prs ?? [], discussion: r.discussion ?? [], unread: r.unread ?? 0, choices: r.choices ?? [] })
+    const r = await api.task(detail.task.id); if (r.task) setDetail({ task: r.task, events: r.events ?? [], attachments: r.attachments ?? [], dependents: r.dependents ?? [], children: r.children ?? [], runs: r.runs ?? [], prs: r.prs ?? [], discussion: r.discussion ?? [], unread: r.unread ?? 0, choices: r.choices ?? [], block: r.block })
   }
   // Re-pull the open task's detail (events + attachments + dependency edges) after a mutation that doesn't move columns.
-  const refreshDetail = async (id: string) => { const r = await api.task(id); if (r.task) setDetail({ task: r.task, events: r.events ?? [], attachments: r.attachments ?? [], dependents: r.dependents ?? [], children: r.children ?? [], runs: r.runs ?? [], prs: r.prs ?? [], discussion: r.discussion ?? [], unread: r.unread ?? 0, choices: r.choices ?? [] }) }
+  const refreshDetail = async (id: string) => { const r = await api.task(id); if (r.task) setDetail({ task: r.task, events: r.events ?? [], attachments: r.attachments ?? [], dependents: r.dependents ?? [], children: r.children ?? [], runs: r.runs ?? [], prs: r.prs ?? [], discussion: r.discussion ?? [], unread: r.unread ?? 0, choices: r.choices ?? [], block: r.block }) }
   // The room's session pane acts through App's handlers, which reconcile App's session list — not this
   // page's own rows (`sessions` / `extraRuns`) or the run history. So each action re-reads both after it,
   // and drops the cached by-id row so an earlier attempt that was stopped/renamed/deleted is re-fetched.
@@ -13121,7 +13123,9 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
             members={members}
             agents={agents}
             liveRuns={detail.runs.filter((r) => r.alive && !r.archived)}
-            onChange={() => refreshDetail(detail.task.id)}
+            task={detail.task}
+            block={detail.block}
+            onChange={() => { void refreshDetail(detail.task.id); void load() }}
           />
         )}
 
@@ -13252,7 +13256,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
                       ))}
                     </div>
                   )}
-                  <div className="min-h-0 flex-1"><TaskDiscussion pinned taskId={t.id} entries={detail.discussion} unread={detail.unread} me={me} members={members} agents={agents} liveRuns={detail.runs.filter((r) => r.alive && !r.archived)} onChange={() => refreshDetail(t.id)} /></div>
+                  <div className="min-h-0 flex-1"><TaskDiscussion pinned taskId={t.id} entries={detail.discussion} unread={detail.unread} me={me} members={members} agents={agents} liveRuns={detail.runs.filter((r) => r.alive && !r.archived)} task={detail.task} block={detail.block} onChange={() => { void refreshDetail(t.id); void load() }} /></div>
                 </div>
               )}
               {/* The room's Description tab EDITS in place. It used to be read-only markdown whose only
@@ -14003,7 +14007,7 @@ function eventPhrase(e: Extract<TaskTimelineEntry, { kind: 'event' }>): { text: 
  * mention-aware composer. Quiet by default: plain messages notify no one; @mention an agent to pull it
  * onto the task, or a teammate to ping them. See docs/task-rooms-plan.md.
  */
-function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange, pinned, liveRuns = [] }: { taskId: string; entries: TaskTimelineEntry[]; unread: number; me: Member; members: Member[]; agents: AgentInfo[]; onChange: () => void; pinned?: boolean; liveRuns?: TaskRun[] }) {
+function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange, pinned, liveRuns = [], task, block }: { taskId: string; entries: TaskTimelineEntry[]; unread: number; me: Member; members: Member[]; agents: AgentInfo[]; onChange: () => void; pinned?: boolean; liveRuns?: TaskRun[]; task?: Task; block?: TaskBlock }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   // What became of the last message sent — the room's whole point is that a reply REACHES the agent, so
@@ -14017,15 +14021,63 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
   // Autoscroll the pinned message list to the newest entry.
   const endRef = useRef<HTMLDivElement>(null)
   useEffect(() => { if (pinned) endRef.current?.scrollIntoView({ block: 'end' }) }, [entries.length, pinned])
-  const send = async () => {
-    const t = text.trim(); if (!t || busy) return
-    setBusy(true)
+  // ── Replying to a task nobody is running. A message typed here is stored either way, but with no live
+  //    run it reaches NO ONE — and a blocked task used to need three separate moves to get going again
+  //    (comment, flip the status dropdown in the sidebar, press "Run again") with nothing on the page
+  //    saying so. So the room carries the restart itself: the banner states why the agent stopped, and
+  //    sending a reply puts the task back on the board and dispatches the agent WITH that reply. ──
+  const agentId = task?.assignee?.startsWith('agent:') ? task.assignee.slice('agent:'.length) : ''
+  const blocked = task?.status === 'blocked'
+  // Something a run could pick up right now: agent-assigned, still open, and no session on it.
+  const canRun = !!task && !!agentId && liveRuns.length === 0 && task.status !== 'done' && task.status !== 'cancelled' && task.status !== 'proposed'
+  // "Send & run" is the DEFAULT only when the reply is plausibly the thing it waits for. A task parked on
+  // another agent or an outside event isn't answered by typing — there the plain comment stays primary.
+  const runByDefault = canRun && blocked && task?.blockedOn !== 'agent' && task?.blockedOn !== 'external'
+  // What became of the last restart / idle comment. `runWith` offers the run after a comment nobody read.
+  const [note, setNote] = useState<{ tone: 'ok' | 'warn'; text: string; runWith?: string } | null>(null)
+  useEffect(() => { setNote(null) }, [taskId])
+  // Back on the board (a dispatch only moves todo→doing, so a blocked task must be un-parked first) and
+  // running, with `answer` handed to the run in its prompt.
+  const run = async (answer?: string) => {
+    if (busy) return
+    setBusy(true); setNote(null); setSent(null)
+    try {
+      if (blocked) {
+        const p = await api.patchTask(taskId, { status: 'todo' })
+        if (p.error) return setNote({ tone: 'warn', text: p.error })
+      }
+      const d = await api.dispatchTask(taskId, answer)
+      if (d.ok) setNote({ tone: 'ok', text: `@${agentId} is running it${answer ? ' with your reply' : ''}` })
+      else if (d.live) setNote({ tone: 'ok', text: `@${agentId} already has a session on it — your reply is in the discussion` })
+      else setNote({ tone: 'warn', text: `${blocked ? 'unblocked, but it' : 'it'} did not start — ${d.error || 'could not dispatch'}` })
+    } finally { setBusy(false); onChange() }
+  }
+  const send = async (mode: 'auto' | 'comment' = 'auto', preset?: string) => {
+    const t = (preset ?? text).trim(); if (!t || busy) return
+    const andRun = mode === 'auto' && runByDefault
+    setBusy(true); setNote(null)
+    let delivery: TaskDiscussionDelivery | undefined
     try {
       const r = await api.postTaskMessage(taskId, t)
-      setText(''); setMention(null)
+      if (r.error) return setNote({ tone: 'warn', text: r.error })
+      delivery = r.delivery
+      if (!preset) { setText(''); setMention(null) }
       setSent(r.delivery && r.delivery.status !== 'none' ? { delivery: r.delivery, body: t } : null)
       onChange()
     } finally { setBusy(false) }
+    if (andRun) return run(t)
+    // Stored, delivered to nobody: say so, and offer the run instead of leaving the silence to be read
+    // as "the agent is thinking".
+    if (canRun && (!delivery || delivery.status === 'none')) setNote({ tone: 'warn', text: `Saved — @${agentId} isn't running, so it hasn't read this.`, runWith: t })
+  }
+  const setStatus = async (status: 'todo' | 'cancelled') => {
+    if (busy) return
+    if (status === 'cancelled' && !window.confirm('Cancel this task? It leaves the board and no agent will pick it up.')) return
+    setBusy(true); setNote(null)
+    try {
+      const p = await api.patchTask(taskId, { status })
+      setNote(p.error ? { tone: 'warn', text: p.error } : { tone: 'ok', text: status === 'cancelled' ? 'cancelled' : 'back on the board' })
+    } finally { setBusy(false); onChange() }
   }
   // The human picked which live run the parked message was for.
   const deliverTo = async (sessionId: string) => {
@@ -14153,12 +14205,62 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
           )}
         </div>
       )}
+      {note && (
+        <div className={`mb-1.5 flex flex-wrap items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] ${note.tone === 'ok' ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-600' : 'border-amber-500/30 bg-amber-500/5 text-amber-600'}`}>
+          {note.tone === 'ok' ? <Check className="h-3 w-3 shrink-0" /> : <AlertTriangle className="h-3 w-3 shrink-0" />}
+          <span className="min-w-0 break-words">{note.text}</span>
+          {note.runWith && canRun && <Button size="xs" disabled={busy} onClick={() => void run(note.runWith)}><Play className="h-3 w-3" />Run @{agentId} now</Button>}
+          <button onClick={() => setNote(null)} className="ml-auto text-muted-foreground hover:text-foreground"><X className="h-3 w-3" /></button>
+        </div>
+      )}
       <div className="flex items-end gap-2">
-        <Textarea ref={taRef} value={text} onChange={onText} onKeyDown={onKey} rows={1} placeholder={liveRuns.length === 1 ? `Message the task — reaches @${liveRuns[0].agent} live…` : 'Message the task — type @ to mention an agent or teammate…'} className="min-h-9 text-[13px]" />
-        <Button size="sm" disabled={!text.trim() || busy} onClick={() => void send()}><Send className="h-3.5 w-3.5" /></Button>
+        <Textarea ref={taRef} value={text} onChange={onText} onKeyDown={onKey} rows={runByDefault ? 2 : 1} placeholder={liveRuns.length === 1 ? `Message the task — reaches @${liveRuns[0].agent} live…` : runByDefault ? `Answer @${agentId} — sending restarts it with your reply…` : 'Message the task — type @ to mention an agent or teammate…'} className="min-h-9 text-[13px]" />
+        {runByDefault ? (
+          <div className="flex shrink-0 flex-col items-stretch gap-1">
+            <Button size="sm" disabled={!text.trim() || busy} title={`Post your reply, put the task back on the board and start @${agentId} with it (⌘↵)`} onClick={() => void send()}><Play className="mr-1 h-3.5 w-3.5" />Send &amp; run</Button>
+            <button type="button" disabled={!text.trim() || busy} title="Post to the discussion without starting the agent" onClick={() => void send('comment')} className="text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50">comment only</button>
+          </div>
+        ) : (
+          <Button size="sm" disabled={!text.trim() || busy} onClick={() => void send()}><Send className="h-3.5 w-3.5" /></Button>
+        )}
       </div>
     </div>
   )
+  // Why it stopped and the ways on, pinned above the conversation — the Inbox's blocked card, in the
+  // place a person actually lands when they open the task. No answer box of its own: the composer below
+  // IS the answer box, so there is one place to type.
+  const waiting = task?.blockedOn === 'human' ? 'waiting on you' : task?.blockedOn === 'agent' ? 'waiting on an agent' : task?.blockedOn === 'external' ? 'waiting on something outside' : ''
+  const blockBanner = blocked && task ? (
+    <div className="mb-2 rounded-lg border border-amber-300 bg-amber-50/40 px-3 py-2.5 dark:border-amber-500/30 dark:bg-amber-500/5">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-500">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+        Blocked{waiting ? ` — ${waiting}` : ''}
+        {agentId && <span className="font-normal text-muted-foreground">· @{agentId} stopped here</span>}
+      </div>
+      {block?.reason
+        ? <div className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-line break-words text-xs leading-relaxed text-foreground"><InlineLinks text={block.reason} /></div>
+        : <div className="mt-1.5 text-[11px] italic text-muted-foreground">The agent left no reason — the discussion below shows what it was doing.</div>}
+      {liveRuns.length > 0 ? (
+        <div className="mt-2 text-[11px] text-emerald-600">Its session is still live — reply below and it goes straight to @{liveRuns[0].agent}.</div>
+      ) : (
+        <>
+          {block?.options?.length ? (
+            <div className="mt-2 flex flex-col gap-1">
+              {block.options.map((o) => (
+                <Button key={o} size="sm" variant="outline" className="h-auto w-full justify-start whitespace-normal px-2 py-1 text-left text-xs font-normal" disabled={busy} title={canRun ? `Answer with this and restart @${agentId}` : 'Post this as your answer'} onClick={() => void send('auto', o)}>{o}</Button>
+              ))}
+            </div>
+          ) : null}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {canRun && <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Nothing to add — put it back on the board and start @${agentId} now`} onClick={() => void run()}><Play className="mr-1 h-3 w-3" />Unblock &amp; run</Button>}
+            <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} title="Put it back in To-do without starting a session now" onClick={() => void setStatus('todo')}><Check className="mr-1 h-3 w-3" />Unblock</Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} onClick={() => void setStatus('cancelled')}>Cancel task</Button>
+            {runByDefault && <span className="text-[11px] text-muted-foreground">…or reply below — sending restarts @{agentId} with your answer.</span>}
+          </div>
+        </>
+      )}
+    </div>
+  ) : null
   const legend = (
     <div className="flex items-center gap-1.5 rounded-md bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-600 ring-1 ring-inset ring-sky-500/25">
       <Bell className="h-3 w-3 shrink-0" /> Quiet by default — only <b className="font-semibold">@mentions</b> &amp; status changes reach an Inbox or DM.
@@ -14170,6 +14272,7 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
     return (
       <div className="flex h-full min-h-0 flex-col">
         <div className="shrink-0 pb-2">{legend}</div>
+        {blockBanner && <div className="shrink-0">{blockBanner}</div>}
         <div className="min-h-0 flex-1 overflow-y-auto pr-1">{list}</div>
         <div className="shrink-0 border-t pt-2.5">{composer}</div>
       </div>
@@ -14183,6 +14286,7 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
         {unread > 0 && <span className="rounded-full bg-sky-500 px-1.5 text-[10px] font-semibold text-white">{unread} new</span>}
       </div>
       <div className="mb-2">{legend}</div>
+      {blockBanner}
       {list}
       <div className="mt-2">{composer}</div>
     </div>

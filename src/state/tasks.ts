@@ -716,9 +716,12 @@ export class TaskStore {
    * used to carry only the title, which is the one thing the reader already knows; the agent's own
    * explanation of what it is waiting for was sitting right here in the event log, unread.
    */
-  lastComment(id: string): string | undefined {
+  lastComment(id: string, opts: { agentOnly?: boolean } = {}): string | undefined {
+    // `agentOnly` — the delegate's own last word, skipping what a human typed since. The task room shows
+    // it as "why this is blocked", and a person's reply to the block is not the reason for it.
     const r = this.db
       .prepare(`SELECT body FROM task_events WHERE task_id = ? AND kind = 'comment' AND body IS NOT NULL AND body != ''
+                 ${opts.agentOnly ? "AND author LIKE 'agent:%'" : ''}
                  ORDER BY created_at DESC, rowid DESC LIMIT 1`)
       .get<{ body: string }>(id);
     return r?.body ?? undefined;
