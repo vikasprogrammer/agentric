@@ -66,7 +66,7 @@ const ASK_DEADLINE_MAX_H = 168;
 import { type ChatArtifactRef, type ChatKbRef, type ChatAppRef } from './edge/conversation';
 import { summarizeConversation } from './edge/summarize';
 import { artifactThumb } from './edge/artifact-thumbs';
-import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle } from './edge/automations';
+import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
 import { workContextFor } from './edge/work-context';
 import { automationEditBase, buildAutomationEditBrief, planAutomationEdit, planAutomationLifecycle, agentAutomationView, editStateOf, EDITABLE_TYPES, LIFECYCLE_ACTIONS, type AutomationLifecycle } from './edge/automation-edit';
 import { chooseAgent, dispatch, routerBrain, routableAgents, addressedAgent, RouteDecision } from './edge/router';
@@ -5099,6 +5099,10 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       prs: new PrCache(os.db, os.tenant).hydrate(taskPrRefs(os.db, found.task.id, found.task)),
       discussion: tm.discussionTimeline(found.task.id), unread: tm.discussionUnread(found.task.id, me),
       choices: tm.taskMentionChoices(found.task.id),
+      // Why a BLOCKED task stopped, and the choices its ask offered — the same derivation the Inbox card
+      // uses (the question the run put to a person beats its last progress comment), so the task room can
+      // carry the unblock itself instead of sending the human to the Inbox or a status dropdown.
+      ...(found.task.status === 'blocked' ? { block: taskBlock(os, tm, found.task) } : {}),
     });
   }
   // The same PR list, but with the stale entries re-fetched from GitHub first (`?refresh=1` forces the
@@ -5345,7 +5349,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const agentId = (task.assignee || '').startsWith('agent:') ? task.assignee!.slice('agent:'.length) : '';
     if (!agentId) return sendJson(res, 400, { error: 'assign an agent before dispatching' });
     if (!os.team.canRun(me, agentId)) return sendJson(res, 403, { error: `you are not assigned to run "${agentId}"` });
-    const r = autos.dispatchTask(task.id, { guard: false, by: me.email }); // explicit human action — un-parks `blocked`
+    // `answer` — what the human said to unblock it, handed to the run IN ITS PROMPT. A resumed run is told
+    // only "continue where you left off"; without this the reply sits in the discussion until the agent
+    // thinks to call task_get, and a run that doesn't re-raises the very block it was just answered on.
+    const answer = String(((await readBody(req)) as { answer?: unknown }).answer ?? '').trim().slice(0, 4000);
+    const extra = answer
+      ? `${DISCUSSION_PREFIX} ${me.name || me.email}: ${answer}\n\nThat is the reply to what you were blocked on — act on it rather than asking again.`
+      : undefined;
+    const r = autos.dispatchTask(task.id, { guard: false, by: me.email, ...(extra ? { extra } : {}) }); // explicit human action — un-parks `blocked`
     // Refused because a run is already live (a second click, or the run that raised the block is still up):
     // hand back THAT session so the console can offer "open it" instead of a dead-end error.
     const live = r.ok ? undefined : tm.liveTaskRuns([task.id])[task.id];
@@ -9984,6 +9995,15 @@ function mime(file: string): string {
   };
   return map[e] || 'application/octet-stream';
 }
+/** Why a blocked task stopped + the one-click choices its ask offered — mirrors `notifyTaskEvent`'s
+ *  derivation for the Inbox card, except the fallback comment is the AGENT's own (a human's reply typed
+ *  since the block is an answer to the reason, not the reason). */
+function taskBlock(os: AgentOS, tm: TerminalManager, t: Task): { reason?: string; options?: string[] } {
+  const ask = t.blockedOn === 'human' ? tm.taskAsk(t.id) : undefined;
+  const reason = ask?.prompt ?? os.tasks.lastComment(t.id, { agentOnly: true });
+  return { ...(reason ? { reason } : {}), ...(ask?.options?.length ? { options: ask.options } : {}) };
+}
+
 function readBody(req: http.IncomingMessage): Promise<Record<string, any>> {
   return new Promise((resolve) => {
     let raw = '';

@@ -919,6 +919,9 @@ export interface TaskRun {
 export interface TaskWorkers {
   agents: { id: string; runs: number; alive: boolean }[]
 }
+/** Why a `blocked` task stopped (the run's ask, else the agent's last comment) and the choices that ask
+ *  offered. Present on the task detail payload only while the task is blocked. */
+export interface TaskBlock { reason?: string; options?: string[] }
 /** What happened to a plain discussion message beyond being stored — whether it REACHED the run working
  *  the task. `choose` = more than one live run, so nothing was delivered until the human picks one. */
 export interface TaskDiscussionDelivery {
@@ -2391,7 +2394,7 @@ export const api = {
 
   tasks: (q = '', status = '', archived = false) => call<{ tasks: Task[]; counts: Record<TaskStatus, number>; archivedCount?: number; prCounts?: Record<string, TaskPrSummary>; agents: string[]; discussions?: Record<string, TaskDiscussionSummary>; workers?: Record<string, TaskWorkers> }>('GET', `/api/tasks?q=${encodeURIComponent(q)}${status ? `&status=${status}` : ''}${archived ? '&archived=1' : ''}`),
   restoreTask: (id: string) => call<{ ok?: boolean; task?: Task; error?: string }>('POST', `/api/tasks/${id}/restore`),
-  task: (id: string) => call<{ task?: Task; events?: TaskEvent[]; attachments?: TaskAttachment[]; dependents?: string[]; children?: TaskChild[]; runs?: TaskRun[]; prs?: TaskPr[]; discussion?: TaskTimelineEntry[]; unread?: number; choices?: { id: string; agentId: string; message: string }[]; error?: string }>('GET', `/api/tasks/${id}`),
+  task: (id: string) => call<{ task?: Task; events?: TaskEvent[]; attachments?: TaskAttachment[]; dependents?: string[]; children?: TaskChild[]; runs?: TaskRun[]; prs?: TaskPr[]; discussion?: TaskTimelineEntry[]; unread?: number; choices?: { id: string; agentId: string; message: string }[]; block?: TaskBlock; error?: string }>('GET', `/api/tasks/${id}`),
   /** The task's PRs with their status refreshed from GitHub (stale-only unless `refresh`). Separate from
    *  the detail payload because it makes network calls — the detail's `prs` render instantly from cache. */
   taskPrs: (id: string, refresh?: boolean) => call<{ prs?: TaskPr[]; summary?: TaskPrSummary; error?: string }>('GET', `/api/tasks/${id}/prs${refresh ? '?refresh=1' : ''}`),
@@ -2406,7 +2409,7 @@ export const api = {
   addTask: (b: AddTaskReq) => call<{ ok: boolean; task?: Task; error?: string }>('POST', '/api/tasks', b),
   patchTask: (id: string, b: { title?: string; body?: string; status?: TaskStatus; assignee?: string | null; priority?: number; labels?: string[]; mode?: 'headless' | 'interactive'; goalId?: string | null; betId?: string | null; criteria?: string | null; dependsOn?: string[]; dueAt?: number | null; note?: string }) => call<{ ok: boolean; task?: Task; error?: string }>('PATCH', `/api/tasks/${id}`, b),
   commentTask: (id: string, body: string) => call<{ ok: boolean; task?: Task; error?: string }>('POST', `/api/tasks/${id}/comment`, { body }),
-  dispatchTask: (id: string) => call<{ ok: boolean; sessionId?: string; error?: string; /** refused: this session is already working the task */ live?: boolean }>('POST', `/api/tasks/${id}/dispatch`),
+  dispatchTask: (id: string, answer?: string) => call<{ ok: boolean; sessionId?: string; error?: string; /** refused: this session is already working the task */ live?: boolean }>('POST', `/api/tasks/${id}/dispatch`, answer ? { answer } : {}),
   /** Accept (→ todo) or dismiss (→ cancelled) agent-proposed tasks: by `ids`, or every task on one Inbox card (`messageId`). */
   decideTaskProposals: (b: { ids?: string[]; messageId?: string; action: 'accept' | 'dismiss' | 'assign'; assignee?: string | null; run?: boolean }) => call<{ ok: boolean; decided?: string[]; reassigned?: string[]; denied?: number; dispatched?: Array<{ id: string; sessionId?: string; error?: string }>; error?: string }>('POST', '/api/tasks/proposals/decide', b),
   /** What agents put in the commits + PRs they author: the Agentric session link + the runtime's own AI

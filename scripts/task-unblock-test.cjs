@@ -176,6 +176,15 @@ const cards = (taskId) => aos.db.prepare("SELECT id, title, status, args FROM me
   assert(/Which region should the failover live in\?/.test(aos.tasks.lastComment(t6.id) ?? ''), 'a question cancelled at session end is filed onto its blocked task');
   assert(aos.db.prepare("SELECT status FROM questions WHERE run_id = ?").get(ses6).status === 'cancelled', 'the question itself is still cancelled (nobody can answer a dead pane)');
 
+  console.log('\n\x1b[1mD. the task room names the AGENT\'s reason, not the human\'s reply to it\x1b[0m');
+  // The room's blocked banner reads `lastComment(id, { agentOnly })`: a person who replied but hasn't
+  // restarted the task yet must still see WHY it stopped, not their own words under "blocked".
+  const t7 = mkTask({ title: 'needs a merge' });
+  block(t7.id, undefined, 'Fix is in PR #12, needs review and merge.');
+  aos.tasks.update(t7.id, { note: 'merged, carry on', by: owner.id });
+  assert(aos.tasks.lastComment(t7.id) === 'merged, carry on', 'the plain last comment is the newest one, whoever wrote it');
+  assert(aos.tasks.lastComment(t7.id, { agentOnly: true }) === 'Fix is in PR #12, needs review and merge.', 'agentOnly skips the human reply and keeps the block reason');
+
   console.log(`\n${fail === 0 ? '\x1b[32m' : '\x1b[31m'}${pass} passed, ${fail} failed\x1b[0m`);
   fs.rmSync(HOME, { recursive: true, force: true });
   process.exit(fail === 0 ? 0 : 1);
