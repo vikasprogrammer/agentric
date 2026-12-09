@@ -185,8 +185,19 @@ only place a typo is caught. Pinned by `scripts/slack-content-filter-test.cjs`.
 | Tool | Exposed when | Does |
 |---|---|---|
 | `slack_reply` | `SLACK_REPLY=1` (Slack-triggered session) | replies on the bound thread — no channel id passed |
+| `slack_react` | `SLACK_REPLY=1` | adds/removes an emoji on the message that **started** the bound thread (👀 working → ✅ done) |
 | `slack_send` | `SLACK_EGRESS=1` (Slack configured) | posts to **any** channel by id or name, auto-joining public channels; `thread_ts` replies inside a thread |
 | `slack_dm` | `SLACK_EGRESS=1` | DMs **any** person by Slack user id or email |
+
+**Reactions (`slack_react`).** Marks the thread's ROOT message — the human's original message, so a
+busy channel shows what's picked up / done without opening any thread. The target is the `slack_threads`
+binding's `thread_ts` (`thread_ts ?? ts` at ingress), so an agent can only mark the conversation it was
+triggered from. Accepts a shortcode with or without colons, the character itself, or an alias
+(`check`/`done`, `working`); `already_reacted` / `no_reaction` count as success. Needs the
+**`reactions:write`** bot scope — in the manifest since this release; an older app gets `missing_scope
+(needed: reactions:write)` back as an add-and-reinstall instruction. One caveat: a run started by the
+`/agentric` slash command is re-bound to the bot's ack (the thread root there), so its reactions land on
+that ack.
 
 **A reply under a post the agent made itself (v0.482.1).** A run that opened a thread with `slack_send`
 was never launched with `slack_reply`. When a human replied there and the run was still alive, the text

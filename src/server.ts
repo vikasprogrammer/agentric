@@ -1957,6 +1957,20 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const out = await discord.reply(session, String(b.text || ''));
     return sendJson(res, out.ok ? 200 : 400, out.ok ? { ok: true } : { ok: false, error: out.error });
   }
+  // native chat reactions: mark the message that started the session's thread (👀 → ✅). Target comes
+  // from the same server-side binding as slack/reply + discord/reply — the agent sends only the emoji.
+  if (method === 'POST' && (p === '/api/agent/slack/react' || p === '/api/agent/discord/react')) {
+    const b = await readBody(req);
+    const session = String(b.session || '');
+    if (!tm.hasSession(session)) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    const onSlack = p === '/api/agent/slack/react';
+    if (onSlack ? !slack : !discord) return sendJson(res, 503, { error: `${onSlack ? 'slack' : 'discord'} not available` });
+    const out = onSlack
+      ? await slack!.react(session, String(b.emoji || ''), b.remove === true)
+      : await discord!.react(session, String(b.emoji || ''), b.remove === true);
+    return sendJson(res, out.ok ? 200 : 400, out);
+  }
   // native Telegram egress: the analogue of discord/reply. Chat/thread/message come from the server-side
   // binding (telegram_threads) — the agent only sends text.
   if (method === 'POST' && p === '/api/agent/telegram/reply') {

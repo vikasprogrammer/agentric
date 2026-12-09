@@ -107,6 +107,47 @@ export async function postMessage(
   }
 }
 
+/**
+ * Add (or remove) the bot's own emoji reaction on a message. `emoji` is a unicode character or a custom
+ * emoji's `name:id` (see `normalizeReaction`) — Discord does not resolve shortcodes. PUT and DELETE are
+ * both idempotent on Discord's side (204 whether or not the reaction was already there). Needs the bot's
+ * Add Reactions + Read Message History permissions in that channel.
+ */
+export async function setReaction(
+  botToken: string,
+  channelId: string,
+  messageId: string,
+  emoji: string,
+  remove = false,
+): Promise<{ ok: true } | { error: string }> {
+  if (!botToken) return { error: 'no Discord bot token' };
+  try {
+    const url = `${DISCORD_API}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}` +
+      `/reactions/${encodeURIComponent(emoji)}/@me`;
+    const res = await fetch(url, { method: remove ? 'DELETE' : 'PUT', headers: { authorization: `Bot ${botToken}` } });
+    if (res.ok) return { ok: true };
+    const j: any = await res.json().catch(() => ({}));
+    return { error: String(j?.message || `${remove ? 'DELETE' : 'PUT'} reaction failed (${res.status})`) };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'reaction failed' };
+  }
+}
+
+/** A channel's parent — for a thread, the channel it was started in (`parent_id`); '' otherwise. A
+ *  thread started from a message shares that message's id, so `(parent, threadId)` addresses the
+ *  thread's starter message, which lives in the PARENT channel, not inside the thread. */
+export async function fetchChannelParent(botToken: string, channelId: string): Promise<{ parent: string } | { error: string }> {
+  if (!botToken) return { error: 'no Discord bot token' };
+  try {
+    const res = await fetch(`${DISCORD_API}/channels/${encodeURIComponent(channelId)}`, { headers: { authorization: `Bot ${botToken}` } });
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok) return { error: String(j?.message || `GET channel failed (${res.status})`) };
+    return { parent: j?.parent_id ? String(j.parent_id) : '' };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'GET channel failed' };
+  }
+}
+
 /** Open (or fetch) the DM channel with a Discord user, returning its channel id to post into. Used to
  *  DM an approver a notification. Returns `{ error }` (never throws). */
 export async function openDmChannel(botToken: string, userId: string): Promise<{ channel: string } | { error: string }> {

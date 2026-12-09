@@ -8,6 +8,19 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.505.0] - 2026-12-09
+### Added
+- **Agents can react on the message that started a chat thread.** New `slack_react` / `discord_react`
+  agent tools, offered alongside `slack_reply` / `discord_reply`, add or remove an emoji on the ORIGINAL
+  message — the thread root on Slack, the triggering message on Discord (a guild thread resolves to its
+  starter message in the parent channel). The target comes from the session's server-side binding, so an
+  agent can only mark the conversation it was triggered from; add/remove are idempotent, every call is
+  audited (`slack.react` / `discord.react`), and one table maps names ↔ characters because Slack wants
+  `white_check_mark` and Discord wants ✅. The Slack manifest gains **`reactions:write`** — an existing
+  app needs it added and reinstalled, and until then the tool says exactly that. Pinned by
+  `scripts/chat-react-test.cjs`.
+  **For users:** an agent working on your Slack or Discord message can now mark it 👀 while it works and ✅ when it's done, so you can see what's handled without opening the thread.
+
 ## [0.504.0] - 2026-12-08
 ### Added
 - **A blocked task can be answered and restarted from its own page.** Opening a blocked task used to mean

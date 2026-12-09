@@ -63,6 +63,40 @@ export async function postMessage(
 }
 
 /**
+ * Add (or remove) an emoji reaction on a message — `reactions.add` / `reactions.remove`. `name` is a
+ * shortcode with no colons (see `normalizeReaction`). Needs the **`reactions:write`** bot scope; an
+ * older app without it gets `missing_scope (needed: reactions:write)`, which `explainSlackError` turns
+ * into the add-and-reinstall instruction. Both calls are made idempotent here: reacting twice
+ * (`already_reacted`) or removing a reaction that isn't there (`no_reaction`) is success, because the
+ * agent's intent ("this message shows ✅") holds either way.
+ */
+export async function setReaction(
+  botToken: string,
+  channel: string,
+  timestamp: string,
+  name: string,
+  remove = false,
+): Promise<{ ok: true } | { error: string }> {
+  if (!botToken) return { error: 'no Slack bot token' };
+  const method = remove ? 'reactions.remove' : 'reactions.add';
+  try {
+    const res = await fetch(`${SLACK_API}/${method}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${botToken}`, 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ channel, timestamp, name }),
+    });
+    const j: any = await res.json().catch(() => ({}));
+    if (j?.ok) return { ok: true };
+    const code = String(j?.error || `${method} failed (${res.status})`);
+    if (code === 'already_reacted' || code === 'no_reaction') return { ok: true };
+    const needed = j?.needed ? ` (needed: ${j.needed})` : '';
+    return { error: code + needed };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : `${method} failed` };
+  }
+}
+
+/**
  * Turn a raw Slack API error into a one-line, ACTIONABLE hint an unattended agent can act on itself —
  * instead of stranding on a human. Derived from real fleet friction: a `compass` agent that produced a
  * report but hit `missing_scope`/`not_in_channel` posting to a private channel had no recourse but to
@@ -84,6 +118,13 @@ export function explainSlackError(error: string, channelRef?: string): string {
         `may need to be invited to a private channel first.`;
     case 'is_archived':
       return `${error} — channel${where} is archived; pick a live channel.`;
+    case 'invalid_name':
+      return `${error} — Slack has no emoji by that name. Use a shortcode without colons, e.g. ` +
+        `\`white_check_mark\`, \`eyes\`, \`x\`, \`hourglass_flowing_sand\`.`;
+    case 'message_not_found':
+      return `${error} — the message is gone (deleted) or the bot can't see it.`;
+    case 'too_many_reactions':
+      return `${error} — that message already carries Slack's maximum number of reactions.`;
     case 'restricted_action':
     case 'cant_post_message':
       return `${error} — workspace policy blocks the bot from posting${where}. Escalate to a human.`;
