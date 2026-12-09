@@ -9591,6 +9591,7 @@ const SLACK_MANIFEST_OBJ = {
         'mpim:history',
         'users:read', 'users:read.email',
         'files:read',
+        'reactions:write',
         'commands',
       ],
     },
@@ -21975,7 +21976,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
               className="font-mono text-xs"
             />
           </Field>
-          <Field label="Bot token" help="OAuth & Permissions → Bot User OAuth Token. Scopes: app_mentions:read, chat:write, commands, channels:read/join/history, groups:read/history, im:write/history, mpim:history, users:read, users:read.email, files:read (files:read is what lets an agent open a screenshot you paste).">
+          <Field label="Bot token" help="OAuth & Permissions → Bot User OAuth Token. Scopes: app_mentions:read, chat:write, commands, channels:read/join/history, groups:read/history, im:write/history, mpim:history, users:read, users:read.email, files:read, reactions:write (files:read is what lets an agent open a screenshot you paste; reactions:write lets it mark your message 👀/✅).">
             <Input
               type="password"
               value={botTok}

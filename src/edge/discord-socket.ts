@@ -22,7 +22,8 @@
 import { AgentOS } from '../kernel';
 import { Automations, chatAck, FreshStart } from './automations';
 import type { DmRef } from '../terminal';
-import { DiscordFileRef, GATEWAY_INTENTS, OP, downloadDiscordFile, getGatewayUrl, openDmChannel, parseDiscordMessage, postMessage, startThread } from '../connectors/discord';
+import { DiscordFileRef, GATEWAY_INTENTS, OP, downloadDiscordFile, getGatewayUrl, openDmChannel, parseDiscordMessage, postMessage, startThread, setReaction, fetchChannelParent } from '../connectors/discord';
+import { normalizeReaction } from '../connectors/reactions';
 
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
@@ -485,6 +486,41 @@ export class DiscordSocket {
     this.autos.noteDiscordMessage(sessionId, row.channel, res.id);
     this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'discord', type: 'discord.reply', data: { channel: row.channel, id: res.id, chars: body.length } });
     return { ok: true };
+  }
+
+  /**
+   * Native egress: put (or take off) the bot's emoji reaction on the message that STARTED this session —
+   * the analogue of `SlackSocket.react`, bound the same way (`discord_threads`; the agent never names a
+   * message). Two binding shapes reach here: a DM / thread-less channel binds `(channel, message_id)` —
+   * the message itself; a guild @mention binds the THREAD we branched off the user's message with a blank
+   * `message_id`, and since a thread started from a message shares that message's id while the message
+   * lives in the PARENT channel, the target is `(parent_id, threadId)`. Audited `discord.react`.
+   */
+  async react(sessionId: string, emoji: string, remove = false): Promise<{ ok: true; emoji: string } | { ok: false; error: string }> {
+    const row = this.os.db
+      .prepare('SELECT channel, message_id FROM discord_threads WHERE session_id = ?')
+      .get<{ channel: string; message_id: string }>(sessionId);
+    if (!row) return { ok: false, error: 'no Discord channel bound to this session' };
+    const e = normalizeReaction(emoji);
+    if (!e) return { ok: false, error: 'emoji is required (e.g. "✅", "👀")' };
+    if (!e.discord) return { ok: false, error: `Discord reactions need the emoji itself (e.g. "✅", "👀") or a custom emoji's name:id — "${emoji}" isn't one I can map.` };
+    const token = this.os.settings.discordBotToken();
+    let channel = row.channel;
+    let message = row.message_id;
+    if (!message) {
+      const p = await fetchChannelParent(token, row.channel);
+      if ('error' in p) return { ok: false, error: p.error };
+      if (!p.parent) return { ok: false, error: 'this session has no Discord message to react to' };
+      channel = p.parent;
+      message = row.channel;
+    }
+    const res = await setReaction(token, channel, message, e.discord, remove);
+    if ('error' in res) {
+      this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'discord', type: 'discord.react.failed', data: { channel, message, emoji: e.discord, remove, error: res.error } });
+      return { ok: false, error: res.error };
+    }
+    this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'discord', type: 'discord.react', data: { channel, message, emoji: e.discord, remove } });
+    return { ok: true, emoji: e.discord };
   }
 
   /**

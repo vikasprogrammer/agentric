@@ -17,7 +17,8 @@
 import { AgentOS } from '../kernel';
 import { Automations, chatAck, FreshStart } from './automations';
 import type { DmRef } from '../terminal';
-import { downloadSlackFile, explainSlackError, fetchThreadMessages, historyScopeFor, threadReadWarning, joinChannel, lookupBotUserId, lookupChannelByName, lookupUserByEmail, lookupUserEmail, openDmChannel, openSocketConnection, parseSlackEvent, postMessage, SlackFileRef } from '../connectors/slack';
+import { downloadSlackFile, explainSlackError, fetchThreadMessages, historyScopeFor, threadReadWarning, joinChannel, lookupBotUserId, lookupChannelByName, lookupUserByEmail, lookupUserEmail, openDmChannel, openSocketConnection, parseSlackEvent, postMessage, setReaction, SlackFileRef } from '../connectors/slack';
+import { normalizeReaction } from '../connectors/reactions';
 
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
@@ -631,6 +632,37 @@ export class SlackSocket {
     this.autos.noteSlackThread(sessionId, row.channel, row.thread_ts || res.ts);
     this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'slack', type: 'slack.reply', data: { channel: row.channel, ts: res.ts, chars: body.length } });
     return { ok: true };
+  }
+
+  /**
+   * Native egress: put (or take off) an emoji reaction on the message that STARTED this session's
+   * thread — the human's original message, so the channel can see at a glance that it was picked up
+   * (👀), is in progress (⏳) or is done (✅) without opening the thread. Called by the server's
+   * `slack_react` agent endpoint (session-secret verified upstream). Like `reply`, the target comes from
+   * the `slack_threads` binding (`thread_ts` is the thread root: `thread_ts ?? ts` at ingress), so an
+   * agent can only ever mark the conversation it was triggered from. Audited `slack.react`.
+   */
+  async react(sessionId: string, emoji: string, remove = false): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+    const row = this.os.db
+      .prepare('SELECT channel, thread_ts FROM slack_threads WHERE session_id = ?')
+      .get<{ channel: string; thread_ts: string }>(sessionId);
+    if (!row) return { ok: false, error: 'no Slack thread bound to this session' };
+    if (!row.thread_ts) return { ok: false, error: 'this session has no Slack message to react to' };
+    const e = normalizeReaction(emoji);
+    if (!e) return { ok: false, error: 'emoji is required (e.g. "white_check_mark", "eyes")' };
+    if (!e.slack) return { ok: false, error: `Slack reactions take an emoji NAME, not "${emoji}" — e.g. "white_check_mark", "eyes", "x".` };
+    const token = this.os.settings.slackBotToken();
+    let res = await setReaction(token, row.channel, row.thread_ts, e.slack, remove);
+    if ('error' in res && res.error.startsWith('not_in_channel')) {
+      await joinChannel(token, row.channel);
+      res = await setReaction(token, row.channel, row.thread_ts, e.slack, remove);
+    }
+    if ('error' in res) {
+      this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'slack', type: 'slack.react.failed', data: { channel: row.channel, ts: row.thread_ts, emoji: e.slack, remove, error: res.error } });
+      return { ok: false, error: explainSlackError(res.error, row.channel) };
+    }
+    this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'slack', type: 'slack.react', data: { channel: row.channel, ts: row.thread_ts, emoji: e.slack, remove } });
+    return { ok: true, name: e.slack };
   }
 
   /**

@@ -122,6 +122,7 @@ message older than the index, keeps the recipient-keyed newest-first behaviour. 
 | Tool | Exposed when | Does |
 |---|---|---|
 | `discord_reply` | `DISCORD_REPLY=1` (Discord-triggered session) | replies in the bound thread/channel |
+| `discord_react` | `DISCORD_REPLY=1` | adds/removes the bot's emoji on the message that triggered the run (👀 → ✅). A guild @mention binds the THREAD with a blank `message_id`; a thread shares its starter message's id but that message lives in the parent channel, so the target is `(parent_id, threadId)` (one `GET /channels/:id`). Needs Add Reactions in that channel |
 | `discord_send` | `DISCORD_EGRESS=1` (Discord configured) | posts to any channel by id |
 | `discord_dm` | `DISCORD_EGRESS=1` | DMs any person by Discord user id |
 

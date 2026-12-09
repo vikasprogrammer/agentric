@@ -1499,7 +1499,8 @@ export class Automations {
       attachmentNote(event.files) +
       threadNote(event.history, event.historyError) + `\n` +
       `When you're done, call the \`slack_reply\` tool with your answer — it posts back to this exact ` +
-      `Slack thread (you don't need a channel id). Keep it concise.\n\n` +
+      `Slack thread (you don't need a channel id). Keep it concise. \`slack_react\` marks the message ` +
+      `that started the thread (e.g. \`eyes\` while working, \`white_check_mark\` when done).\n\n` +
       `Event payload:\n${JSON.stringify(event.raw, null, 2).slice(0, MAX_PAYLOAD_CHARS)}`;
     for (const a of this.list()) {
       if (!a.enabled || a.type !== 'slack') continue;
@@ -2374,7 +2375,8 @@ export class Automations {
       `Message:\n${event.text}\n` +
       attachmentNote(event.files) + `\n` +
       `When you're done, call the \`discord_reply\` tool with your answer — it posts back to this exact ` +
-      `Discord channel as a reply (you don't need a channel id). Keep it concise.\n\n` +
+      `Discord channel as a reply (you don't need a channel id). Keep it concise. \`discord_react\` marks ` +
+      `the message that triggered you (e.g. 👀 while working, ✅ when done).\n\n` +
       `Event payload:\n${JSON.stringify(event.raw, null, 2).slice(0, MAX_PAYLOAD_CHARS)}`;
     for (const a of this.list()) {
       if (!a.enabled || a.type !== 'discord') continue;

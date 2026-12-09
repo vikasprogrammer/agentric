@@ -395,7 +395,7 @@ Key modules:
   upgraded store, the self-learning loop keeps working. The `sqlite` backend IS the table (no wrap).
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
   **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 75 always-on tools
-  + 13 conditional (chat-reply / egress / media / multi-org `github_token`, each exposed only when its
+  + 15 conditional (chat-reply / chat-react / egress / media / multi-org `github_token`, each exposed only when its
   env flag is set; full list in `docs/agent-mcp-tools.md`). Memory: `recall`/`remember`/`revise`/`forget` (recall returns each memory's id, the
   handle for revise/forget). Episodic self-query (the run-history companion to semantic memory):
   `session_history` searches past sessions — with a `query`, ranked FTS5/bm25 over each run's title/task/

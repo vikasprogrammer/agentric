@@ -6387,12 +6387,14 @@ export class TerminalManager {
     if (this.os.settings.slackConfigured())
       chatLines.push(
         '- **Slack** is native — use `slack_send` (any channel), `slack_dm` (any person), and ' +
-          '`slack_reply` (the thread that triggered you). Do NOT use a Composio Slack action for this.',
+          '`slack_reply` (the thread that triggered you) — plus `slack_react` to mark the message that ' +
+          'started that thread (👀 working, ✅ done). Do NOT use a Composio Slack action for this.',
       );
     if (this.os.settings.discordConfigured())
       chatLines.push(
         '- **Discord** is native — use `discord_send` (any channel), `discord_dm` (any person), and ' +
-          '`discord_reply` (the message that triggered you). Do NOT use a Composio Discord action for this.',
+          '`discord_reply` (the message that triggered you) — plus `discord_react` to mark that message ' +
+          '(👀 working, ✅ done). Do NOT use a Composio Discord action for this.',
       );
     const messaging = chatLines.length
       ? '# Messaging — use the native integration first\n\n' +

@@ -120,6 +120,35 @@ const DISCORD_REPLY_TOOL = {
   },
 };
 
+// Chat reaction tools — offered alongside the reply tool (same bound thread). They mark the message
+// that STARTED the conversation, so the channel can see 👀 / ⏳ / ✅ at a glance without opening the
+// thread. The server resolves the message from the binding; the agent names only the emoji.
+const REACT_PROPS = {
+  emoji: { type: 'string', description: 'The emoji. A name ("white_check_mark", "eyes", "hourglass_flowing_sand", "x", "warning") or the character itself ("✅", "👀"). Aliases: "check"/"done" = ✅, "working" = ⏳.' },
+  remove: { type: 'boolean', description: 'true = take this reaction OFF instead of adding it (e.g. remove "eyes" when you add "white_check_mark").' },
+};
+const REACT_HOW =
+  'A good pattern: "eyes" when you start, "white_check_mark" when you are done (and remove "eyes"), ' +
+  '"x" or "warning" if you could not finish. A reaction is a status marker, not a reply — still post ' +
+  'your actual answer with the reply tool. Safe to repeat: adding an existing reaction or removing a ' +
+  'missing one is a no-op.';
+
+const SLACK_REACT_TOOL = {
+  name: 'slack_react',
+  description:
+    'Add (or remove) an emoji reaction on the Slack message that started this thread — the original ' +
+    'message that triggered you. You do NOT pass a channel or message id. ' + REACT_HOW,
+  inputSchema: { type: 'object', properties: REACT_PROPS, required: ['emoji'] },
+};
+
+const DISCORD_REACT_TOOL = {
+  name: 'discord_react',
+  description:
+    'Add (or remove) an emoji reaction on the Discord message that started this conversation — the ' +
+    'original message that triggered you. You do NOT pass a channel or message id. ' + REACT_HOW,
+  inputSchema: { type: 'object', properties: REACT_PROPS, required: ['emoji'] },
+};
+
 // Native Telegram reply tool — the exact analogue of discord_reply, offered only for Telegram-triggered
 // sessions (TELEGRAM_REPLY=1), which have a chat bound server-side.
 const TELEGRAM_REPLY = process.env.TELEGRAM_REPLY === '1';
@@ -2264,6 +2293,23 @@ async function discordReply(args: Record<string, unknown>): Promise<string> {
   return d.ok ? 'Posted to Discord.' : `Could not post to Discord: ${d.error ?? 'unknown error'}`;
 }
 
+async function chatReact(platform: 'slack' | 'discord', args: Record<string, unknown>): Promise<string> {
+  const emoji = String(args.emoji ?? '').trim();
+  if (!emoji) return 'Nothing to do (emoji is required).';
+  const remove = args.remove === true;
+  const res = await fetch(AOS_URL + `/api/agent/${platform}/react`, {
+    method: 'POST',
+    headers: H({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ session: SESSION, emoji, remove }),
+  });
+  const d = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; name?: string; emoji?: string };
+  const label = platform === 'slack' ? `:${d.name ?? emoji}:` : (d.emoji ?? emoji);
+  const where = platform === 'slack' ? 'Slack' : 'Discord';
+  return d.ok
+    ? `${remove ? 'Removed' : 'Added'} ${label} ${remove ? 'from' : 'on'} the original ${where} message.`
+    : `Could not react on ${where}: ${d.error ?? 'unknown error'}`;
+}
+
 async function telegramReply(args: Record<string, unknown>): Promise<string> {
   const text = String(args.text ?? '').trim();
   if (!text) return 'Nothing to post (text is required).';
@@ -4184,8 +4230,8 @@ async function handle(req: JsonRpc): Promise<void> {
     // session's own reply tool would break the path it was launched for.
     send({ jsonrpc: '2.0', id, result: { tools: [
       ...offered(TOOLS),
-      ...(SLACK_REPLY ? [SLACK_REPLY_TOOL] : []),
-      ...(DISCORD_REPLY ? [DISCORD_REPLY_TOOL] : []),
+      ...(SLACK_REPLY ? [SLACK_REPLY_TOOL, SLACK_REACT_TOOL] : []),
+      ...(DISCORD_REPLY ? [DISCORD_REPLY_TOOL, DISCORD_REACT_TOOL] : []),
       ...(TELEGRAM_REPLY ? [TELEGRAM_REPLY_TOOL] : []),
       ...(CLICKUP_REPLY ? [CLICKUP_REPLY_TOOL] : []),
       ...(ASK_ANSWER ? [ANSWER_TOOL] : []),
@@ -4241,6 +4287,8 @@ async function handle(req: JsonRpc): Promise<void> {
         : name === 'skill_request' ? await skillRequest(args)
         : name === 'slack_reply' ? await slackReply(args)
         : name === 'discord_reply' ? await discordReply(args)
+        : name === 'slack_react' ? await chatReact('slack', args)
+        : name === 'discord_react' ? await chatReact('discord', args)
         : name === 'telegram_reply' ? await telegramReply(args)
         : name === 'clickup_reply' ? await clickupReply(args)
         : name === 'slack_send' ? await slackSend(args)
