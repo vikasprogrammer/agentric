@@ -24,7 +24,8 @@ const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5'; // kept in sync with src/edg
 const SLACK_APP_TOKEN_KEY = 'slack_app_token'; // xapp-… (Socket Mode, connections:write)
 const SLACK_BOT_TOKEN_KEY = 'slack_bot_token'; // xoxb-… (chat.postMessage, users.info)
 const DISCORD_BOT_TOKEN_KEY = 'discord_bot_token'; // Bot … (Gateway connect + post messages)
-const TELEGRAM_BOT_TOKEN_KEY = 'telegram_bot_token'; // <botid>:<hash> from @BotFather (long-poll + post messages)
+const TELEGRAM_BOT_TOKEN_KEY = 'telegram_bot_token';
+const TELEGRAM_AGENT_BOTS_KEY = 'telegram_agent_bots'; // JSON array of vault keys, each holding one more bot's token // <botid>:<hash> from @BotFather (long-poll + post messages)
 const CLICKUP_TOKEN_KEY = 'clickup_api_token'; // pk_… (read task comments + post replies)
 const CLICKUP_WEBHOOK_KEY = 'clickup_webhook_secret'; // the ?key= that authenticates the inbound ClickUp Automation POST
 const GITHUB_CLIENT_ID_KEY = 'github_client_id'; // the company GitHub App / OAuth App client id (per-member OAuth)
@@ -330,6 +331,21 @@ export class SettingsStore {
   }
   setTelegramBotToken(token: string, by?: string): void {
     this.set(TELEGRAM_BOT_TOKEN_KEY, token.trim(), by);
+  }
+  /**
+   * Agent bots: more Telegram bots beyond the company one, each named by the VAULT key that holds its
+   * token (stored tenant-wide in Settings → Secrets). A brand bot a partner already talks to ("Salon King"
+   * in a supplier group) keeps its identity; the OS polls it and wakes the automations scoped to its chats.
+   * Only key NAMES live here — the token itself stays sealed in the vault.
+   */
+  telegramAgentBots(): string[] {
+    try {
+      const v = JSON.parse(this.getRow(TELEGRAM_AGENT_BOTS_KEY)?.value || '[]');
+      return Array.isArray(v) ? [...new Set(v.map((k) => String(k).trim()).filter(Boolean))] : [];
+    } catch { return []; }
+  }
+  setTelegramAgentBots(keys: string[], by?: string): void {
+    this.set(TELEGRAM_AGENT_BOTS_KEY, JSON.stringify([...new Set(keys.map((k) => k.trim()).filter(Boolean))]), by);
   }
 
   // ── native ClickUp (webhook ingress) ───────────────────────────────────────────

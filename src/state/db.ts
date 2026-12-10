@@ -1157,6 +1157,9 @@ function migrate(db: Db): void {
   addColumn(db, 'approvals', 'carried_at', 'INTEGER');
   addColumn(db, 'approvals', 'delivered_at', 'INTEGER');
   addColumn(db, 'approvals', 'consumed_at', 'INTEGER');
+  // Which Telegram bot a run's chat binding belongs to: '' = the company bot, else the vault key of an
+  // agent bot (Settings → Integrations → Telegram → Agent bots). telegram_reply answers as that bot.
+  addColumn(db, 'telegram_threads', 'bot', "TEXT NOT NULL DEFAULT ''");
   addColumn(db, 'approvals', 'action_key', 'TEXT');
   // The goal's METRIC — the number the goal is actually judged on. `target` (free text) stays as the
   // human caption; these give it a machine-readable counterpart so a goal can be reviewed on movement

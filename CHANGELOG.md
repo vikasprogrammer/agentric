@@ -8,6 +8,18 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.506.0] - 2026-12-10
+### Added
+- **Telegram chat watch + agent bots.** A `telegram` automation scoped to a group's chat id now hears every
+  message in that group, not just @mentions — unaddressed, no router, no ack; `when`/`unless` refine it and
+  are validated at save. A message while the watch's run is still going joins that run; after it ends the
+  next one starts fresh. Watched-chat messages queued during a restart (< 24 h) are processed; watches take
+  files up to 20 MB. **Agent bots**: Settings → Integrations → Telegram can name more bots by the vault key
+  holding each token; they serve watches only and `telegram_reply` answers as the bot the message came in
+  on (`telegram_threads.bot`). Group Privacy (which makes a watch silently deaf) is now detected and shown.
+  Replaces agents that poll `getUpdates` on a cron (one tenant: 343 hourly runs in 14 days, 96% empty).
+  **For admins:** a Telegram automation can now watch a whole group: put the group's chat id in its filter. A partner group that talks to its own bot works too: add that bot under Agent bots. [Open Integrations](#/connectors/creds)
+
 ## [0.505.0] - 2026-12-09
 ### Added
 - **Agents can react on the message that started a chat thread.** New `slack_react` / `discord_react`

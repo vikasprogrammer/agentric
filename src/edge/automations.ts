@@ -654,7 +654,11 @@ export class Automations {
       filter = (input.filter || '').trim(); // event type (mention/direct_message) or channel id; '' = any
       if (input.mode === undefined) mode = 'headless'; // event-driven runs are unattended by default
     } else if (input.type === 'telegram') {
-      filter = (input.filter || '').trim(); // event type (mention/direct_message) or chat id; '' = any
+      // `<scope> [when …] [unless …]`, the Slack grammar: scope is an event type (mention/direct_message)
+      // or a chat id ('' = any). A chat-id scope is ALSO a standing watch on that chat (fireTelegram).
+      filter = (input.filter || '').trim();
+      const badTelegram = validateFilter(filter);
+      if (badTelegram) throw new Error(badTelegram);
       if (input.mode === undefined) mode = 'headless'; // event-driven runs are unattended by default
     } else if (input.type === 'clickup') {
       filter = (input.filter || '').trim(); // task id to scope to; '' = any task
@@ -784,7 +788,7 @@ export class Automations {
         : a.type === 'composio'
           ? patch.filter.trim().toUpperCase()
           : patch.filter.trim();
-    if (a.type === 'webhook' || a.type === 'slack') {
+    if (a.type === 'webhook' || a.type === 'slack' || a.type === 'telegram') {
       const bad = validateFilter(nextFilter ?? undefined); // same save-time gate as add()
       if (bad) throw new Error(bad);
     }
@@ -843,7 +847,7 @@ export class Automations {
    * Spawn the automation's session. `guard: true` skips when the previous spawn is still alive —
    * the no-pile-ups rule for cron/webhook; "Run now" from the console passes guard: false.
    */
-  fire(a: Automation, opts: { guard: boolean; extra?: string; runAs?: string; mode?: ExecMode; slack?: { channel: string; threadTs: string }; discord?: { channel: string; messageId: string }; telegram?: { chat: string; messageThreadId?: string; messageId: string }; clickup?: { taskId: string; commentId: string }; resumeClaudeId?: string } = { guard: true }): FireResult {
+  fire(a: Automation, opts: { guard: boolean; extra?: string; runAs?: string; mode?: ExecMode; slack?: { channel: string; threadTs: string }; discord?: { channel: string; messageId: string }; telegram?: { chat: string; messageThreadId?: string; messageId: string; bot?: string }; clickup?: { taskId: string; commentId: string }; resumeClaudeId?: string } = { guard: true }): FireResult {
     if (opts.guard && a.lastSessionId && this.tm.reachable(a.lastSessionId)) {
       // An INTERACTIVE run keeps its pane after it finishes, so "pane alive" alone used to skip every
       // later occurrence until someone closed the tab. Close the previous run when nobody is using it;
@@ -1082,7 +1086,7 @@ export class Automations {
       runAs?: string;
       slack?: { channel: string; threadTs: string };
       discord?: { channel: string; messageId: string };
-      telegram?: { chat: string; messageThreadId?: string; messageId: string };
+      telegram?: { chat: string; messageThreadId?: string; messageId: string; bot?: string };
       clickup?: { taskId: string; commentId: string };
       title?: string;
       resident?: boolean;
@@ -1176,7 +1180,7 @@ export class Automations {
     fallbackAgent?: string;
     slack?: { channel: string; threadTs: string };
     discord?: { channel: string; messageId: string };
-    telegram?: { chat: string; messageThreadId?: string; messageId: string };
+    telegram?: { chat: string; messageThreadId?: string; messageId: string; bot?: string };
     clickup?: { taskId: string; commentId: string };
   }): Promise<{ sessions: string[]; agents: string[]; reply?: string }> {
     const sessions: string[] = [];
@@ -2413,33 +2417,59 @@ export class Automations {
    * (+ forum topic) and replies land there as a reply to the triggering message.
    */
   async fireTelegram(
-    event: { eventType: string; chat: string; messageThreadId: string; messageId: string; user: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[] },
+    event: { eventType: string; chat: string; messageThreadId: string; messageId: string; user: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[]; chatTitle?: string },
     runAsMember?: string,
-    opts: { fallbackAgent?: string; preface?: string } = {},
-  ): Promise<{ fired: number; sessions: string[]; agents: string[]; reply?: string }> {
+    opts: { fallbackAgent?: string; preface?: string; channelWatch?: boolean; router?: boolean; bot?: string; botLabel?: string } = {},
+  ): Promise<{ fired: number; sessions: string[]; agents: string[]; reply?: string; dropped?: string }> {
     const sessions: string[] = [];
     const agents: string[] = [];
-    const command = this.agentricCommand(event.text, 'telegram', runAsMember);
-    if (command !== null) return { fired: 0, sessions, agents, reply: command };
-    const bind = { chat: event.chat, messageThreadId: event.messageThreadId, messageId: event.messageId };
-    const extra = (opts.preface ?? '') +
-      `Triggered from Telegram by ${event.actorLabel} (${event.eventType}) in chat ${event.chat}.\n` +
-      `Message:\n${event.text}\n` +
-      attachmentNote(event.files) + `\n` +
-      `When you're done, call the \`telegram_reply\` tool with your answer — it posts back to this exact ` +
-      `Telegram chat as a reply (you don't need a chat id). Keep it concise.\n\n` +
+    let dropped: string | undefined;
+    // Helper commands answer on behalf of the bot — never on a watch, which exists to wake one automation.
+    if (!opts.channelWatch) {
+      const command = this.agentricCommand(event.text, 'telegram', runAsMember);
+      if (command !== null) return { fired: 0, sessions, agents, reply: command };
+    }
+    const bind = { chat: event.chat, messageThreadId: event.messageThreadId, messageId: event.messageId, bot: opts.bot || '' };
+    // What `when`/`unless` read: the raw Telegram message, with `text` = the mention-stripped body the
+    // agent is given (a photo's caption included) and `actor` = the resolved sender — same shape as Slack.
+    const raw = event.raw && typeof event.raw === 'object' ? (event.raw as Record<string, unknown>) : {};
+    const body = { ...raw, text: event.text, chat: event.chat, eventType: event.eventType, actor: event.actorLabel };
+    const where = event.chatTitle ? `"${event.chatTitle}" (chat ${event.chat})` : `chat ${event.chat}`;
+    const as = opts.botLabel ? ` as @${opts.botLabel}` : '';
+    const extra = (opts.preface ?? '') + (opts.channelWatch
+      ? `A message was posted in the Telegram ${where}, which you watch. Nobody addressed you: act on it ` +
+        `only if it is yours to act on, and otherwise end the run without replying.\n` +
+        `From ${event.actorLabel}:\n${event.text || '(no text)'}\n` +
+        attachmentNote(event.files) + `\n` +
+        `To answer in the chat, call \`telegram_reply\` — it posts${as} as a reply to this message (no chat id ` +
+        `needed). Further messages in this chat while you are still running are typed into this session.\n\n`
+      : `Triggered from Telegram by ${event.actorLabel} (${event.eventType}) in ${where}.\n` +
+        `Message:\n${event.text}\n` +
+        attachmentNote(event.files) + `\n` +
+        `When you're done, call the \`telegram_reply\` tool with your answer — it posts back to this exact ` +
+        `Telegram chat${as} as a reply (you don't need a chat id). Keep it concise.\n\n`) +
       `Event payload:\n${JSON.stringify(event.raw, null, 2).slice(0, MAX_PAYLOAD_CHARS)}`;
     for (const a of this.list()) {
       if (!a.enabled || a.type !== 'telegram') continue;
-      const f = (a.filter || '').trim().toLowerCase();
-      if (f && f !== '*' && f !== event.eventType.toLowerCase() && f !== event.chat.toLowerCase()) continue;
+      const scope = chatScope(a.filter);
+      // A watch (unaddressed chat message, or anything an agent bot receives) wakes ONLY automations that
+      // name this exact chat: a blank / `*` / event-type scope subscribed to the mention-and-DM stream of
+      // the company bot, and must not start consuming every message in every group the bot sits in.
+      if (opts.channelWatch && (!scope || scope === '*' || scope !== event.chat.toLowerCase())) continue;
+      if (!matchesChatScope(scope, event.eventType, event.chat)) continue;
+      const verdict = evaluatePredicates(a.filter, body);
+      if (!verdict.ok) {
+        if (!dropped && verdict.reason === 'payload') dropped = verdict.predicate;
+        continue;
+      }
       const r = this.fire(a, { guard: false, extra, runAs: runAsMember, telegram: bind });
       if (r.ok) { sessions.push(r.sessionId); agents.push(a.agentId); }
     }
     // No specific automation matched → the shared chat front door (auto-route / disambiguate / help).
-    // Telegram threads are keyed by chat id (+ forum topic); a plain follow-up continues via continueTelegramThread.
+    // Never on a watch: that message was not addressed to us. Telegram threads are keyed by chat id (+
+    // forum topic); a plain follow-up continues via continueTelegramThread.
     let reply: string | undefined;
-    if (sessions.length === 0) {
+    if (sessions.length === 0 && !opts.channelWatch && opts.router !== false) {
       const r = await this.routeUnmatched({
         key: `telegram:${event.chat}:${event.messageThreadId}`,
         text: event.text,
@@ -2452,8 +2482,38 @@ export class Automations {
       agents.push(...r.agents);
       reply = r.reply;
     }
-    return { fired: sessions.length, sessions, agents, reply };
+    return { fired: sessions.length, sessions, agents, reply, dropped };
   }
+
+  /**
+   * Is any enabled `telegram` automation standing watch on this chat id (its filter's scope names the
+   * chat exactly)? The socket's cheap pre-check before an unaddressed group message — or anything an agent
+   * bot receives — is allowed past the "not for us" drop. A tenant with no chat-scoped automation keeps
+   * the old behaviour exactly.
+   */
+  watchesTelegramChat(chat: string): boolean {
+    const want = (chat || '').trim().toLowerCase();
+    if (!want) return false;
+    return this.list().some((a) => a.enabled && a.type === 'telegram' && chatScope(a.filter) === want);
+  }
+
+  /**
+   * First-claim-wins for a watched message. Two bots in one group (the company bot and an agent bot, both
+   * with Group Privacy off) each receive every message, and Telegram's message id is per CHAT, not per bot
+   * — so (chat, message id) names the same message in both pollers. Without this a watched chat with two
+   * bots fires the watch twice. Bounded: the oldest claims fall off.
+   */
+  claimTelegramWatch(chat: string, messageId: string): boolean {
+    const key = `${chat}:${messageId}`;
+    if (this.telegramWatchClaims.has(key)) return false;
+    this.telegramWatchClaims.add(key);
+    if (this.telegramWatchClaims.size > 2000) {
+      const first = this.telegramWatchClaims.values().next().value;
+      if (first !== undefined) this.telegramWatchClaims.delete(first);
+    }
+    return true;
+  }
+  private readonly telegramWatchClaims = new Set<string>();
 
   /**
    * Telegram thread continuity — the analogue of {@link continueDiscordThread}, keyed on the chat id (+
@@ -2466,9 +2526,14 @@ export class Automations {
   continueTelegramThread(
     event: { chat: string; messageThreadId: string; actorLabel: string; text: string; raw: unknown; files?: { name: string; data: Buffer }[]; addressed?: boolean },
     runAsMember?: string,
+    opts: { liveOnly?: boolean } = {},
   ): { status: 'delivered' | 'revived' | 'none' | 'fresh'; sessionId?: string; notice?: string; fresh?: FreshStart } {
     const bound = this.tm.sessionForTelegramThread(event.chat, event.messageThreadId);
     if (!bound || !bound.claudeSessionId) return { status: 'none' }; // unbound / unresumable → fresh spawn
+    // A watched chat (`liveOnly`): a message joins the run that is still going in that chat, and nothing
+    // else. Reviving the chat's last run instead would turn a busy group into one transcript that grows
+    // forever; a run that has ended means the next message starts the watch afresh.
+    if (opts.liveOnly && !this.tm.reachable(bound.sessionId)) return { status: 'none' };
     if (this.redirectsToOtherAgent(event.text, bound.agent)) return { status: 'none' };
     const runAs = runAsMember ?? bound.runAs;
     // A Telegram chat used to continue its last run FOREVER. Same rule as the DM lane — see
@@ -2493,6 +2558,7 @@ export class Automations {
       });
     };
     if (this.tm.deliverToResident(bound.sessionId, msg)) { emit('delivered'); return { status: 'delivered', sessionId: bound.sessionId, notice }; }
+    if (opts.liveOnly) return { status: 'none' };
     if (this.tm.reviveResident(bound.sessionId, msg, runAs)) { emit('revived'); return { status: 'revived', sessionId: bound.sessionId, notice }; }
     return { status: 'none' };
   }
