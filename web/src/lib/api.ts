@@ -1652,7 +1652,7 @@ export interface IntegrationsResp {
   /** Native Discord (Gateway) — whether the bot token is set; never the token. */
   discord: { botToken: boolean; configured: boolean }
   /** Native Telegram (long poll) — whether the bot token is set; never the token. */
-  telegram: { botToken: boolean; configured: boolean }
+  telegram: { botToken: boolean; configured: boolean; agentBots?: string[] }
   /** Native ClickUp (webhook) — token/secret set flags + the hook path (with key) to paste into a
    *  ClickUp Automation. `hookPath` is admin-only (it carries the inbound secret); '' until configured. */
   clickup: { token: boolean; hint: string; webhookSecret: boolean; configured: boolean; hookPath: string }
@@ -1707,8 +1707,20 @@ export interface SlackStatus {
 export type DiscordStatus = SlackStatus
 
 /** Live Telegram long-poll status — SlackStatus + the bot's @username. */
+export interface TelegramBotStatus {
+  key: string
+  configured: boolean
+  connected: boolean
+  username: string
+  /** false = @BotFather Group Privacy is ON: in a group the bot only hears @mentions, commands and replies, so a chat watch hears nothing. */
+  canReadAll?: boolean
+  lastError?: string
+}
 export interface TelegramStatus extends SlackStatus {
   username: string
+  canReadAll?: boolean
+  /** One per agent bot (Settings → Integrations → Telegram → Agent bots), each named by its vault key. */
+  agentBots?: TelegramBotStatus[]
 }
 
 export interface ComposioConnection {
@@ -2600,7 +2612,7 @@ export const api = {
     call<{ ok?: boolean; error?: string }>('POST', '/api/connections/requests/' + encodeURIComponent(id) + '/dismiss'),
   integrations: () => call<IntegrationsResp>('GET', '/api/settings/integrations'),
   atlasModels: () => call<{ configured: boolean; image: { id: string; label: string; priceUsd: number | null }[]; video: { id: string; label: string; priceUsd: number | null }[]; error?: string }>('GET', '/api/integrations/atlas/models'),
-  saveIntegrations: (body: { composioApiKey?: string; composioWebhookSecret?: string; slackAppToken?: string; slackBotToken?: string; discordBotToken?: string; telegramBotToken?: string; clickupToken?: string; clickupWebhookSecret?: string; githubClientId?: string; githubClientSecret?: string; githubAppId?: string; githubPrivateKey?: string; githubAppSlug?: string; openRouterKey?: string; atlasKey?: string; imageDefaultModel?: string; falKey?: string; videoDefaultModel?: string; anthropicApiKey?: string; anthropicModel?: string; chatRouter?: boolean; chatIdleTimeoutMin?: number; chatContinuity?: { enabled?: boolean; silentMin?: number; freshHours?: number; doneFreshHours?: number } }) => call<IntegrationsResp & { ok: boolean }>('PUT', '/api/settings/integrations', body),
+  saveIntegrations: (body: { composioApiKey?: string; composioWebhookSecret?: string; slackAppToken?: string; slackBotToken?: string; discordBotToken?: string; telegramBotToken?: string; telegramAgentBots?: string[]; clickupToken?: string; clickupWebhookSecret?: string; githubClientId?: string; githubClientSecret?: string; githubAppId?: string; githubPrivateKey?: string; githubAppSlug?: string; openRouterKey?: string; atlasKey?: string; imageDefaultModel?: string; falKey?: string; videoDefaultModel?: string; anthropicApiKey?: string; anthropicModel?: string; chatRouter?: boolean; chatIdleTimeoutMin?: number; chatContinuity?: { enabled?: boolean; silentMin?: number; freshHours?: number; doneFreshHours?: number } }) => call<IntegrationsResp & { ok: boolean }>('PUT', '/api/settings/integrations', body),
   // Per-member GitHub (user-to-server OAuth): each member links their OWN account so run-as sessions
   // push / open PRs as the actual human. `connect` returns the authorize URL to navigate to.
   githubMe: () => call<GithubMe>('GET', '/api/github/me'),

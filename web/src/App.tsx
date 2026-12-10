@@ -14735,7 +14735,7 @@ function triggerSummary(a: Automation): string {
     case 'webhook': return `Webhook · ${a.filter || 'any event'}`
     case 'slack': return `Slack · ${a.filter || 'any message'}`
     case 'discord': return `Discord · ${a.filter || 'any message'}`
-    case 'telegram': return `Telegram · ${a.filter || 'any message'}`
+    case 'telegram': return `Telegram · ${a.filter ? (/^-?\d+\b/.test(a.filter) ? `watching ${a.filter}` : a.filter) : 'any message'}`
     case 'composio': return `Composio · ${a.filter || 'any event'}`
     case 'clickup': return `ClickUp · ${a.filter || 'any task'}`
     case 'once': return 'One-shot'
@@ -15140,8 +15140,8 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
                     <Input value={filter} onChange={(e) => setFilter(e.target.value)} className="font-mono" placeholder="a task id  (blank = any task)" />
                   </Field>
                 ) : type === 'telegram' ? (
-                  <Field label="Trigger filter" help="Scope to an event type (mention / direct_message) or a chat id. Blank = any Telegram message the bot receives. Needs a bot token in Connections → Creds.">
-                    <Input value={filter} onChange={(e) => setFilter(e.target.value)} className="font-mono" placeholder="mention  ·  or a chat id  (blank = any)" />
+                  <Field label="Trigger filter" help="An event type (mention / direct_message) or a chat id, optionally followed by `when …` / `unless …`. Blank = any message addressed to the bot. A group's chat id makes it a WATCH: every message in that group wakes this automation, not just @mentions (the bot needs Group Privacy off). Works with an agent bot too.">
+                    <Input value={filter} onChange={(e) => setFilter(e.target.value)} className="font-mono" placeholder="mention  ·  -1001234567890 (watch a group)  ·  blank = any" />
                   </Field>
                 ) : (
                   <Field label="Trigger filter" help="Composio trigger slug to match — e.g. SLACK_DIRECT_MESSAGE_RECEIVED. Blank = any Composio event. Needs a webhook secret in Connections → Creds.">
@@ -21768,6 +21768,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
   const [discordTok, setDiscordTok] = useState('')
   const [discordAppId, setDiscordAppId] = useState('')
   const [telegramTok, setTelegramTok] = useState('')
+  const [agentBotKeys, setAgentBotKeys] = useState<string | null>(null) // null = untouched → show saved list
   const [clickupTok, setClickupTok] = useState('')
   const [busy, setBusy] = useState(false)
   const [hint, setHint] = useState('')
@@ -21775,7 +21776,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
   // Defensive defaults so an older backend (one that predates a field) never white-screens the page.
   const SLACK_DEFAULT = { appToken: false, botToken: false, configured: false }
   const DISCORD_DEFAULT = { botToken: false, configured: false }
-  const TELEGRAM_DEFAULT = { botToken: false, configured: false }
+  const TELEGRAM_DEFAULT = { botToken: false, configured: false, agentBots: [] as string[] }
   const CLICKUP_DEFAULT = { token: false, hint: '', webhookSecret: false, configured: false, hookPath: '' }
   const GITHUB_DEFAULT = { clientId: false, clientSecret: false, configured: false, slug: '', installUrl: '', appId: false, privateKey: false, botReady: false, installations: [], primaryInstallationId: '' }
   const IMAGE_DEFAULT = { openRouter: false, atlas: false, backend: null, defaultModel: '', configured: false } as const
@@ -21855,7 +21856,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
     }
   }, [])
 
-  const save = async (body: { composioApiKey?: string; composioWebhookSecret?: string; slackAppToken?: string; slackBotToken?: string; discordBotToken?: string; telegramBotToken?: string; clickupToken?: string; clickupWebhookSecret?: string; githubClientId?: string; githubClientSecret?: string; githubAppId?: string; githubPrivateKey?: string; githubAppSlug?: string; openRouterKey?: string; atlasKey?: string; imageDefaultModel?: string; falKey?: string; videoDefaultModel?: string; anthropicApiKey?: string; anthropicModel?: string; chatRouter?: boolean; chatIdleTimeoutMin?: number; chatContinuity?: { enabled?: boolean; silentMin?: number; freshHours?: number; doneFreshHours?: number } }, label: string) => {
+  const save = async (body: { composioApiKey?: string; composioWebhookSecret?: string; slackAppToken?: string; slackBotToken?: string; discordBotToken?: string; telegramBotToken?: string; telegramAgentBots?: string[]; clickupToken?: string; clickupWebhookSecret?: string; githubClientId?: string; githubClientSecret?: string; githubAppId?: string; githubPrivateKey?: string; githubAppSlug?: string; openRouterKey?: string; atlasKey?: string; imageDefaultModel?: string; falKey?: string; videoDefaultModel?: string; anthropicApiKey?: string; anthropicModel?: string; chatRouter?: boolean; chatIdleTimeoutMin?: number; chatContinuity?: { enabled?: boolean; silentMin?: number; freshHours?: number; doneFreshHours?: number } }, label: string) => {
     setBusy(true); setHint('')
     const r = await api.saveIntegrations(body)
     setBusy(false)
@@ -21867,7 +21868,8 @@ function IntegrationsSettings({ me }: { me: Member }) {
     // until the reconnect settles so the panel reflects reality rather than a mid-handshake "Disconnected".
     const wantSlack = body.slackAppToken !== undefined || body.slackBotToken !== undefined
     const wantDiscord = body.discordBotToken !== undefined
-    const wantTelegram = body.telegramBotToken !== undefined
+    const wantTelegram = body.telegramBotToken !== undefined || body.telegramAgentBots !== undefined
+    if (body.telegramAgentBots !== undefined) setAgentBotKeys(null)
     if (wantSlack || wantDiscord || wantTelegram) pollReconnect({ slack: wantSlack, discord: wantDiscord, telegram: wantTelegram })
     // A new/removed Atlas key changes which catalog we can fetch — refresh the pickers.
     if (body.atlasKey !== undefined) loadAtlasModels()
@@ -22188,6 +22190,45 @@ function IntegrationsSettings({ me }: { me: Member }) {
             {telegram.botToken && (
               <Button variant="ghost" onClick={() => save({ telegramBotToken: '' }, 'removed')} disabled={busy}>Remove</Button>
             )}
+          </div>
+          {telegramState?.connected && telegramState.canReadAll === false && (
+            <p className="text-[11px] text-amber-600">
+              Group Privacy is ON for @{telegramState.username}: in a group it only hears @mentions, commands and replies to it,
+              so a chat watch there hears nothing. Turn it off in @BotFather → /mybots → Bot Settings → Group Privacy, then
+              remove and re-add the bot to the group.
+            </p>
+          )}
+          <div className="space-y-2 border-t pt-3">
+            <div className="text-sm font-medium">Agent bots</div>
+            <p className="text-xs text-muted-foreground">
+              More bots beyond the company one — say, a brand bot a partner group already talks to. Store each bot's token in
+              <a href="#/settings/secrets" className="mx-1 underline">Settings → Secrets</a>(scope: everyone) and list the secret
+              key names here. An agent bot only serves <strong>chat watches</strong>: a Telegram automation whose filter is the
+              group's chat id hears every message there, and its replies go out as that bot.
+            </p>
+            <div className="flex items-center gap-2">
+              <Input
+                value={agentBotKeys ?? (telegram.agentBots ?? []).join(', ')}
+                onChange={(e) => setAgentBotKeys(e.target.value)}
+                placeholder="SALES_TELEGRAM_TOKEN, SUPPORT_TELEGRAM_TOKEN"
+                className="font-mono text-xs"
+              />
+              <Button
+                variant="outline"
+                onClick={() => save({ telegramAgentBots: (agentBotKeys ?? '').split(/[\s,]+/).filter(Boolean) }, 'saved')}
+                disabled={busy || agentBotKeys === null}
+              >Save</Button>
+            </div>
+            {(telegramState?.agentBots ?? []).map((b) => (
+              <div key={b.key} className="text-[11px]">
+                <span className="font-mono">{b.key}</span>{' '}
+                {b.connected
+                  ? <span className="text-emerald-600">connected{b.username ? ` · @${b.username}` : ''}</span>
+                  : <span className="text-amber-600">not connected</span>}
+                {b.connected && b.canReadAll === false && <span className="text-amber-600"> · Group Privacy is ON — a watch hears nothing</span>}
+                {b.lastError && <span className="font-mono text-destructive"> · {b.lastError}</span>}
+              </div>
+            ))}
           </div>
         </CardContent>
       </Card>

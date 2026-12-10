@@ -81,6 +81,42 @@ text only.
 Messages are sent **without a `parse_mode`**, i.e. plain text — so `src/governance/chat-links.ts` renders
 links as `label: url` for `telegram` (same as ClickUp) instead of masked markup.
 
+## Chat watch and agent bots (v0.506.0)
+
+**Chat watch.** A `telegram` automation whose filter scope is an exact chat id — `-1001234567890`, optionally
+`-1001234567890 when text ~ "price"` / `unless actor == "Spam Bot"` (the Slack grammar, validated at save) —
+makes that chat a WATCH: every message there wakes it, not only @mentions. The run is told it was not
+addressed and to act only on what is its own; there is no ack and the `/agent` router never runs. A `*`,
+blank or event-type scope never wakes on a watch — those subscribe to the mention-and-DM stream, and letting
+them consume every group message would multiply spend with nobody editing anything. An @mention in a
+watched group still takes the normal mention path (which also fires the chat-scoped automation).
+
+- **Continuity:** a message that arrives while the chat's run is still going is typed into it (or queued into
+  a run that is still launching). Once that run has ended, the next message starts a FRESH run — never a
+  revive, so a busy group cannot grow one transcript forever.
+- **Media:** a watch takes files up to the Bot API's 20 MB download limit (the mention path stops at 8 MB);
+  they land in the agent's `.inbox/`.
+- **Restarts:** on (re)connect, queued messages in a watched chat younger than 24 h are processed. Queued
+  mentions/DMs are still skipped, as before. Every deploy restarts the server, so without this a watch lost
+  whatever arrived during it.
+- **Group Privacy must be OFF** for the bot — with it on, Telegram never sends the bot the messages and the
+  watch is silently deaf. `getMe` reports it (`can_read_all_group_messages`); Settings shows a warning and
+  `telegram.connected` carries `canReadAll`. After turning it off, remove and re-add the bot to the group.
+
+**Agent bots.** Settings → Integrations → Telegram → *Agent bots* lists more bots by the VAULT key holding each
+token (store it in Settings → Secrets, scope everyone; the save is refused if the key is missing). The
+company socket runs one child poller per agent bot. An agent bot serves watches ONLY — no router, no
+`/commands`, no DM lanes; a message in a chat nothing watches is ignored. A run it starts records the bot on
+its `telegram_threads.bot` row, and `telegram_reply` answers as that bot (a missing secret is an error, never
+a silent fall-back to the company bot). Two bots in one group both receive every message; the watch fires
+once (first claim on chat + message id wins). An agent bot carrying the company token is refused (two
+pollers on one token knock each other off with 409 Conflict). Since the token is a vault secret, an agent
+that also posts proactively (outside a reply) can get it in its shell through **Settings → Secrets → assign**.
+
+The case that drove it: a supplier group already talking to its own brand bot could only be followed by an
+agent that polled `getUpdates` itself on an hourly cron, token in a dotfile — 343 runs in 14 days, 96% of
+them finding nothing, and up to an hour before a reply was seen. Pinned by `scripts/telegram-watch-test.cjs`.
+
 ## Gotchas
 
 - **Group Privacy on = no continuity.** Only commands/mentions/replies reach the bot.

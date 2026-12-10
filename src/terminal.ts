@@ -3617,7 +3617,7 @@ export class TerminalManager {
   /** The console's public origin (`scheme://host`), '' when unknown — the base for task links in chat. */
   get consoleOrigin(): string { return this.publicOrigin; }
 
-  createSession(agent: string, title: string, task: string, spawnedBy?: string, headless = false, slack?: { channel: string; threadTs: string }, discord?: { channel: string; messageId: string }, runAs?: string, resumeClaudeId?: string, resident = false, tuning?: RuntimeTuning, clickup?: { taskId: string; commentId: string }, telegram?: { chat: string; messageThreadId?: string; messageId: string }): Session {
+  createSession(agent: string, title: string, task: string, spawnedBy?: string, headless = false, slack?: { channel: string; threadTs: string }, discord?: { channel: string; messageId: string }, runAs?: string, resumeClaudeId?: string, resident = false, tuning?: RuntimeTuning, clickup?: { taskId: string; commentId: string }, telegram?: { chat: string; messageThreadId?: string; messageId: string; bot?: string }): Session {
     // ONE claude per conversation. A resume of a transcript that a live pane already holds would start a
     // SECOND claude writing the same transcript in the same folder — the session clash. Every lane that
     // used to make that decision locally (pokes, chat follow-ups) had grown its own guard; the one that
@@ -3688,8 +3688,10 @@ export class TerminalManager {
     // Native Telegram egress: bind the chat (+ forum topic + triggering message) for telegram_reply — the
     // agent posts its answer back into the SAME chat as a reply, without supplying (or spoofing) a chat id.
     if (telegram?.chat) {
-      this.db.prepare('INSERT OR REPLACE INTO telegram_threads (session_id, chat_id, message_thread_id, message_id, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, telegram.chat, telegram.messageThreadId || '', telegram.messageId || '', Date.now());
+      // `bot` = the vault key of the agent bot that received the message ('' = the company bot), so the
+      // reply goes out as the bot the person was talking to.
+      this.db.prepare('INSERT OR REPLACE INTO telegram_threads (session_id, chat_id, message_thread_id, message_id, created_at, bot) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, telegram.chat, telegram.messageThreadId || '', telegram.messageId || '', Date.now(), telegram.bot || '');
     }
 
     // Pick the runtime from the agent's manifest: a coding runtime (claude-code / codex) → that real

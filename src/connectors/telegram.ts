@@ -33,12 +33,15 @@ function escapeRegex(s: string): string {
 /** Resolve the bot's own id + username (and validate the token en route). Returns `{ error }` (never
  *  throws) so a flaky network / bad token degrades gracefully. The username is needed to detect an
  *  @-mention in a group; the id to ignore the bot's own / other bots' messages. */
-export async function getMe(botToken: string): Promise<{ id: string; username: string } | { error: string }> {
+export async function getMe(botToken: string): Promise<{ id: string; username: string; canReadAll: boolean } | { error: string }> {
   if (!botToken) return { error: 'no Telegram bot token' };
   try {
     const res = await fetch(`${TELEGRAM_API}/bot${botToken}/getMe`);
     const j: any = await res.json().catch(() => ({}));
-    if (res.ok && j?.ok && j?.result?.id) return { id: String(j.result.id), username: String(j.result.username || '') };
+    // `can_read_all_group_messages` is false while @BotFather's Group Privacy is ON — the default. Such a
+    // bot only receives @mentions, commands and replies to itself in a group, so a chat watch on it hears
+    // nothing at all, silently. Surfaced so the console can say so instead.
+    if (res.ok && j?.ok && j?.result?.id) return { id: String(j.result.id), username: String(j.result.username || ''), canReadAll: !!j.result.can_read_all_group_messages };
     return { error: String(j?.description || `getMe failed (${res.status})`) };
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'getMe failed' };
@@ -152,6 +155,8 @@ export interface TelegramMessageEvent {
   chatId: string;
   /** The chat type: `private` | `group` | `supergroup` | `channel`. */
   chatType: string;
+  /** The group's title ('' for a private chat) — named in a watch run's prompt. */
+  chatTitle: string;
   /** Forum-topic id inside a supergroup (only when this is a real topic message), else ''. Part of the
    *  continuity key so distinct topics in one forum are distinct conversations; also targets the reply. */
   messageThreadId: string;
@@ -220,6 +225,7 @@ export function parseTelegramUpdate(update: any, botId: string, botUsername: str
     mentioned: isPrivate || mentionsBot || isCommand || replyToBot,
     chatId: String(chat.id || ''),
     chatType,
+    chatTitle: String(chat.title || ''),
     // Only treat a real forum topic as a thread; a plain reply carries message_thread_id too but isn't
     // a distinct conversation, so keying on it there would fragment continuity.
     messageThreadId: m.is_topic_message ? String(m.message_thread_id || '') : '',

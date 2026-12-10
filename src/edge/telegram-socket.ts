@@ -18,6 +18,26 @@
  * user id → a member through the **identity map** (member_identities, provider `telegram`), populated from
  * the Team page. An unmapped sender runs as the company identity — the same fallback Discord uses.
  *
+ * **Chat watch.** A `telegram` automation whose filter scope is an exact chat id (`-1001234567890 [when …]`)
+ * makes that chat a WATCH: every message in it — not only @mentions — wakes that automation, unaddressed
+ * and with no router (the Slack channel-watch rule, src/edge/automations.ts `fireTelegram`). A message
+ * that arrives while the watch's run is still going is typed into that run instead of starting another.
+ * Needs the bot's Group Privacy OFF (@BotFather), which `status().canReadAll` reports; with it on, the bot
+ * is never sent the messages at all and the watch is silently deaf.
+ *
+ * **Agent bots.** Besides the company bot, Settings can name more bots by the vault key holding each one's
+ * token (`telegramAgentBots`). The company socket runs one child socket per agent bot. An agent bot
+ * serves watches ONLY — no router, no commands, no DM lanes — so a partner group that already talks to a
+ * brand bot keeps talking to it, and its replies (`telegram_reply`, via the run's `telegram_threads.bot`)
+ * go out as that same bot. Before this, the only way to listen to such a group was an agent that polled
+ * `getUpdates` itself on a cron, with the token in a dotfile: one tenant's hourly router spent 343 runs in
+ * 14 days that way, 96% of them finding nothing.
+ *
+ * **Restart replay.** On (re)connect, mentions and DMs queued while the server was down are still skipped
+ * (an hours-old "@bot do X" replayed after a deploy is worse than nothing), but a message in a WATCHED chat
+ * younger than {@link WATCH_REPLAY_MS} is processed — a watch is the agent's only copy of that chat, and
+ * every deploy restarts the server.
+ *
  * Zero-dependency: the global `fetch` (Node 22+) handles the wire.
  */
 import { AgentOS } from '../kernel';
@@ -34,10 +54,30 @@ const LONG_POLL_SEC = 25; // how long Telegram holds an idle getUpdates open
 const MAX_FILES = 5;
 /** Per-file ceiling — a screenshot, a PDF or a log, but not a video. */
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+/** A watched chat's media IS the content (a supplier's product photos, a voice note, a short clip), so a
+ *  watch takes files up to the Bot API's own download limit. */
+const WATCH_FILE_BYTES = 20 * 1024 * 1024;
+/** How old a queued watched-chat message may be and still be processed after a restart. Telegram itself
+ *  keeps undelivered updates for 24h. */
+export const WATCH_REPLAY_MS = 24 * 60 * 60 * 1000;
+
+/** The token for a bot: '' = the company bot (Settings → Integrations), else the tenant-wide vault value
+ *  stored under that key. Resolved at every call, so a rotated secret takes effect without a restart. */
+export function telegramTokenFor(os: AgentOS, bot: string | undefined): string {
+  if (!bot) return os.settings.telegramBotToken();
+  try { return (os.secrets.getSync(os.tenant, '*', bot) || '').trim(); } catch { return ''; }
+}
+
+export interface TelegramBotStatus { key: string; configured: boolean; connected: boolean; botUserId: string; username: string; canReadAll?: boolean; lastError?: string }
 
 export class TelegramSocket {
   private botId = '';
   private botUsername = '';
+  private canReadAll: boolean | undefined;
+  /** '' = the company bot; else the vault key of an agent bot (watch-only — see the header). */
+  readonly bot: string;
+  /** Child sockets, one per agent bot. Owned by the company socket only. */
+  private readonly agentBots = new Map<string, TelegramSocket>();
   private offset = 0; // next update id to fetch (confirms everything below it)
   private running = false;
   private connected = false;
@@ -49,30 +89,67 @@ export class TelegramSocket {
   constructor(
     private readonly os: AgentOS,
     private readonly autos: Automations,
-  ) {}
+    opts: { bot?: string } = {},
+  ) {
+    this.bot = (opts.bot || '').trim();
+  }
 
-  /** Live status for the console (never returns the token). */
-  status(): { configured: boolean; connected: boolean; botUserId: string; username: string; lastError?: string } {
+  private token(): string {
+    return telegramTokenFor(this.os, this.bot);
+  }
+
+  private botStatus(): TelegramBotStatus {
     return {
-      configured: this.os.settings.telegramConfigured(),
+      key: this.bot,
+      configured: !!this.token(),
       connected: this.connected && !!this.botId,
       botUserId: this.botId,
       username: this.botUsername,
+      canReadAll: this.canReadAll,
       lastError: this.lastError || undefined,
     };
   }
 
-  /** Open the connection if Telegram is configured. Idempotent — a no-op when already running or unset. */
+  /** Live status for the console (never returns a token): the company bot, plus each agent bot. */
+  status(): TelegramBotStatus & { agentBots: TelegramBotStatus[] } {
+    const agentBots = this.os.settings.telegramAgentBots().map((key) => this.agentBots.get(key)?.botStatus()
+      ?? { key, configured: !!telegramTokenFor(this.os, key), connected: false, botUserId: '', username: '', lastError: telegramTokenFor(this.os, key) ? undefined : 'no tenant-wide secret stored under this key' });
+    return { ...this.botStatus(), configured: this.bot ? !!this.token() : this.os.settings.telegramConfigured(), agentBots };
+  }
+
+  /** Open the connection if Telegram is configured. Idempotent — a no-op when already running or unset.
+   *  The company socket also (re)starts one child socket per configured agent bot, even when the company
+   *  bot itself is unset. */
   async start(): Promise<void> {
+    if (!this.bot) this.startAgentBots();
     if (this.running) return;
-    if (!this.os.settings.telegramConfigured()) return; // nothing to connect yet
+    if (!this.token()) return; // nothing to connect yet
     this.running = true;
     this.generation++;
     await this.connect(this.generation);
   }
 
+  private startAgentBots(): void {
+    const company = this.os.settings.telegramBotToken();
+    for (const key of this.os.settings.telegramAgentBots()) {
+      if (this.agentBots.has(key)) continue;
+      const tok = telegramTokenFor(this.os, key);
+      // One token, one poller: Telegram answers a second concurrent getUpdates with 409 Conflict, and the
+      // two loops would knock each other off forever. The company slot already polls this one.
+      if (tok && tok === company) {
+        this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.agent_bot.skipped', data: { key, reason: 'same token as the company bot' } });
+        continue;
+      }
+      const child = new TelegramSocket(this.os, this.autos, { bot: key });
+      this.agentBots.set(key, child);
+      void child.start();
+    }
+  }
+
   /** Tear the connection down (settings cleared, or shutdown). */
   stop(): void {
+    for (const child of this.agentBots.values()) child.stop();
+    this.agentBots.clear();
     this.running = false;
     this.generation++; // invalidate the in-flight poll loop
     this.connected = false;
@@ -91,31 +168,46 @@ export class TelegramSocket {
   // ── connection lifecycle ─────────────────────────────────────────────────────────
   private async connect(gen: number): Promise<void> {
     if (!this.running || gen !== this.generation) return;
-    const me = await getMe(this.os.settings.telegramBotToken());
+    const me = await getMe(this.token());
     if (gen !== this.generation) return; // superseded while we awaited
+    const who = this.bot ? { bot: this.bot } : {};
     if ('error' in me) {
       this.lastError = me.error;
       this.connected = false;
-      this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.connect.failed', data: { error: me.error } });
+      this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.connect.failed', data: { ...who, error: me.error } });
       return this.scheduleReconnect(gen);
     }
     this.botId = me.id;
     this.botUsername = me.username;
+    this.canReadAll = me.canReadAll;
     this.lastError = '';
     this.reconnectMs = RECONNECT_MIN_MS;
     this.connected = true;
-    this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.connected', data: { botId: this.botId, username: this.botUsername } });
+    this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.connected', data: { ...who, botId: this.botId, username: this.botUsername, canReadAll: me.canReadAll } });
     // Register the chat-reachable fleet as the bot's `/command` menu (best-effort, off the hot path).
-    void this.syncCommands();
-    // Drain the backlog: fetch only the latest queued update and advance the offset past it WITHOUT
-    // processing, so a restart never replays hours-old messages (Telegram re-sends everything above the
-    // last confirmed offset, and a fresh process starts at offset 0).
-    const drain = await getUpdates(this.os.settings.telegramBotToken(), -1, 0);
-    if (gen !== this.generation) return;
-    if ('updates' in drain && drain.updates.length) {
-      this.offset = Math.max(...drain.updates.map((u: any) => Number(u.update_id) || 0)) + 1;
+    // Not on an agent bot: it serves watches, and its menu belongs to whoever runs that brand.
+    if (!this.bot) void this.syncCommands();
+    // Drain the backlog (Telegram re-sends everything above the last confirmed offset, and a fresh process
+    // starts at 0). Mentions and DMs are skipped so a restart never replays hours-old requests; a message
+    // in a watched chat younger than WATCH_REPLAY_MS is processed — see the header.
+    for (let page = 0; page < 20; page++) {
+      const drain = await getUpdates(this.token(), this.offset, 0);
+      if (gen !== this.generation) return;
+      if (!('updates' in drain) || !drain.updates.length) break;
+      for (const u of drain.updates) {
+        this.offset = Math.max(this.offset, (Number(u.update_id) || 0) + 1);
+        if (this.replayable(u)) void this.dispatch(u, { replay: true }).catch(() => { /* never let one update kill the drain */ });
+      }
     }
     void this.poll(gen);
+  }
+
+  /** A queued update worth processing after a restart: a message in a watched chat, young enough. */
+  private replayable(u: any): boolean {
+    const m = u?.message;
+    if (!m?.chat?.id || !m.date) return false;
+    if (Date.now() - Number(m.date) * 1000 > WATCH_REPLAY_MS) return false;
+    return this.autos.watchesTelegramChat(String(m.chat.id));
   }
 
   private scheduleReconnect(gen: number): void {
@@ -131,12 +223,12 @@ export class TelegramSocket {
   private async poll(gen: number): Promise<void> {
     while (this.running && gen === this.generation) {
       this.abort = new AbortController();
-      const res = await getUpdates(this.os.settings.telegramBotToken(), this.offset, LONG_POLL_SEC, this.abort.signal);
+      const res = await getUpdates(this.token(), this.offset, LONG_POLL_SEC, this.abort.signal);
       if (gen !== this.generation) return;
       if ('error' in res) {
         this.connected = false;
         this.lastError = res.error;
-        this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.poll.failed', data: { error: res.error } });
+        this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.poll.failed', data: { ...(this.bot ? { bot: this.bot } : {}), error: res.error } });
         return this.scheduleReconnect(gen); // back off, then re-validate + resume
       }
       this.connected = true;
@@ -148,7 +240,7 @@ export class TelegramSocket {
     }
   }
 
-  private async dispatch(update: any): Promise<void> {
+  private async dispatch(update: any, opts: { replay?: boolean } = {}): Promise<void> {
     const ev = parseTelegramUpdate(update, this.botId, this.botUsername);
     if (!ev) return;
     if (ev.fromBot || (this.botId && ev.user === this.botId)) return; // ignore self / other bots
@@ -157,6 +249,14 @@ export class TelegramSocket {
     const runAsMember = this.resolveMember(ev.user);
     const actorLabel = ev.username || ev.user || 'someone';
     const isDM = ev.eventType === 'direct_message';
+
+    // Watch lane. An agent bot has no other lane; a replayed backlog message only ever takes this one; the
+    // company bot takes it for an UNADDRESSED message in a watched group (addressed ones keep the full
+    // mention path below, which fires the same chat-scoped automation).
+    if (this.bot || opts.replay || (!isDM && !ev.mentioned)) {
+      if (this.autos.watchesTelegramChat(ev.chatId)) return this.watch(ev, runAsMember, actorLabel);
+      if (this.bot || opts.replay) return; // an agent bot hears only the chats something watches
+    }
     // Strip a leading @botusername (and the `@bot` appended to a `/cmd@bot` command) so the message — and
     // the `/agent` router prefix — starts clean, then map a registered Telegram command name back to its
     // real (possibly hyphenated) agent id so a tapped `/agent_author` reaches `agent-author`.
@@ -165,7 +265,7 @@ export class TelegramSocket {
     // Attachments. Telegram hands out an opaque `file_id`, never a URL, so each one costs a `getFile`
     // before the bytes can be fetched — done here, before routing, so the same buffers serve whichever
     // path claims the message.
-    const files = await this.fetchFiles(ev.files);
+    const files = await this.fetchFiles(ev.files, MAX_FILE_BYTES);
 
     // `/new` (or `/reset`) — end the current conversation in this chat and start fresh. Detected before
     // continuity so the command itself never gets delivered into the live session. `/new` alone acks and
@@ -369,6 +469,33 @@ export class TelegramSocket {
   }
 
   /**
+   * One message in a watched chat. Joins the run still going in that chat when there is one (typed in, or
+   * queued into a run that is still launching); otherwise fires the chat-scoped automations, unaddressed
+   * and with no router. No ack — nobody spoke to the bot.
+   */
+  private async watch(ev: ReturnType<typeof parseTelegramUpdate> & object, runAsMember: string | undefined, actorLabel: string): Promise<void> {
+    if (!this.autos.claimTelegramWatch(ev.chatId, ev.messageId)) return; // another bot in this chat has it
+    const text = this.stripMention(ev.text);
+    const files = await this.fetchFiles(ev.files, WATCH_FILE_BYTES);
+    const base = { ts: Date.now(), tenant: this.os.tenant, principal: runAsMember ? `member:${runAsMember}` : 'telegram' };
+    const cont = this.autos.continueTelegramThread(
+      { chat: ev.chatId, messageThreadId: ev.messageThreadId, actorLabel, text, raw: ev.raw, files, addressed: false },
+      runAsMember, { liveOnly: true },
+    );
+    if (cont.status === 'delivered' && cont.sessionId) {
+      this.os.audit.append({ ...base, runId: cont.sessionId, type: 'trigger.telegram', data: { eventType: 'message', chat: ev.chatId, watch: true, continued: 'delivered', ...(this.bot ? { bot: this.bot } : {}) } });
+      return;
+    }
+    const result = await this.autos.fireTelegram(
+      { eventType: 'message', chat: ev.chatId, messageThreadId: ev.messageThreadId, messageId: ev.messageId, user: ev.user, actorLabel, text, raw: ev.raw, files, chatTitle: ev.chatTitle },
+      runAsMember,
+      { channelWatch: true, router: false, bot: this.bot, botLabel: this.botUsername },
+    );
+    for (const sid of result.sessions) this.autos.stageInboundFiles(sid, files);
+    this.os.audit.append({ ...base, runId: result.sessions[0] ?? '-', type: 'trigger.telegram', data: { eventType: 'message', chat: ev.chatId, watch: true, fired: result.fired, ...(result.dropped ? { dropped: result.dropped } : {}), ...(this.bot ? { bot: this.bot } : {}), runAs: runAsMember ?? null } });
+  }
+
+  /**
    * Native egress: post an agent's reply back to the Telegram chat/message bound to its session. Called
    * by the server's `telegram_reply` agent endpoint (session-secret verified upstream). The
    * chat/thread/message come from the `telegram_threads` binding written at spawn — the agent never
@@ -376,24 +503,28 @@ export class TelegramSocket {
    */
   async reply(sessionId: string, text: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const row = this.os.db
-      .prepare('SELECT chat_id, message_thread_id, message_id FROM telegram_threads WHERE session_id = ?')
-      .get<{ chat_id: string; message_thread_id: string; message_id: string }>(sessionId);
+      .prepare('SELECT chat_id, message_thread_id, message_id, bot FROM telegram_threads WHERE session_id = ?')
+      .get<{ chat_id: string; message_thread_id: string; message_id: string; bot: string | null }>(sessionId);
     if (!row) return { ok: false, error: 'no Telegram chat bound to this session' };
     const body = (text || '').trim();
     if (!body) return { ok: false, error: 'empty reply' };
-    const res = await sendMessage(this.os.settings.telegramBotToken(), row.chat_id, body, {
+    // Answer as the bot the message came in on: an agent bot's run replies as that bot, never as the
+    // company one (which may not even be in that group).
+    const token = telegramTokenFor(this.os, row.bot || '');
+    if (!token) return { ok: false, error: row.bot ? `agent bot ${row.bot} has no tenant-wide secret in the vault` : 'telegram not configured' };
+    const res = await sendMessage(token, row.chat_id, body, {
       replyToMessageId: row.message_id || undefined,
       messageThreadId: row.message_thread_id || undefined,
     });
     if ('error' in res) {
-      this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'telegram', type: 'telegram.reply.failed', data: { chat: row.chat_id, error: res.error } });
+      this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'telegram', type: 'telegram.reply.failed', data: { chat: row.chat_id, ...(row.bot ? { bot: row.bot } : {}), error: res.error } });
       return { ok: false, error: res.error };
     }
     // The agent's own message is about its run: a reply pointing at it goes back to that run. Recorded
     // against the chat id, which in a private chat IS the user id (a group reply never matches a sender,
     // so the row is inert there).
     this.autos.noteDm('telegram', telegramDmKey(row.chat_id, res.id), row.chat_id, { kind: 'session', sessionId });
-    this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'telegram', type: 'telegram.reply', data: { chat: row.chat_id, id: res.id, chars: body.length } });
+    this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: 'telegram', type: 'telegram.reply', data: { chat: row.chat_id, ...(row.bot ? { bot: row.bot } : {}), id: res.id, chars: body.length } });
     return { ok: true };
   }
 
@@ -420,16 +551,16 @@ export class TelegramSocket {
   /** Fetch a message's attachments as bytes. A failed download is audited and skipped rather than failing
    *  the whole message — the caption is usually still actionable. The download URL embeds the bot token,
    *  so only the bytes ever leave `downloadTelegramFile`; nothing here logs a URL. */
-  private async fetchFiles(refs: TelegramFileRef[]): Promise<{ name: string; data: Buffer }[]> {
+  private async fetchFiles(refs: TelegramFileRef[], maxBytes: number): Promise<{ name: string; data: Buffer }[]> {
     if (!refs?.length) return [];
-    const token = this.os.settings.telegramBotToken();
+    const token = this.token();
     const out: { name: string; data: Buffer }[] = [];
     for (const f of refs.slice(0, MAX_FILES)) {
-      if (f.size && f.size > MAX_FILE_BYTES) {
+      if (f.size && f.size > maxBytes) {
         this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.file.skipped', data: { name: f.name, size: f.size, reason: 'too large' } });
         continue;
       }
-      const got = await downloadTelegramFile(token, f.fileId, MAX_FILE_BYTES);
+      const got = await downloadTelegramFile(token, f.fileId, maxBytes);
       if ('error' in got) {
         this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: 'telegram', type: 'telegram.file.failed', data: { name: f.name, error: got.error } });
         continue;

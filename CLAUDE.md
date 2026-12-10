@@ -368,6 +368,13 @@ Key modules:
   section is a shared human workspace, not a thread the bot owns, so the `/command` gate stays the
   addressing rule — and its ack names the agent only when the ROUTER chose it (a steered `/support-ops …`
   keeps the quiet 👀 reaction). Pinned by `scripts/chat-attachments-test.cjs`.
+  **Telegram chat watch + agent bots (v0.506.0)** — a `telegram` automation scoped to an exact chat id is a
+  WATCH (the Slack channel-watch rule: unaddressed, no router, `*`/event scopes never wake); a message
+  during a live watch run joins it, after it the next one starts FRESH (never a revive). Settings can name
+  extra **agent bots** by vault key (watch-only child pollers; `telegram_threads.bot` makes `telegram_reply`
+  answer as the receiving bot). ⚠ Group Privacy ON = the bot is never sent group messages, so the watch is
+  silently deaf — `getMe.can_read_all_group_messages` → `status().canReadAll`. Pinned by
+  `scripts/telegram-watch-test.cjs`; detail in `docs/connectors/telegram.md`.
   Per-automation **execution mode**: `headless` (default) and `interactive` now run the SAME way — an
   attachable interactive claude TUI (NOT `claude -p`) with `--dangerously-skip-permissions` (the PreToolUse
   gate hook still runs + blocks risky Bash under that flag). The difference is teardown: an `headless`

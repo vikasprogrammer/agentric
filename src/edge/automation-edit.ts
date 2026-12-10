@@ -107,7 +107,7 @@ export function planAutomationEdit(
   if (patch.filter !== undefined) {
     if (!FILTER_TYPES.includes(current.type)) return { error: 'filter only applies to event triggers — a cron automation is changed by its schedule' };
     const f = current.type === 'composio' ? patch.filter.trim().toUpperCase() : patch.filter.trim();
-    if (current.type === 'webhook' || current.type === 'slack') {
+    if (current.type === 'webhook' || current.type === 'slack' || current.type === 'telegram') {
       const bad = validateFilter(f || undefined);
       if (bad) return { error: bad };
     }
