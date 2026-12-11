@@ -82,7 +82,7 @@ import { runtimePresence, installRuntime, boxLoginStatus } from './edge/runtime-
 import { ClickupIngress } from './edge/clickup-ingress';
 import { whatsNew, unseen } from './edge/whats-new';
 import { DiscordSocket } from './edge/discord-socket';
-import { TelegramSocket } from './edge/telegram-socket';
+import { TelegramSocket, telegramTokenFor } from './edge/telegram-socket';
 import { AppSupervisor } from './edge/app-supervisor';
 import { markdownToPdf, isMarkdownArtifact } from './edge/md-pdf';
 import { buildSetupStatus, skipSetupStep, dismissSetup, SETUP_STEP_IDS, type SetupStepId } from './edge/setup';
@@ -7075,6 +7075,19 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   if (method === 'PUT' && p === '/api/settings/integrations') {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     const b = await readBody(req);
+    // Telegram agent bots: extra bots named by the vault key holding each token. Validated BEFORE any
+    // field is written, so a bad list never leaves a half-applied save behind.
+    let telegramAgentBots: string[] | undefined;
+    if (b.telegramAgentBots !== undefined && b.telegramAgentBots !== null) {
+      const raw: unknown[] = Array.isArray(b.telegramAgentBots) ? b.telegramAgentBots : String(b.telegramAgentBots).split(/[\s,]+/);
+      const keys = [...new Set(raw.map((k) => String(k).trim()).filter(Boolean))];
+      if (keys.length > 10) return sendJson(res, 400, { error: 'at most 10 Telegram agent bots' });
+      const bad = keys.find((k) => !ENV_NAME.test(k) || k.length > 64);
+      if (bad) return sendJson(res, 400, { error: `"${bad}" is not a vault key name (a letter/underscore then letters, digits or underscores, ≤64 chars)` });
+      const missing = keys.find((k) => !telegramTokenFor(os, k));
+      if (missing) return sendJson(res, 400, { error: `no tenant-wide secret "${missing}": store the bot token in Settings → Secrets first (scope: everyone)` });
+      telegramAgentBots = keys;
+    }
     // Only touch a field when the client sends it as a string; '' clears the key.
     if (typeof b.composioApiKey === 'string') os.settings.setComposioApiKey(b.composioApiKey, me.email);
     if (typeof b.composioWebhookSecret === 'string') os.settings.setComposioWebhookSecret(b.composioWebhookSecret, me.email);
@@ -7110,13 +7123,19 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // automations (they can never fire again) and re-dials the long-poll — the exact analogue of Discord.
     const telegramTouched = typeof b.telegramBotToken === 'string';
     if (typeof b.telegramBotToken === 'string') os.settings.setTelegramBotToken(b.telegramBotToken, me.email);
+    if (telegramAgentBots) {
+      os.settings.setTelegramAgentBots(telegramAgentBots, me.email);
+      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'telegram.agent_bots.set', data: { keys: telegramAgentBots } });
+    }
     let removedTelegramAutomations = 0;
-    if (telegramTouched && !os.settings.telegramConfigured()) {
+    // A telegram automation is only an orphan when NO bot can deliver to it: an agent bot serves watches
+    // on its own, without a company bot.
+    if (telegramTouched && !os.settings.telegramConfigured() && !os.settings.telegramAgentBots().length) {
       for (const a of autos.list()) {
         if (a.type === 'telegram' && autos.remove(a.id)) removedTelegramAutomations++;
       }
     }
-    if (telegramTouched && telegram) void telegram.restart();
+    if ((telegramTouched || telegramAgentBots) && telegram) void telegram.restart();
     // ClickUp: an API token (pk_…) + a webhook secret (the `?key=` on the inbound Automation POST). Unlike
     // Slack/Discord there's no socket to (re)dial — the company just points a ClickUp Automation at the hook
     // URL. Setting the token with no secret yet auto-generates one so the URL shown in Settings is complete.
@@ -9462,7 +9481,7 @@ function integrationsView(os: AgentOS): {
   webhook: { set: boolean };
   slack: { appToken: boolean; botToken: boolean; configured: boolean };
   discord: { botToken: boolean; configured: boolean };
-  telegram: { botToken: boolean; configured: boolean };
+  telegram: { botToken: boolean; configured: boolean; agentBots: string[] };
   clickup: { token: boolean; hint: string; webhookSecret: boolean; configured: boolean; hookPath: string };
   github: { clientId: boolean; clientSecret: boolean; configured: boolean; slug: string; installUrl: string; appId: boolean; privateKey: boolean; botReady: boolean; installations: { id: number; account: string; repositorySelection?: string }[]; primaryInstallationId: string };
   image: { openRouter: boolean; atlas: boolean; backend: 'openrouter' | 'atlas' | null; defaultModel: string; configured: boolean };
@@ -9487,7 +9506,7 @@ function integrationsView(os: AgentOS): {
     webhook: { set: os.settings.composioWebhookSet() },
     slack: { appToken: slack.appToken, botToken: slack.botToken, configured: os.settings.slackConfigured() },
     discord: { botToken: discord.botToken, configured: os.settings.discordConfigured() },
-    telegram: { botToken: telegram.botToken, configured: os.settings.telegramConfigured() },
+    telegram: { botToken: telegram.botToken, configured: os.settings.telegramConfigured(), agentBots: os.settings.telegramAgentBots() },
     clickup: { token: clickup.token, hint: redactSecret(os.settings.clickupToken()), webhookSecret: clickup.webhookSecret, configured: os.settings.clickupConfigured(), hookPath: os.settings.clickupWebhookSecret() ? `/hooks/clickup?key=${os.settings.clickupWebhookSecret()}` : '' },
     github: { clientId: !!gh.clientId(), clientSecret: !!gh.clientSecret(), configured: gh.configured(), slug: gh.appSlug(), installUrl: gh.appSlug() ? `https://github.com/apps/${gh.appSlug()}/installations/new` : '', appId: !!gh.appId(), privateKey: !!gh.privateKey(), botReady: !!gh.loadBotToken(), installations: gh.installations(), primaryInstallationId: os.settings.githubInstallationId() || '' },
     image: { openRouter: image.openRouter, atlas: image.atlas, backend: image.backend, defaultModel: image.defaultModel, configured: os.settings.imageGenConfigured() },
