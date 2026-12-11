@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.506.1] - 2026-12-11
+
+### Fixed
+- **Telegram and ClickUp automations can be created again.** `POST /api/automations` listed four trigger types by hand and turned anything else into `cron`, so saving a Telegram or ClickUp automation from the console failed (or came back as a cron with no schedule). It now accepts every type the store knows, and a Telegram filter is still validated on save. Pinned in `scripts/goal-spine-test.cjs`.
+  **For admins:** you can create Telegram and ClickUp automations from the console, including a Telegram group watch. [Open Automations](#/automations)
+
 ## [0.506.0] - 2026-12-10
 ### Added
 - **Telegram chat watch + agent bots.** A `telegram` automation scoped to a group's chat id now hears every

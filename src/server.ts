@@ -3563,7 +3563,10 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     const b = await readBody(req);
     try {
-      const type = b.type === 'webhook' ? 'webhook' : b.type === 'composio' ? 'composio' : b.type === 'slack' ? 'slack' : b.type === 'discord' ? 'discord' : 'cron';
+      // Every trigger type the store knows. This used to list four by hand and map anything else to
+      // `cron`, so a Telegram or ClickUp automation could not be created from the console or the API.
+      const TYPES = ['cron', 'webhook', 'composio', 'slack', 'discord', 'telegram', 'clickup'] as const;
+      const type = (TYPES as readonly string[]).includes(String(b.type)) ? (b.type as (typeof TYPES)[number]) : 'cron';
       // Optional "Run as": the fired session acts as this member so its connectors/Composio (e.g. their
       // personal ClickUp) are injected. Validate it's a real member; '' clears it (company identity).
       const runAs = b.runAs ? String(b.runAs) : '';
