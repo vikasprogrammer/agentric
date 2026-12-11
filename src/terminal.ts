@@ -989,6 +989,8 @@ export interface ProposedAutomation {
    *  identity. The proposing agent may suggest it (by member id or email, resolved at propose time); the
    *  approving owner/admin sees whose credentials will be used and consents by approving. */
   runAs?: string;
+  /** cron only: the pre-check probe (src/edge/precheck.ts), policy-checked at propose and approve time. */
+  precheck?: string;
 }
 
 /** The extra fields an `automation.proposed` card carries when it is an EDIT of an existing automation
@@ -7575,6 +7577,25 @@ export class TerminalManager {
       : resolveCapability(capability, typeof enriched.tool === 'string' ? enriched.tool : undefined);
     const decision = this.os.policy.classify({ capabilityId: cap, args: enriched, reasoning: '' }, this.ctx(sessionId, agent));
     return command ? stricterDecision(decision, protectedReadDecision(cap, command, agentDir, scriptBodies, this.os.paths?.home)) : decision;
+  }
+
+  /**
+   * May an automation's pre-check run this command for this agent? The probe runs outside any session, so
+   * it is held to the gate here instead: classified as `shell.exec` with the same brain, and only an
+   * outright `allow` passes (`ask` has no human to ask on a schedule). See `src/edge/precheck.ts`.
+   */
+  precheckDecision(agent: string, automationId: string, command: string): Decision {
+    return this.policyCheck(`precheck:${automationId}`, agent, 'shell.exec', { command });
+  }
+
+  /** The env a pre-check probe gets: a minimal base plus the agent's OWN shell secrets (manifest
+   *  `shellSecrets` + Settings → Secrets assignments). Never the server's env. */
+  precheckEnv(agent: string, automationId: string, base: Record<string, string>): Record<string, string> {
+    const env = { ...base };
+    const runId = `precheck:${automationId}`;
+    this.injectShellSecrets(env, agent, this.os.agents.get(agent) as { shellSecrets?: string[] } | undefined, runId);
+    this.injectAssignedSecrets(env, agent, runId);
+    return env;
   }
 
   /**

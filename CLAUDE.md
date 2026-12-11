@@ -375,6 +375,12 @@ Key modules:
   answer as the receiving bot). ⚠ Group Privacy ON = the bot is never sent group messages, so the watch is
   silently deaf — `getMe.can_read_all_group_messages` → `status().canReadAll`. Pinned by
   `scripts/telegram-watch-test.cjs`; detail in `docs/connectors/telegram.md`.
+  **Pre-check (v0.507.0):** a `cron` automation may carry `precheck`, a read-only shell probe run in the
+  agent's folder before each occurrence — grep's contract: exit 0 = run (stdout handed to the run), 1 = skip
+  (no session, `automation.precheck.skipped`), anything else/timeout/refusal = run anyway. It runs OUTSIDE
+  the gate, so it is held to it instead: `shell.exec` for that agent must be an outright `allow`, checked at
+  save AND before every run; env is minimal + the agent's own secrets, never the server's (vault master key).
+  `src/edge/precheck.ts`, pinned by `scripts/automation-precheck-test.cjs`.
   Per-automation **execution mode**: `headless` (default) and `interactive` now run the SAME way — an
   attachable interactive claude TUI (NOT `claude -p`) with `--dangerously-skip-permissions` (the PreToolUse
   gate hook still runs + blocks risky Bash under that flag). The difference is teardown: an `headless`

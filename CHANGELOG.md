@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.507.0] - 2026-12-11
+
+### Added
+- **Pre-check for scheduled automations.** A cron automation can carry a cheap, read-only shell command that runs in the agent's folder before each occurrence, so a run that would find nothing never starts. It uses grep's contract: exit 0 starts the run and hands it the command's output, exit 1 skips the occurrence with no session, and anything else (a crash, the 60 s timeout, a policy refusal) starts the run anyway with a note, so a broken probe never silences a monitor. The probe runs outside the gate, so it is held to it: it must be an outright `allow` for the agent's `shell.exec` policy, checked when saved and again before every run, and it gets a minimal env plus the agent's own secrets, never the server's. One probe per occurrence, audited `automation.precheck.skipped` / `.passed` / `.failed`. Agents can propose one for their own automation (`automation_propose({ editOf, precheck })`), and the Edit with agent brief suggests it when recent runs mostly found nothing. Why: a 14-day review found 453 runs on one tenant that started a full session only to report "nothing new". Pinned by `scripts/automation-precheck-test.cjs` (30 checks).
+  **For admins:** a scheduled automation can now skip runs that would find nothing. Add a pre-check command when you edit it: it exits 0 when there is work and 1 when there is none. [Open Automations](#/automations)
+
 ## [0.506.2] - 2026-12-11
 
 ### Fixed

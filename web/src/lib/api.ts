@@ -1210,6 +1210,8 @@ export interface Automation {
   /** webhook: whether a body-signing secret is configured. The secret ITSELF is never sent to the
    *  client — this is the only thing the console can know about it. */
   signed?: boolean
+  /** cron only: shell probe run before each occurrence — exit 0 = run, 1 = skip, else run anyway. */
+  precheck?: string
   task: string
   enabled: boolean
   createdAt: number
@@ -1303,6 +1305,7 @@ export interface AddAutomationReq {
   /** webhook only — see Automation.threadPath / the write-only signing secret. */
   threadPath?: string
   signingSecret?: string | null
+  precheck?: string
   task: string
   runAs?: string
   postTo?: PostTo | null
@@ -2358,7 +2361,7 @@ export const api = {
   addAutomation: (a: AddAutomationReq) => call<Automation & { error?: string }>('POST', '/api/automations', a),
   // `signingSecret` is write-only and therefore not part of `Automation`: null removes it, a string sets
   // it, omitted leaves the stored one alone.
-  updateAutomation: (id: string, patch: Partial<Pick<Automation, 'name' | 'mode' | 'schedule' | 'filter' | 'task' | 'enabled' | 'runAs' | 'threadPath'>> & { signingSecret?: string | null; postTo?: PostTo | null; goalId?: string | null }) =>
+  updateAutomation: (id: string, patch: Partial<Pick<Automation, 'name' | 'mode' | 'schedule' | 'filter' | 'task' | 'enabled' | 'runAs' | 'threadPath'>> & { signingSecret?: string | null; postTo?: PostTo | null; goalId?: string | null; precheck?: string | null }) =>
     call<Automation & { error?: string }>('PATCH', '/api/automations/' + id, patch),
   deleteAutomation: (id: string) => call<{ ok: boolean }>('DELETE', '/api/automations/' + id),
   /** Fire an automation once now. `mode` overrides its saved default for this run only (headless =

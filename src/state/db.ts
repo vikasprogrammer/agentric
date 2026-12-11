@@ -1642,6 +1642,7 @@ function migrate(db: Db): void {
   // sessions table (12k rows on a busy tenant) on each read and each socket tick. Partial: almost no row has one.
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_dm_room ON term_sessions(dm_room) WHERE dm_room IS NOT NULL');
   addColumn(db, 'automations', 'post_to', 'TEXT');         // JSON PostTo: the Messages conversation an automation's runs report into
+  addColumn(db, 'automations', 'precheck', 'TEXT');        // cron only: shell probe run before a spawn (src/edge/precheck.ts)
   addColumn(db, 'chat_rooms', 'name', 'TEXT');
   addColumn(db, 'chat_rooms', 'orchestrate', 'TEXT');
   addColumn(db, 'chat_rooms', 'summary', 'TEXT');                // room: the orchestrator's rolling summary of the conversation…

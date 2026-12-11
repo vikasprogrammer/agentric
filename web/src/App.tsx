@@ -14731,7 +14731,7 @@ const CLEAR_SECRET = ' clear'
 
 function triggerSummary(a: Automation): string {
   switch (a.type) {
-    case 'cron': return a.schedule ? cronToHuman(a.schedule) : 'Schedule'
+    case 'cron': return (a.schedule ? cronToHuman(a.schedule) : 'Schedule') + (a.precheck ? ' · pre-checked' : '')
     case 'webhook': return `Webhook · ${a.filter || 'any event'}`
     case 'slack': return `Slack · ${a.filter || 'any message'}`
     case 'discord': return `Discord · ${a.filter || 'any message'}`
@@ -14846,6 +14846,7 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
   const [scheduleCustom, setScheduleCustom] = useState(false)
   const [filter, setFilter] = useState('')
   const [threadPath, setThreadPath] = useState('')
+  const [precheck, setPrecheck] = useState('') // cron only: the pre-check probe ('' = none)
   // Write-only: '' = leave the stored one alone, CLEAR_SECRET = remove it, anything else = replace it.
   const [signingSecret, setSigningSecret] = useState('')
   const [editSigned, setEditSigned] = useState(false)
@@ -14878,7 +14879,7 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
   // form into view when it opens (or when switching which automation is being edited) so it isn't missed.
   useEffect(() => { if (showForm) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }, [showForm, editId])
 
-  const resetForm = () => { setName(''); setTask(''); setFilter(''); setType('cron'); setMode('headless'); setSchedule('*/30 * * * *'); setScheduleCustom(false); setRunAs(''); setPostTo(''); setAutoGoal(''); setPostThread(false); setThreadPath(''); setSigningSecret(''); setEditSigned(false); setEditId(null) }
+  const resetForm = () => { setName(''); setTask(''); setFilter(''); setType('cron'); setMode('headless'); setSchedule('*/30 * * * *'); setScheduleCustom(false); setRunAs(''); setPostTo(''); setAutoGoal(''); setPostThread(false); setThreadPath(''); setPrecheck(''); setSigningSecret(''); setEditSigned(false); setEditId(null) }
   const startCreate = () => { resetForm(); setShowForm(true); setHint('') }
   const startEdit = (a: Automation) => {
     if (a.type === 'once') return // one-shot deferred runs aren't editable from the console
@@ -14895,6 +14896,7 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
     // A room the editor isn't in still has to be selectable, or saving would silently drop it.
     if (a.postTo?.kind === 'room' && a.postTo.room) { const id = a.postTo.room; setPostRooms((rs) => (rs.some((r) => r.id === id) ? rs : [...rs, { id, label: (a.postToLabel ?? 'Room').replace(/ · thread$/, '') }])) }
     setThreadPath(a.threadPath ?? '')
+    setPrecheck(a.precheck ?? '')
     // The signing secret is write-only — the server never sends it back, only whether one is set. So the
     // field starts empty and blank means "leave it alone"; replacing or clearing it is deliberate.
     setSigningSecret('')
@@ -14921,10 +14923,10 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
     setHint('')
     if (editId) {
       // agentId + type are immutable on edit; everything else is patchable. filter only for event triggers.
-      const r = await api.updateAutomation(editId, { name, mode, schedule: type === 'cron' ? schedule : undefined, filter: FILTER_TYPES.includes(type) ? filter : undefined, task, runAs, postTo: postToReq(), goalId: autoGoal || null, ...webhookPatch() })
+      const r = await api.updateAutomation(editId, { name, mode, schedule: type === 'cron' ? schedule : undefined, filter: FILTER_TYPES.includes(type) ? filter : undefined, task, runAs, postTo: postToReq(), goalId: autoGoal || null, ...(type === 'cron' ? { precheck: precheck.trim() || null } : {}), ...webhookPatch() })
       if (r.error) return setHint('⚠ ' + r.error)
     } else {
-      const r = await api.addAutomation({ name, agentId, type, mode, schedule: type === 'cron' ? schedule : undefined, filter: FILTER_TYPES.includes(type) ? filter : undefined, task, runAs: runAs || undefined, postTo: postToReq(), goalId: autoGoal || undefined, ...webhookPatch() })
+      const r = await api.addAutomation({ name, agentId, type, mode, schedule: type === 'cron' ? schedule : undefined, filter: FILTER_TYPES.includes(type) ? filter : undefined, precheck: type === 'cron' && precheck.trim() ? precheck.trim() : undefined, task, runAs: runAs || undefined, postTo: postToReq(), goalId: autoGoal || undefined, ...webhookPatch() })
       if (r.error) return setHint('⚠ ' + r.error)
     }
     closeForm()
@@ -15103,7 +15105,13 @@ function AutomationsPage({ me, agents, sessions, serverTz, onOpen, nav, agentFil
                       </p>
                     ) })()}
                   </Field>
-                ) : type === 'webhook' ? (
+                ) : null}
+                {type === 'cron' && (
+                  <Field label="Pre-check (optional)" help="A cheap, read-only shell command run in the agent's folder before each scheduled run, so a run that would find nothing never starts. Exit 0 = there is work (the run starts and is given the command's output). Exit 1 = nothing to do (this occurrence is skipped, no session). Anything else = the check broke, so the run starts anyway. Prefix `!` to flip a script that exits 0 when all is clean. It must be allowed outright by the agent's shell policy, and it gets the agent's own secrets, nothing else. Runs it skips are listed in the Audit log as automation.precheck.skipped.">
+                    <Input value={precheck} onChange={(e) => setPrecheck(e.target.value)} className="font-mono" placeholder={'[ "$(curl -s https://example.com/latest)" != "$(cat .last-seen)" ]   (blank = always run)'} />
+                  </Field>
+                )}
+                {type === 'cron' ? null : type === 'webhook' ? (
                   <>
                     <Field label="Trigger filter" help="Which events of the source's stream this automation is about — a comma-separated list, matched against the event name the source sends (an X-…-Event header or an event/type/action field). `prefix.*` matches a family. Blank = every event, which for a busy source means a run per event. Add `when <path> == <value>` (fire only if ALL hold) and/or `unless <path> == <value> and …` (drop if ALL hold) to also test the payload body — ops are == != ~ (contains) !~, joined by `and`. That is how you drop the events that would otherwise cost a whole session just to be ignored, above all the agent's own reply echoing back as a new event. Reach for `unless` there: what identifies an echo is usually a conjunction (posted over the API *and* by a user), and either half on its own also matches real traffic. Write paths against a REAL delivery — open a recent run and read the payload in its prompt — not against the vendor's docs: the same field name often exists at two levels and means different things. Prefer `!=` in a `when`: a wrong path there matches nothing and silently drops every event.">
                       <Input value={filter} onChange={(e) => setFilter(e.target.value)} className="font-mono" placeholder="convo.created, convo.note.*  when state != deleted   (blank = any)" />

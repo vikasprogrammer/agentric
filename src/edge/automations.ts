@@ -18,6 +18,7 @@ import { AgentOS } from '../kernel';
 import { Db } from '../state/db';
 import { DmRef, inboxFileName, TerminalManager } from '../terminal';
 import { CodingRuntimeId, isCodingRuntime, Task, TaskDiscussionDelivery, TaskDispatchBlock, TaskTimelineEntry } from '../types';
+import { runPrecheck, precheckVerdict, precheckBaseEnv, precheckNote, validatePrecheck, type PrecheckResult, type PrecheckVerdict } from './precheck';
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
 import { autoArchiveSessions } from './session-tidy';
@@ -222,6 +223,10 @@ export interface Automation {
   threadPath?: string;
   /** Task template for the spawned session. Webhook payloads are appended at fire time. */
   task: string;
+  /** cron only: a shell probe run in the agent's folder before each occurrence spawns a session —
+   *  exit 0 = work (run, with its stdout), 1 = nothing (skip), else = the probe broke (run anyway).
+   *  Held to the agent's `shell.exec` policy. See `src/edge/precheck.ts`. */
+  precheck?: string;
   /** Where each run's results post in Messages (a DM, a room, or a thread in one) — the run is told, a
    *  bare `message_send` lands there, and the `report` summary is posted for it if it says nothing. */
   postTo?: PostTo;
@@ -257,6 +262,7 @@ interface AutomationRow {
   thread_path: string | null;
   post_to: string | null;
   goal_id?: string | null;
+  precheck?: string | null;
 }
 
 function toAutomation(r: AutomationRow): Automation {
@@ -282,6 +288,7 @@ function toAutomation(r: AutomationRow): Automation {
     threadPath: r.thread_path ?? undefined,
     postTo: parsePostTo(r.post_to),
     ...(r.goal_id ? { goalId: r.goal_id } : {}),
+    ...(r.precheck ? { precheck: r.precheck } : {}),
   };
 }
 
@@ -307,6 +314,8 @@ export interface AddAutomationInput {
   postTo?: PostTo;
   /** The goal its runs work for (validated by the caller). */
   goalId?: string;
+  /** cron only: the pre-check probe ('' / omitted = none). */
+  precheck?: string;
   task: string;
   createdBy?: string;
   /** Member id the fired session should act as — so a cron/webhook/etc. spawn binds THAT member's
@@ -627,6 +636,8 @@ export class Automations {
     let secret: string | undefined;
     let filter: string | undefined;
     let mode: ExecMode = input.mode === 'headless' ? 'headless' : 'interactive';
+    const precheck = (input.precheck || '').trim() || undefined;
+    if (precheck && input.type !== 'cron') throw new Error('a pre-check is only for scheduled (cron) automations');
     if (input.type === 'cron') {
       schedule = (input.schedule || '').trim();
       parseCron(schedule); // throws with a useful message on a bad expression
@@ -666,8 +677,10 @@ export class Automations {
     } else {
       throw new Error('type must be cron, webhook, composio, slack, discord, telegram, or clickup');
     }
+    const id = newId('automation');
+    if (precheck) this.assertPrecheck(input.agentId, id, precheck);
     const a: Automation = {
-      id: newId('automation'),
+      id,
       agentId: input.agentId,
       name: input.name.trim(),
       type: input.type,
@@ -684,11 +697,29 @@ export class Automations {
       threadPath: input.type === 'webhook' ? (input.threadPath?.trim() || undefined) : undefined,
       postTo: input.postTo,
       ...(input.goalId ? { goalId: input.goalId } : {}),
+      ...(precheck ? { precheck } : {}),
     };
     this.db
-      .prepare('INSERT INTO automations (id, agent_id, name, type, mode, schedule, secret, filter, task, enabled, created_by, created_at, run_as, signing_secret, thread_path, post_to, goal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(a.id, a.agentId, a.name, a.type, a.mode, a.schedule ?? null, a.secret ?? null, a.filter ?? null, a.task, 1, a.createdBy ?? null, a.createdAt, a.runAs ?? null, a.signingSecret ?? null, a.threadPath ?? null, a.postTo ? JSON.stringify(a.postTo) : null, a.goalId ?? null);
+      .prepare('INSERT INTO automations (id, agent_id, name, type, mode, schedule, secret, filter, task, enabled, created_by, created_at, run_as, signing_secret, thread_path, post_to, goal_id, precheck) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.agentId, a.name, a.type, a.mode, a.schedule ?? null, a.secret ?? null, a.filter ?? null, a.task, 1, a.createdBy ?? null, a.createdAt, a.runAs ?? null, a.signingSecret ?? null, a.threadPath ?? null, a.postTo ? JSON.stringify(a.postTo) : null, a.goalId ?? null, a.precheck ?? null);
     return a;
+  }
+
+  /** Save-time gate for a pre-check: shape, then the agent's own `shell.exec` policy, which must ALLOW it
+   *  outright — a probe runs on a schedule with nobody to approve it. Returns the error for the editor (or
+   *  an agent's proposal), else undefined. */
+  checkPrecheck(agentId: string, automationId: string, cmd: string): string | undefined {
+    const bad = validatePrecheck(cmd);
+    if (bad) return bad;
+    const d = this.tm.precheckDecision(agentId, automationId, cmd);
+    if (d.effect !== 'allow') {
+      return `pre-check refused: the policy says "${d.effect === 'approve' ? 'ask' : d.effect}" for this command as ${agentId} (${d.reason}). A pre-check runs with nobody to approve it, so it must be allowed outright — keep it read-only.`;
+    }
+    return undefined;
+  }
+  private assertPrecheck(agentId: string, automationId: string, cmd: string): void {
+    const err = this.checkPrecheck(agentId, automationId, cmd);
+    if (err) throw new Error(err);
   }
 
   /** How many pending (enabled, not-yet-fired) one-shot tasks an agent has — the runaway cap. */
@@ -770,9 +801,13 @@ export class Automations {
     return { ok: false, reason: r.queued ? `queued: ${r.reason}` : r.reason };
   }
 
-  update(id: string, patch: { name?: string; mode?: ExecMode; schedule?: string; filter?: string; task?: string; enabled?: boolean; runAs?: string | null; signingSecret?: string | null; threadPath?: string | null; postTo?: PostTo | null; goalId?: string | null }): Automation | undefined {
+  update(id: string, patch: { name?: string; mode?: ExecMode; schedule?: string; filter?: string; task?: string; enabled?: boolean; runAs?: string | null; signingSecret?: string | null; threadPath?: string | null; postTo?: PostTo | null; goalId?: string | null; precheck?: string | null }): Automation | undefined {
     const a = this.get(id);
     if (!a) return undefined;
+    // `precheck`: undefined = leave, null/'' = remove. cron only; re-checked against policy on every change.
+    const nextPrecheck = patch.precheck === undefined ? (a.precheck ?? null) : (patch.precheck || '').trim() || null;
+    if (nextPrecheck && a.type !== 'cron') throw new Error('a pre-check is only for scheduled (cron) automations');
+    if (nextPrecheck && nextPrecheck !== a.precheck) this.assertPrecheck(a.agentId, a.id, nextPrecheck);
     if (patch.schedule !== undefined && a.type === 'cron') parseCron(patch.schedule);
     // `filter` is only meaningful for the event-driven triggers; ignore it on cron/once so an edit can't
     // stamp a stray filter onto a type that never reads one. composio uppercases its slug. `webhook`
@@ -809,7 +844,7 @@ export class Automations {
       nextPostTo = { ...nextPostTo, threadSeq: a.postTo.threadSeq };
     }
     this.db
-      .prepare('UPDATE automations SET name = ?, mode = ?, schedule = ?, filter = ?, task = ?, enabled = ?, run_as = ?, signing_secret = ?, thread_path = ?, post_to = ?, goal_id = ? WHERE id = ?')
+      .prepare('UPDATE automations SET name = ?, mode = ?, schedule = ?, filter = ?, task = ?, enabled = ?, run_as = ?, signing_secret = ?, thread_path = ?, post_to = ?, goal_id = ?, precheck = ? WHERE id = ?')
       .run(
         patch.name?.trim() || a.name,
         patch.mode ?? a.mode,
@@ -822,6 +857,7 @@ export class Automations {
         nextThreadPath,
         nextPostTo ? JSON.stringify(nextPostTo) : null,
         patch.goalId === undefined ? (a.goalId ?? null) : (patch.goalId || null),
+        nextPrecheck,
         id,
       );
     return this.get(id);
@@ -2607,6 +2643,53 @@ export class Automations {
     return derivedConcurrencyCap();                           // RAM-based default
   }
 
+  /** Pre-check bookkeeping: the occurrence (`due`, epoch ms) each automation's probe last settled, and
+   *  the automations whose probe is running now. In memory on purpose — a restart inside the catch-up
+   *  window re-probes that occurrence once, which costs a probe, not a session. */
+  private readonly precheckDone = new Map<string, number>();
+  private readonly precheckInFlight = new Set<string>();
+
+  /**
+   * Run one automation's pre-check for one cron occurrence and act on the answer: spawn with the probe's
+   * output (exit 0), record a skip (exit 1), or spawn anyway with a "the pre-check broke" note (anything
+   * else, including a policy refusal). Returns the verdict, for tests. See `src/edge/precheck.ts`.
+   */
+  async runPrecheckFor(a: Automation, due: number): Promise<PrecheckVerdict | 'deferred'> {
+    const cmd = a.precheck || '';
+    const agentDir = this.os.agents.get(a.agentId)?.dir || process.cwd();
+    const decision = this.tm.precheckDecision(a.agentId, a.id, cmd);
+    let verdict: PrecheckVerdict;
+    let result: PrecheckResult | undefined;
+    let refused: string | undefined;
+    if (decision.effect !== 'allow') {
+      verdict = 'failed';
+      refused = `the policy no longer allows it (${decision.effect === 'approve' ? 'ask' : decision.effect}: ${decision.reason})`;
+    } else {
+      result = await runPrecheck(cmd, agentDir, this.tm.precheckEnv(a.agentId, a.id, precheckBaseEnv(agentDir)));
+      verdict = precheckVerdict(result);
+    }
+    const data = {
+      automation: a.id, name: a.name, agent: a.agentId, due, verdict,
+      exit: result?.exit ?? null, ms: result?.ms ?? 0, timedOut: result?.timedOut || undefined,
+      refused, stderr: verdict === 'failed' ? (result?.stderr || result?.error || '').trim().slice(-300) || undefined : undefined,
+    };
+    if (verdict === 'skip') {
+      this.precheckDone.set(a.id, due);
+      this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: `automation:${a.id}`, type: 'automation.precheck.skipped', data });
+      return verdict;
+    }
+    // The cap was checked when the probe started; re-check now, since a probe can take a minute. Over the
+    // cap → leave the occurrence unsettled so the next tick re-probes it inside the catch-up window.
+    const cap = this.concurrencyCap();
+    if (cap > 0 && this.tm.admissionSessionCount() >= cap) return 'deferred';
+    const fresh = this.get(a.id);
+    if (!fresh || !fresh.enabled) { this.precheckDone.set(a.id, due); return verdict; }
+    this.precheckDone.set(a.id, due);
+    this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: `automation:${a.id}`, type: verdict === 'run' ? 'automation.precheck.passed' : 'automation.precheck.failed', data });
+    this.fire(fresh, { guard: true, runAs: fresh.runAs, extra: precheckNote(verdict, result, refused) });
+    return verdict;
+  }
+
   /** One scheduler pass — public so tests (and a future "catch-up" boot pass) can drive it. */
   tick(now: Date): void {
     // Advance any in-flight async video renders (poll → ingest on completion). Fire-and-forget: it's
@@ -2661,6 +2744,26 @@ export class Automations {
       if (due == null) continue;                                                   // nothing due within the window
       if (a.lastFiredAt && Math.floor(a.lastFiredAt / 60_000) >= Math.floor(due / 60_000)) continue; // that occurrence already ran
       if (overCap()) { deferred++; continue; } // over cap → not stamped; retried next tick until the window closes
+      // A pre-check decides, asynchronously, whether this occurrence is worth a session at all. The tick
+      // only starts it; `runPrecheckFor` fires (or records the skip) when the probe answers.
+      if (a.precheck) {
+        if (this.precheckDone.get(a.id) === due || this.precheckInFlight.has(a.id)) continue;
+        // Same pile-up rule as a plain fire, checked BEFORE spending a probe on an occurrence we'd skip.
+        if (a.lastSessionId && this.tm.reachable(a.lastSessionId)) {
+          const prev = this.tm.supersedeIdleRun(a.lastSessionId);
+          if (prev !== 'superseded' && prev !== 'gone') {
+            if (this.skipNoted.get(a.id) !== due) {
+              this.skipNoted.set(a.id, due);
+              this.os.audit.append({ ts: Date.now(), runId: a.lastSessionId, tenant: this.os.tenant, principal: 'scheduler', type: 'automation.skipped', data: { automation: a.id, name: a.name, agent: a.agentId, due, reason: `previous session still running (${prev})` } });
+            }
+            continue;
+          }
+        }
+        this.precheckInFlight.add(a.id);
+        running++; // hold a slot while the probe runs, so this tick doesn't overshoot the cap with it
+        void this.runPrecheckFor(a, due).finally(() => this.precheckInFlight.delete(a.id));
+        continue;
+      }
       // Bind the automation's run-as member (like the `once` branch) so a cron spawn acts under that
       // identity — its personal Composio/connectors are injected instead of the company-only fallback.
       const r = this.fire(a, { guard: true, runAs: a.runAs });

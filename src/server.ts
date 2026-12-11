@@ -1132,9 +1132,15 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       const str = (v: unknown) => (v != null ? String(v) : undefined);
       const plan = planAutomationEdit(target, {
         name: str(b.name), schedule: str(b.schedule), filter: str(b.filter), task: str(b.task), runAs: str(b.runAs),
+        precheck: str(b.precheck),
         mode: b.mode === 'headless' || b.mode === 'interactive' ? b.mode : undefined,
       }, (ref) => os.team.resolveMemberRef(ref)?.id, (id) => os.team.getMember(id)?.name || os.team.getMember(id)?.email || id);
       if ('error' in plan) return sendJson(res, 400, { ok: false, error: plan.error });
+      // A proposed pre-check is held to the same policy test the editor applies, now rather than at approve.
+      if (plan.after.precheck && plan.after.precheck !== target.precheck) {
+        const refused = autos.checkPrecheck(target.agentId, target.id, plan.after.precheck);
+        if (refused) return sendJson(res, 400, { ok: false, error: refused });
+      }
       const out = tm.postAutomationEditProposal(session, agent, {
         editOf: target.id, agentId: target.agentId, type: target.type as ProposedAutomation['type'], base: automationEditBase(target),
         before: { ...plan.before }, after: plan.after, changes: plan.changes, preview: plan.preview,
@@ -1150,7 +1156,13 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       task: String(b.task || ''),
       mode: (b.mode === 'headless' || b.mode === 'interactive' ? b.mode : undefined) as ProposedAutomation['mode'],
       runAs: b.runAs != null ? String(b.runAs) : undefined,
+      precheck: b.precheck != null && String(b.precheck).trim() ? String(b.precheck).trim() : undefined,
     };
+    if (spec.precheck) {
+      if (spec.type !== 'cron') return sendJson(res, 400, { ok: false, error: 'a pre-check is only for a cron automation' });
+      const refused = autos.checkPrecheck(spec.agentId || agent, 'proposed', spec.precheck);
+      if (refused) return sendJson(res, 400, { ok: false, error: refused });
+    }
     const out = tm.proposeAutomation(session, agent, spec, b.rationale != null ? String(b.rationale) : undefined);
     return sendJson(res, out.ok ? 200 : 400, out);
   }
@@ -3586,6 +3598,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         filter: b.filter !== undefined ? String(b.filter) : undefined,
         signingSecret: b.signingSecret !== undefined ? String(b.signingSecret) : undefined,
         threadPath: b.threadPath !== undefined ? String(b.threadPath) : undefined,
+        precheck: b.precheck ? String(b.precheck) : undefined,
         task: String(b.task || ''),
         createdBy: me.id,
         runAs: runAs || undefined,
@@ -3661,11 +3674,11 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       if (card.base && card.base !== automationEditBase(target)) {
         return sendJson(res, 409, { error: 'the automation was changed after this edit was proposed — reject it and ask the agent again against the current version' });
       }
-      const after = (card.after ?? {}) as { name?: string; mode?: 'headless' | 'interactive'; schedule?: string; filter?: string; task?: string };
+      const after = (card.after ?? {}) as { name?: string; mode?: 'headless' | 'interactive'; schedule?: string; filter?: string; task?: string; precheck?: string };
       try {
         const updated = autos.update(target.id, {
           name: after.name, mode: after.mode, task: after.task,
-          ...(target.type === 'cron' ? { schedule: after.schedule } : { filter: after.filter ?? '' }),
+          ...(target.type === 'cron' ? { schedule: after.schedule, precheck: after.precheck ?? null } : { filter: after.filter ?? '' }),
           runAs: runAs ?? null,
         });
         if (!updated) return sendJson(res, 409, { error: 'the automation this edit targets no longer exists' });
@@ -3686,6 +3699,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         created.push(autos.add({
           agentId: spec.agentId, name: spec.name, type: spec.type,
           mode: spec.mode, schedule: spec.schedule, filter: spec.filter,
+          precheck: spec.precheck,
           task: spec.task, createdBy: me.id, runAs,
         }));
       }
@@ -3942,6 +3956,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         // sends the signing secret only when it's actually being changed — it can't read the current one.
         signingSecret: b.signingSecret === undefined ? undefined : b.signingSecret === null ? null : String(b.signingSecret),
         threadPath: b.threadPath === undefined ? undefined : b.threadPath === null ? null : String(b.threadPath),
+        precheck: b.precheck === undefined ? undefined : b.precheck === null ? null : String(b.precheck),
       });
       return sendJson(res, updated ? 200 : 404, updated ? automationView(updated, req, true) : { error: 'not found' });
     } catch (e) {

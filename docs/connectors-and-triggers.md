@@ -216,6 +216,34 @@ ClickUp** (API token + the generated hook URL to paste into ClickUp); a `clickup
 exists for per-task-scoped overrides. This is the in-platform replacement for the agent-orch
 `/ceoagent` command — same idea, but every effect on the mediated gateway.
 
+### Pre-check for scheduled runs (v0.507.0)
+
+A `cron` automation can carry a **pre-check**: a cheap, read-only shell command run in the agent's folder
+before each occurrence, so an occurrence that would find nothing never starts a session. It uses grep's
+contract:
+
+| Probe exit | What happens |
+|---|---|
+| `0` | there is work: the run starts, and its prompt carries the probe's stdout ("what the pre-check found") |
+| `1` | nothing to do: the occurrence is skipped, no session (audited `automation.precheck.skipped`) |
+| anything else, a timeout (60 s), or a policy refusal | the probe broke: the run starts anyway with a note saying so (`automation.precheck.failed`) |
+
+A script with the opposite convention (exit 0 = all clean) is flipped with a leading `!`. Why it exists: a
+14-day fleet review found 453 runs on one tenant that started a full LLM session only to report "nothing
+new" — release watches that `curl` a version and compare it, a domain check whose own prompt said
+"exit 0 (clean) → do nothing at all".
+
+Governance: the probe runs outside any session, so the PreToolUse gate never sees it. Instead it is
+classified as `shell.exec` for the automation's agent by the same brain (`TerminalManager.precheckDecision`
+→ `policyCheck`) at save time and again before every run, and only an outright `allow` lets it run (`ask`
+has nobody to ask at 3 a.m.). Its env is minimal — PATH/HOME/locale plus the agent's OWN shell secrets
+(manifest `shellSecrets` + Settings → Secrets assignments) — never the server's env, which can carry the
+vault master key. One probe per occurrence: later ticks in that minute neither re-probe nor re-fire; a
+probe holds a concurrency slot while it runs and re-checks the cap before it spawns. Set it in the
+automation editor, or an agent proposes one through `automation_propose({ editOf, precheck })` (the
+**Edit with agent…** brief suggests it when recent runs mostly found nothing). Code: `src/edge/precheck.ts`;
+pinned by `scripts/automation-precheck-test.cjs`.
+
 ## Layer B — Connectors (egress)
 
 Unchanged machinery (`connectors.ts` → `.mcp.json` → gate hook), plus P3. Selection at launch:

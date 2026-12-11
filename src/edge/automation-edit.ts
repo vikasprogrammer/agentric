@@ -23,6 +23,7 @@ import { createHash } from 'crypto';
 import type { Automation } from './automations';
 import { parseCron } from './automations';
 import { validateFilter } from './webhook-ingress';
+import { validatePrecheck } from './precheck';
 
 /** The fields an edit proposal may change — exactly what `Automations.update` accepts from a human edit,
  *  minus the credentials (`signingSecret`) and toggles (`enabled`) an agent has no business proposing. */
@@ -34,6 +35,8 @@ export interface AutomationEditPatch {
   mode?: 'headless' | 'interactive';
   /** undefined = keep; '' = clear back to company identity; else a member id or email. */
   runAs?: string;
+  /** cron only. undefined = keep; '' = remove the pre-check; else the probe command. */
+  precheck?: string;
 }
 
 /** The editable snapshot of an automation — what an edit card stores as `before` and `after`. */
@@ -44,6 +47,7 @@ export interface AutomationEditState {
   filter?: string;
   task: string;
   runAs?: string;
+  precheck?: string;
 }
 
 export const EDITABLE_TYPES: ReadonlyArray<Automation['type']> = ['cron', 'webhook', 'composio', 'slack', 'discord', 'telegram', 'clickup'];
@@ -58,18 +62,21 @@ export function editStateOf(a: Automation): AutomationEditState {
     ...(FILTER_TYPES.includes(a.type) && a.filter ? { filter: a.filter } : {}),
     task: a.task,
     ...(a.runAs ? { runAs: a.runAs } : {}),
+    ...(a.type === 'cron' && a.precheck ? { precheck: a.precheck } : {}),
   };
 }
 
 /** A stable fingerprint of the editable fields, so approval can tell the automation moved underneath it. */
 export function automationEditBase(a: Automation): string {
   const s = editStateOf(a);
-  const canon = [s.name, s.mode, s.schedule ?? '', s.filter ?? '', s.task, s.runAs ?? ''];
+  // `precheck` joins the fingerprint only when set, so a card proposed before pre-checks existed still
+  // matches an automation that has none.
+  const canon = [s.name, s.mode, s.schedule ?? '', s.filter ?? '', s.task, s.runAs ?? '', ...(s.precheck ? [s.precheck] : [])];
   return createHash('sha256').update(JSON.stringify(canon)).digest('hex').slice(0, 16);
 }
 
 const FIELD_LABEL: Record<keyof AutomationEditState, string> = {
-  name: 'name', mode: 'mode', schedule: 'schedule', filter: 'filter', task: 'task prompt', runAs: 'run as',
+  name: 'name', mode: 'mode', schedule: 'schedule', filter: 'filter', task: 'task prompt', runAs: 'run as', precheck: 'pre-check',
 };
 
 /**
@@ -123,7 +130,15 @@ export function planAutomationEdit(
     }
   }
 
-  const keys: (keyof AutomationEditState)[] = ['name', 'schedule', 'filter', 'mode', 'runAs', 'task'];
+  if (patch.precheck !== undefined) {
+    if (current.type !== 'cron') return { error: 'a pre-check only applies to a cron automation' };
+    const pc = patch.precheck.trim();
+    const bad = validatePrecheck(pc || undefined);
+    if (bad) return { error: bad };
+    if (pc) after.precheck = pc; else delete after.precheck;
+  }
+
+  const keys: (keyof AutomationEditState)[] = ['name', 'schedule', 'filter', 'mode', 'runAs', 'precheck', 'task'];
   const changes = keys.filter((k) => (before[k] ?? '') !== (after[k] ?? ''));
   if (!changes.length) return { error: 'that edit changes nothing — every field you sent matches the automation as it is' };
 
@@ -177,6 +192,7 @@ export interface AgentAutomationView {
   runAs: string;
   createdBy: string;
   task: string;
+  precheck?: string;
   lastFiredAt?: number;
   runAt?: number;
 }
@@ -191,6 +207,7 @@ export function agentAutomationView(a: Automation, label: (memberId: string) => 
   return {
     id: a.id, name: a.name, agentId: a.agentId, type: a.type, trigger, mode: a.mode, enabled: a.enabled,
     runAs: a.runAs ? label(a.runAs) : 'company identity', createdBy, task,
+    ...(a.precheck ? { precheck: a.precheck } : {}),
     ...(a.lastFiredAt ? { lastFiredAt: a.lastFiredAt } : {}),
     ...(a.type === 'once' && a.runAt ? { runAt: a.runAt } : {}),
   };
@@ -212,7 +229,7 @@ export function buildAutomationEditBrief(a: Automation, opts: { memberName: stri
   const runs = opts.runs.length
     ? opts.runs.map((r) => `- ${ago(r.createdAt)} · ${r.status}${r.title ? ` · ${r.title}` : ''}${r.summary ? ` — ${r.summary}` : ''}`).join('\n')
     : '- (no runs yet)';
-  const fields = a.type === 'cron' ? 'name, schedule, mode, runAs, task' : 'name, filter, mode, runAs, task';
+  const fields = a.type === 'cron' ? 'name, schedule, mode, runAs, precheck, task' : 'name, filter, mode, runAs, task';
   return [
     `${opts.memberName} opened this session to EDIT an automation you run. Help them change it.`,
     '',
@@ -222,6 +239,7 @@ export function buildAutomationEditBrief(a: Automation, opts: { memberName: stri
     `- trigger: ${trigger}`,
     `- mode: ${a.mode}`,
     `- runs as: ${opts.runAsLabel}`,
+    ...(a.type === 'cron' ? [`- pre-check: ${a.precheck ? `\`${a.precheck}\`` : 'none (every occurrence starts a run)'}`] : []),
     `- enabled: ${a.enabled ? 'yes' : 'no'}`,
     `- task prompt (what each fired run receives, verbatim):`,
     '```',
@@ -235,7 +253,8 @@ export function buildAutomationEditBrief(a: Automation, opts: { memberName: stri
     opts.note?.trim()
       ? `1. They said what they want: "${opts.note.trim()}". Restate the change in one line, and ask only if something is genuinely ambiguous.`
       : `1. Ask what they want to change, in one short question. If they want ideas, ground them in the configuration and the recent runs above (use \`session_open\` on a run if you need detail) — don't invent problems.`,
-    `2. Show the concrete change before proposing it — for a task prompt, the full revised text; for a schedule, the cron expression AND what it means in words.`,
+    `2. Show the concrete change before proposing it — for a task prompt, the full revised text; for a schedule, the cron expression AND what it means in words.` +
+      (a.type === 'cron' ? ` If the recent runs mostly found nothing and the task starts with a deterministic "is there anything new?" step, suggest a \`precheck\`: a read-only command that exits 0 when there is work and 1 when there is none, so empty occurrences never start a run.` : ''),
     `3. When they agree, call \`automation_propose\` with \`editOf: "${a.id}"\`, ONLY the fields that change (${fields}), and a one-line \`rationale\`. \`task\` replaces the WHOLE prompt, so send the complete revised text, never a fragment. The trigger type and the agent can't be changed by an edit — if they need that, propose a new automation instead, then propose deleting the old one (\`action: "delete"\`). To pause or resume it, use \`action: "pause"\` / \`"resume"\` with the same \`editOf\`.`,
     opts.canApprove
       ? `4. The edit is a DRAFT until it's approved on the Automations page — ${opts.memberName} can approve it there. Tell them that; don't claim it's applied.`

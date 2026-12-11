@@ -927,6 +927,7 @@ const TOOLS = [
         agentId: { type: 'string', description: 'Which agent the automation runs. Defaults to you (the proposing agent).' },
         mode: { type: 'string', enum: ['headless', 'interactive'], description: 'headless (unattended, default for event triggers) or interactive.' },
         runAs: { type: 'string', description: 'Optional member (id or email) the fired session should ACT AS, so THEIR personal connectors — e.g. their own Composio Gmail — are injected. Omit to run as the company identity (shared connectors only). Suggest this whenever the task uses a person\'s personal apps.' },
+        precheck: { type: 'string', description: 'cron only: a cheap READ-ONLY shell command run in your folder before each occurrence, so a run that would find nothing never starts. grep\'s contract: exit 0 = there is work (the run starts and gets the command\'s output), exit 1 = nothing to do (skipped, no session), anything else = the check broke (the run starts anyway). E.g. `[ "$(curl -s https://example.com/latest)" != "$(cat .last-seen)" ]`. It must be allowed by your shell policy outright. In an edit, "" removes it. Propose one when your task starts with a deterministic "is there anything new?" step.' },
         rationale: { type: 'string', description: 'Why this automation is worth running (or, for an edit, why the change) — the approver reads this to decide.' },
         editOf: { type: 'string', description: 'The id of an EXISTING automation to edit (or pause/resume/delete) instead of creating a new one — see automation_list. For an edit, send only the fields that change; name and task are then optional.' },
         action: { type: 'string', enum: ['pause', 'resume', 'delete'], description: 'With `editOf`: propose pausing it (stops firing, config kept), resuming a paused one, or deleting it for good. Omit for a create or a field edit.' },
@@ -2657,6 +2658,7 @@ async function automationPropose(args: Record<string, unknown>): Promise<string>
       agentId: args.agentId ? String(args.agentId) : undefined,
       mode: args.mode ? String(args.mode) : undefined,
       runAs: args.runAs ? String(args.runAs) : undefined,
+      precheck: args.precheck ? String(args.precheck) : undefined,
       rationale: args.rationale ? String(args.rationale) : undefined,
     }),
   });
@@ -2684,7 +2686,7 @@ async function automationProposeLifecycle(editOf: string, action: string, args: 
  *  string is meaningful — `runAs: ""` clears back to company identity), so omission means "keep". */
 async function automationProposeEdit(editOf: string, args: Record<string, unknown>): Promise<string> {
   const body: Record<string, unknown> = { session: SESSION, agent: AGENT, editOf };
-  for (const k of ['name', 'task', 'schedule', 'filter', 'mode', 'runAs', 'rationale']) if (args[k] !== undefined && args[k] !== null) body[k] = String(args[k]);
+  for (const k of ['name', 'task', 'schedule', 'filter', 'mode', 'runAs', 'precheck', 'rationale']) if (args[k] !== undefined && args[k] !== null) body[k] = String(args[k]);
   const res = await fetch(AOS_URL + '/api/agent/automation/propose', {
     method: 'POST',
     headers: H({ 'content-type': 'application/json' }),
