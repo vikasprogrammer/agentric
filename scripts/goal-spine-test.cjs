@@ -175,6 +175,14 @@ const { workContextFor } = require(path.join(ROOT, 'dist/edge/work-context.js'))
     m = await member(owner, 'PATCH', `/api/automations/${aid}`, { goalId: 'gl_nope' });
     assert(m.status === 400, 'patching to an unknown goal is refused', m);
 
+    // Every trigger type can be created over the API (v0.506.1: telegram/clickup used to come back as cron).
+    m = await member(owner, 'POST', '/api/automations', { agentId: 'engineer', name: 'Group watch', type: 'telegram', filter: '-1001234567890', task: 'x' });
+    assert(m.status === 200 && m.body.type === 'telegram' && m.body.filter === '-1001234567890', 'a telegram automation is created as telegram', m);
+    m = await member(owner, 'POST', '/api/automations', { agentId: 'engineer', name: 'Task comments', type: 'clickup', task: 'x' });
+    assert(m.status === 200 && m.body.type === 'clickup', 'a clickup automation is created as clickup', m);
+    m = await member(owner, 'POST', '/api/automations', { agentId: 'engineer', name: 'Bad watch', type: 'telegram', filter: '-1001234567890 when text', task: 'x' });
+    assert(m.status === 400, 'a telegram filter is still validated on create', m);
+
     // Bets board carries task counts.
     m = await member(owner, 'GET', `/api/bets?goal=${gA.id}`);
     const b1 = (m.body.bets || []).find((b) => b.id === bet1.id);
