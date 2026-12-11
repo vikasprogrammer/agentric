@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.506.2] - 2026-12-11
+
+### Fixed
+- **Telegram agent bots can be turned on.** v0.506.0 shipped agent bots in the socket, the settings store and the console, but not in `PUT /api/settings/integrations`, which ignored `telegramAgentBots`: Save in Settings did nothing and no agent bot could start. The route now takes the list (array or comma/space string, at most 10, each a tenant-wide vault key that must already hold a token), validates it before anything else in the save is written, audits `telegram.agent_bots.set` by key name, and restarts the poller. `GET` returns the saved keys, and clearing the company bot token no longer deletes telegram automations that an agent bot still serves. Pinned by the new `scripts/telegram-settings-route-test.cjs`, which drives the real route (the socket test drove the store directly and never noticed).
+  **For admins:** saving Agent bots in Settings → Integrations → Telegram now works. [Open Integrations](#/connectors/creds)
+
 ## [0.506.1] - 2026-12-11
 
 ### Fixed
