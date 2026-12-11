@@ -183,6 +183,15 @@ const { workContextFor } = require(path.join(ROOT, 'dist/edge/work-context.js'))
     m = await member(owner, 'POST', '/api/automations', { agentId: 'engineer', name: 'Bad watch', type: 'telegram', filter: '-1001234567890 when text', task: 'x' });
     assert(m.status === 400, 'a telegram filter is still validated on create', m);
 
+    // Pre-check rides the real routes (v0.507.0), create + edit + refusal.
+    m = await member(owner, 'POST', '/api/automations', { agentId: 'engineer', name: 'Release watch', type: 'cron', schedule: '0 3 * * *', task: 'x', precheck: '[ -s new.txt ]' });
+    assert(m.status === 200 && m.body.precheck === '[ -s new.txt ]', 'POST /api/automations stores a pre-check', m);
+    const pcId = m.body.id;
+    m = await member(owner, 'PATCH', `/api/automations/${pcId}`, { precheck: null });
+    assert(m.status === 200 && !m.body.precheck, 'PATCH precheck:null removes it', m);
+    m = await member(owner, 'PATCH', `/api/automations/${pcId}`, { precheck: 'rm -rf /' });
+    assert(m.status === 400 && /pre-check refused/.test(m.body.error), 'PATCH refuses a probe the policy does not allow outright', m);
+
     // Bets board carries task counts.
     m = await member(owner, 'GET', `/api/bets?goal=${gA.id}`);
     const b1 = (m.body.bets || []).find((b) => b.id === bet1.id);
