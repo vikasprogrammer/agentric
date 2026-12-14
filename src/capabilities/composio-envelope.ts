@@ -69,6 +69,12 @@ function envelopeKind(name: string): 'execute' | 'bash' | 'workbench' | 'connect
   }
 }
 
+/** A Gmail send of an existing draft (`GMAIL_SEND_DRAFT`) — the one email action whose recipients are not
+ *  in its arguments. */
+export function isDraftSend(slug: string): boolean {
+  return /(^|__)GMAIL_SEND_DRAFT$/i.test(slug);
+}
+
 /** One real action carried inside a `COMPOSIO_MULTI_EXECUTE_TOOL` envelope. */
 interface Action {
   slug: string;
@@ -202,6 +208,10 @@ export function unwrapComposioEnvelope(
     const s = score(a.slug, a.args, orgDomains);
     if (s > best) { best = s; chosen = a; }
   }
+  // A draft send carries only `draft_id` — who it goes to lives in the mailbox, not the call. Keep EVERY
+  // draft id in the batch so the approval card can be filled in from Gmail (gmail-drafts.ts) for all of
+  // them, not just the one that set the tier.
+  const draftIds = [...new Set(actions.flatMap((a) => (isDraftSend(a.slug) && typeof a.args.draft_id === 'string' && a.args.draft_id.trim() ? [a.args.draft_id.trim()] : [])))];
   return {
     capability: CONNECTOR_CALL,
     args: {
@@ -210,6 +220,7 @@ export function unwrapComposioEnvelope(
       input: chosen.args,
       composioActions: actions.map((a) => a.slug),
       ...(actions.length > 1 ? { composioBatch: actions.length } : {}),
+      ...(draftIds.length ? { composioDraftIds: draftIds } : {}),
     },
     actions: actions.map((a) => a.slug),
     kind,

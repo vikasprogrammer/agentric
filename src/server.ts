@@ -117,7 +117,7 @@ import { CATALOG, redact } from './connectors/connectors';
 import { warmConnectorPackages } from './connectors/npx-warm';
 import { GithubIdentity } from './edge/github-identity';
 import { PrCache, taskPrRefs, taskPrRefsBulk, prSummary, type PrToken } from './edge/task-prs';
-import { convertAppManifest, userInstallationStatus } from './connectors/github';
+import { convertAppManifest, mergePullRequest, userInstallationStatus } from './connectors/github';
 import { redactHost, type HostProtocol, type HostPosture } from './hosts/hosts';
 import { listConnectedAccounts, deleteConnectedAccount, listToolkits, serviceUserId, initiateConnection, verifyComposioWebhook, parseComposioEvent } from './connectors/composio';
 import { supersededExpired } from './connectors/composio-identity';
@@ -5065,6 +5065,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   const taskMention = p.match(/^\/api\/tasks\/mention\/([\w-]+)$/);
   const taskDispatch = p.match(/^\/api\/tasks\/([\w-]+)\/dispatch$/);
   const taskPrs = p.match(/^\/api\/tasks\/([\w-]+)\/prs$/);
+  const taskMergePr = p.match(/^\/api\/tasks\/([\w-]+)\/merge-pr$/);
   const taskAttachments = p.match(/^\/api\/tasks\/([\w-]+)\/attachments$/);
   const taskAttachmentRaw = p.match(/^\/api\/tasks\/[\w-]+\/attachments\/([\w-]+)\/raw$/);
   const taskAttachment = p.match(/^\/api\/tasks\/[\w-]+\/attachments\/([\w-]+)$/);
@@ -5140,6 +5141,37 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // The same PR list, but with the stale entries re-fetched from GitHub first (`?refresh=1` forces the
   // lot). Tokens are tried member-first — a member's linked account can see repos the company App isn't
   // installed on, and vice versa — and with neither configured this degrades to the parsed links alone.
+  // Merge the PR a blocked task's agent is WAITING on (its open `wait_for({ pr })`), as the clicking
+  // member — their own linked GitHub token, never the bot: a merge is the human's decision and GitHub
+  // should say so. The card offered only Unblock / Unblock & run, which merge nothing; a member typing
+  // "merge" into the note was asking for exactly this. The wait is nudged to re-check now, so the agent
+  // resumes on its own plan (`then`) within a scheduler tick instead of up to ten minutes later.
+  if (taskMergePr && method === 'POST') {
+    const task = os.tasks.get(taskMergePr[1]);
+    if (!task) return sendJson(res, 404, { error: 'task not found' });
+    const agentId = (task.assignee || '').startsWith('agent:') ? task.assignee!.slice('agent:'.length) : '';
+    if (!isAdmin(me) && task.owner !== me.id && !(agentId && os.team.canRun(me, agentId))) {
+      return sendJson(res, 403, { error: 'only the task owner, someone who can run its agent, or an admin can merge for it' });
+    }
+    const b = await readBody(req);
+    const wait = tm.taskOpenWaits([task.id])[task.id];
+    if (!wait || wait.kind !== 'pr' || (b.waitId && b.waitId !== wait.id)) return sendJson(res, 409, { error: 'this task is no longer waiting on a pull request' });
+    const ref = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(wait.target);
+    if (!ref) return sendJson(res, 400, { error: 'unreadable pull request reference' });
+    const gh = new GithubIdentity(os);
+    const mine = await gh.ensureFresh(me.id).catch(() => undefined);
+    if (!mine?.token || gh.isExpired(mine)) {
+      return sendJson(res, 412, { error: 'link your GitHub account (Settings → Profile) to merge from here — or open the PR and merge it there', url: wait.url });
+    }
+    const out = await mergePullRequest(mine.token, ref[1], ref[2], Number(ref[3]));
+    if ('error' in out) {
+      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'github.pr.merge_failed', data: { task: task.id, pr: wait.target, error: out.error, status: out.status } });
+      return sendJson(res, 422, { error: `GitHub refused the merge: ${out.error}`, url: wait.url });
+    }
+    os.db.prepare("UPDATE agent_waits SET next_check_at = ? WHERE id = ? AND status = 'waiting'").run(Date.now(), wait.id);
+    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'github.pr.merged', data: { task: task.id, pr: wait.target, sha: out.sha, method: out.method, login: mine.login, via: 'inbox' } });
+    return sendJson(res, 200, { ok: true, pr: wait.target, method: out.method, url: wait.url });
+  }
   if (taskPrs && method === 'GET') {
     const task = os.tasks.get(taskPrs[1]);
     if (!task) return sendJson(res, 404, { error: 'task not found' });
@@ -8879,6 +8911,11 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required — “always approve” loosens the gate durably' });
     const decision = { effect: 'approve' as const, level: ap.level, riskClass: riskClassForLevel(ap.level), reason: ap.reason };
     const brief = briefFor(ap.attempt.capabilityId, ap.attempt.args, decision);
+    // An email whose recipients we never learned has nothing to scope a durable rule to — "always" here
+    // would mean every email. Refuse BEFORE approving, so the click changes nothing and the card stays.
+    if (ap.attempt.capabilityId === 'email.send' && brief.signature.endsWith('|unknown')) {
+      return sendJson(res, 409, { error: 'this email\'s recipients are unknown, so “always” would approve every email — approve it once instead' });
+    }
     // The run is waiting — approve this attempt regardless of whether the durable rule lands.
     os.approvals.resolve(alwaysMatch[1], true, me.email);
     const { rule, added } = os.autoApprovals.add({ signature: brief.signature, capability: ap.attempt.capabilityId, label: describeBrief(brief), example: brief.headline, addedBy: me.email });

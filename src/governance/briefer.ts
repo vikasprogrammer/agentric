@@ -73,6 +73,23 @@ function verbFor(capability: string, args: Record<string, unknown>): ActionVerb 
   }
 }
 
+/** The parsed recipients of an email send (enricher), widened by a draft lookup when one ran. */
+function emailRecipientsOf(args: Record<string, unknown>): string[] {
+  return Array.isArray(args.emailRecipients) ? [...new Set((args.emailRecipients as unknown[]).map((x) => String(x).toLowerCase()))].sort() : [];
+}
+
+/** What the server read back from the mailbox for a draft send (connectors/gmail-drafts.ts). */
+function emailDraftsOf(args: Record<string, unknown>): Array<{ missing?: boolean }> {
+  return Array.isArray(args.emailDrafts) ? (args.emailDrafts as Array<{ missing?: boolean }>).filter((d) => d && typeof d === 'object') : [];
+}
+
+/** How many emails one approval sends — a Composio batch can carry several (composio-envelope.ts). */
+function emailCount(args: Record<string, unknown>): number {
+  const total = num(args.emailDraftsTotal) ?? (Array.isArray(args.composioDraftIds) ? args.composioDraftIds.length : undefined);
+  const batch = num(args.composioBatch);
+  return Math.max(1, total ?? 0, batch ?? 0);
+}
+
 function targetFor(capability: string, args: Record<string, unknown>, input: Record<string, unknown>): BriefTarget {
   const host = str(args.host);
   if (capability === 'net.connect' || capability === 'ssh.exec' || (host && args.netEgress === true)) {
@@ -85,8 +102,13 @@ function targetFor(capability: string, args: Record<string, unknown>, input: Rec
     return { kind: 'file', label, outsideWorkdir: args.outsideWorkdir === true };
   }
   if (capability === 'email.send') {
-    const to = Array.isArray(args.emailRecipients) ? (args.emailRecipients as unknown[]).map(String) : [];
-    return { kind: 'recipient', label: to.length ? truncate(to.join(', '), 60) : 'a recipient', count: to.length || undefined };
+    const to = emailRecipientsOf(args);
+    const drafts = emailDraftsOf(args);
+    const label = to.length
+      ? truncate(to.join(', '), 60)
+      : drafts.length && drafts.every((d) => d.missing) ? (drafts.length === 1 ? 'a draft that no longer exists' : 'drafts that no longer exist')
+      : 'an unknown recipient';
+    return { kind: 'recipient', label, count: to.length || undefined };
   }
   const amountUsd = num(args.amountUsd);
   if (amountUsd !== undefined) return { kind: 'money', label: `$${amountUsd.toFixed(2)}`, amountUsd };
@@ -138,6 +160,12 @@ function headlineFor(capability: string, args: Record<string, unknown>, input: R
     const cmd = commandText(args.command) || commandText(input.command);
     return truncate(cmd ? `Run: ${cmd}` : `${VERB_WORD[verb]} ${target.label}`, 120);
   }
+  // One approval can send a whole batch of emails; the headline must say so, or an approver clears four
+  // sends having read one.
+  if (capability === 'email.send') {
+    const n = emailCount(args);
+    if (n > 1) return truncate(`Send ${n} emails to ${target.label}`, 120);
+  }
   return truncate(`${VERB_WORD[verb]} ${target.label}`, 120);
 }
 
@@ -158,6 +186,9 @@ function rationaleFor(decision: Decision, args: Record<string, unknown>, target:
   if (target.outsideWorkdir === true) notes.push("writes outside the agent's own folder");
   if (target.amountUsd !== undefined) notes.push(`moves ${target.label}`);
   if (target.count !== undefined && target.kind !== 'recipient') notes.push(`affects ${target.count}`);
+  const drafts = emailDraftsOf(args);
+  const gone = drafts.filter((d) => d.missing).length;
+  if (gone) notes.push(gone === drafts.length && drafts.length === 1 ? 'the draft no longer exists in the mailbox — approving sends nothing' : `${gone} of ${drafts.length} drafts no longer exist in the mailbox`);
   return notes.length ? `${base} (${notes.join('; ')})` : base;
 }
 
@@ -167,6 +198,10 @@ function signatureFor(capability: string, verb: ActionVerb, target: BriefTarget,
   else if (capability === 'file.write') key = pathFamily(str(input.file_path) || str(input.path) || '');
   else if (capability === 'shell.exec') key = `${args.composioRemote === true ? 'composio-remote:' : ''}${commandHead(commandText(args.command) || commandText(input.command))}`;
   else if (capability.startsWith('connector')) key = str(args.tool);
+  // An email is keyed on WHO it goes to. Keyless, "Always approve" on one email silenced every future
+  // email from every agent while the card read "Send to <one address>". Unknown recipients key as
+  // `unknown`, which the always-approve route refuses — there is nothing to scope the rule to.
+  else if (capability === 'email.send') key = emailRecipientsOf(args).join(',') || 'unknown';
   return `${capability}|${verb}|${target.kind}|${key}`.toLowerCase();
 }
 

@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.508.0] - 2026-12-14
+
+### Added
+- **Draft-send approvals show who the email goes to.** `GMAIL_SEND_DRAFT` carries only a `draft_id`, so its approval card read "Send to a recipient": no address, no subject, a 4-email Composio batch shown as one send, and a draft deleted or edited in Gmail since it was staged looked like a fresh one. After the card is raised, the server now reads every draft in the call back from the mailbox (Composio proxy → Gmail `drafts.get`, metadata only, under the same Composio shelf and active Gmail account the send would use) and stamps recipients, subject and snippet onto the approval and its card. A draft Gmail no longer has is flagged ("approving sends nothing"). The lookup is advisory: it never changes the decision, and a failed lookup leaves the card as it was. Audited `approval.draft.resolved` / `.unresolved`. The headline now counts a batch ("Send 4 emails to …"). On a live tenant, one pending card's draft had already been deleted from Gmail.
+  **For admins:** email approvals for staged drafts now show the recipients, subject and a preview of each email, and warn you when a draft has been deleted.
+- **A task waiting on a PR merge can be merged from its Inbox card.** A task "blocked on you" whose agent already registered `wait_for({ pr })` offered only Unblock / Unblock & run. Neither merges anything, and the second started a run alongside the one the wait would start anyway. The card now says what will resume the task ("Waiting on owner/repo#12 — engineer resumes on its own when it merges"), links the PR, and offers **Merge PR**. The merge uses the clicking member's own linked GitHub token, never the bot, and the repo's allowed method (squash → merge → rebase). It nudges the wait to re-check now. New `POST /api/tasks/:id/merge-pr`, scoped to the task's open PR wait (task owner, someone who can run its agent, or an admin), audited `github.pr.merged` / `.merge_failed`. Unblock & run is hidden while a wait is open, and Unblock becomes "Unblock anyway".
+  **For users:** when an agent's task is waiting on you to merge a pull request, you can open or merge it straight from the Inbox card, and the agent picks up on its own once it merges. [Open Inbox](#/inbox)
+
+### Fixed
+- **"Always approve" on one email no longer approves every email.** The email signature had no key (`email.send|send|recipient|`), so one owner click silenced every future email from every agent, while the card read "Send to <one address>". Emails are now keyed on their sorted recipient list. An email whose recipients are unknown keys as `unknown`; `POST /api/approvals/:id/always` refuses it (409, approval left pending) and the console hides the button. An existing keyless rule no longer matches anything. Pinned by `scripts/inbox-draft-and-pr-wait-test.cjs` (29 checks).
+
 ## [0.507.1] - 2026-12-14
 
 ### Fixed
