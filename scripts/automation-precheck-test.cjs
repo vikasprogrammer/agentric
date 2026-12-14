@@ -159,6 +159,23 @@ const audits = (type) => aos.db.prepare('SELECT data FROM audit_events WHERE typ
     autos.remove(a.id);
   }
   {
+    // The company GitHub bot token reaches the probe (a `gh pr list` watcher needs it); an agent's own
+    // GH_TOKEN wins over it, exactly as at launch.
+    let env = await tm.precheckEnv('watcher', 'au_x', precheckBaseEnv(AGENT_DIR));
+    assert(!env.GH_TOKEN, 'no bot configured → no GH_TOKEN in the probe env');
+    aos.settings.setGithubAppId('12345', 'test');
+    aos.secrets.set(aos.tenant, 'github_private_key', 'not-a-real-key', { principal: '*', updatedBy: 'test' });
+    aos.settings.setGithubInstallationId('777', 'test');
+    aos.secrets.set(aos.tenant, 'github_bot_token:777', JSON.stringify({ token: 'ghs_bot', expiresAt: Date.now() + 3600e3 }), { principal: '*', updatedBy: 'test' });
+    env = await tm.precheckEnv('watcher', 'au_x', precheckBaseEnv(AGENT_DIR));
+    assert(env.GH_TOKEN === 'ghs_bot' && env.GITHUB_TOKEN === 'ghs_bot', 'the bot token reaches the probe env', Object.keys(env));
+    aos.secrets.set(aos.tenant, 'GH_TOKEN', 'agent-pat', { principal: 'watcher', updatedBy: 'test' });
+    aos.agents.set('watcher', { ...aos.agents.get('watcher'), shellSecrets: ['PROBE_KEY', 'GH_TOKEN'] });
+    env = await tm.precheckEnv('watcher', 'au_x', precheckBaseEnv(AGENT_DIR));
+    assert(env.GH_TOKEN === 'agent-pat', "the agent's own GH_TOKEN wins over the bot", env.GH_TOKEN);
+    aos.agents.set('watcher', { ...aos.agents.get('watcher'), shellSecrets: ['PROBE_KEY'] });
+  }
+  {
     // No pre-check → unchanged behaviour.
     const a = mk(undefined);
     autos.tick(minute);

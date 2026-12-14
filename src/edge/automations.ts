@@ -2665,7 +2665,7 @@ export class Automations {
       verdict = 'failed';
       refused = `the policy no longer allows it (${decision.effect === 'approve' ? 'ask' : decision.effect}: ${decision.reason})`;
     } else {
-      result = await runPrecheck(cmd, agentDir, this.tm.precheckEnv(a.agentId, a.id, precheckBaseEnv(agentDir)));
+      result = await runPrecheck(cmd, agentDir, await this.tm.precheckEnv(a.agentId, a.id, precheckBaseEnv(agentDir)));
       verdict = precheckVerdict(result);
     }
     const data = {
