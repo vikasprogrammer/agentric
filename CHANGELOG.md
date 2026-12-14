@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.507.1] - 2026-12-14
+
+### Fixed
+- **A pre-check can call `gh`.** The probe env now carries the company GitHub bot token the run itself gets (an agent's own `GH_TOKEN` still wins), so a release watcher's `gh pr list` against a private repo works instead of failing and running the agent every time. The probe waits for a cold token to be re-minted.
+
 ## [0.507.0] - 2026-12-11
 
 ### Added

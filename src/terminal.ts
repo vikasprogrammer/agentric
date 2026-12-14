@@ -7589,12 +7589,21 @@ export class TerminalManager {
   }
 
   /** The env a pre-check probe gets: a minimal base plus the agent's OWN shell secrets (manifest
-   *  `shellSecrets` + Settings → Secrets assignments). Never the server's env. */
-  precheckEnv(agent: string, automationId: string, base: Record<string, string>): Record<string, string> {
+   *  `shellSecrets` + Settings → Secrets assignments) and the company GitHub bot token the run itself
+   *  would get — the typical probe is a `gh pr list` against a private repo, and the box's own `gh` login
+   *  is not the agent's. Never the server's env. Never a linked member's token: a probe only reads, and
+   *  there is no run-as human on a schedule to act as. Async because, unlike a launch, a probe can
+   *  afford to wait for a cold bot token to be re-minted (launch withholds an expired one). */
+  async precheckEnv(agent: string, automationId: string, base: Record<string, string>): Promise<Record<string, string>> {
     const env = { ...base };
     const runId = `precheck:${automationId}`;
     this.injectShellSecrets(env, agent, this.os.agents.get(agent) as { shellSecrets?: string[] } | undefined, runId);
     this.injectAssignedSecrets(env, agent, runId);
+    if (!env.GH_TOKEN) {
+      const gh = new GithubIdentity(this.os);
+      if (gh.botConfigured()) await gh.ensureBotToken().catch(() => undefined);
+      this.injectGithubBaseline(env, agent, runId);
+    }
     return env;
   }
 
