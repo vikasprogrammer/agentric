@@ -21,6 +21,7 @@ import { computeAgentStat } from './state/agent-stats';
 import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, claudeMdPatchOf, contentHash, diffStat, readAgentSnapshot, resolveClaudeMd, type ClaudeMdPatch } from './state/agent-edit';
 import { mintToolRouterSessionAsync, COMPOSIO_KEY_HEADER, serviceUserId, type MintOptions } from './connectors/composio';
 import { listConnectedAccounts } from './connectors/composio';
+import { draftIdsOf, findGmailDraft, MAX_DRAFT_LOOKUPS, type DraftSummary } from './connectors/gmail-drafts';
 import { activeToolkits, resolveIdentities } from './connectors/composio-identity';
 import { exclusionFor } from './connectors/composio-claims';
 import { isCodingRuntime, runtimeSupports, CODING_RUNTIMES, CodingRuntimeId, ActionAttempt, AgentManifest, ApprovalLevel, AuditEvent, Decision, Member, RiskClass, Role, RunContext, RuntimeTuning, RuntimeAccountKind, TaskRun, TaskStatus, TaskWorkers, TaskTimelineEntry, TaskDiscussionSummary, canApprove, resolveRuntimeTuning, riskClassForLevel } from './types';
@@ -3507,7 +3508,8 @@ export class TerminalManager {
     const blockedIds = msgs.filter((m) => m.type === 'task' && (m.args as { event?: string } | undefined)?.event === 'blocked')
       .map((m) => (m.args as { taskId?: string }).taskId ?? '').filter(Boolean);
     const runs = blockedIds.length ? this.taskRunStates(blockedIds) : {};
-    return msgs.map((m) => (m.type === 'task.proposed' ? this.hydrateTaskProposalCard(m) : m.type === 'task' ? this.hydrateTaskCard(m, runs) : m));
+    const waits = blockedIds.length ? this.taskOpenWaits(blockedIds) : {};
+    return msgs.map((m) => (m.type === 'task.proposed' ? this.hydrateTaskProposalCard(m) : m.type === 'task' ? this.hydrateTaskCard(m, runs, waits) : m));
   }
 
   /** Mark one message read for a member (per-member; idempotent upsert). Visibility-guarded like the
@@ -7419,6 +7421,12 @@ export class TerminalManager {
       audienceId: audienceIdOf(aud),
     });
     this.audit(sessionId, agent, 'approval.requested', { approvalId: req.id, level: decision.level, capability, brief });
+    // A draft send names no recipient — read the draft(s) back from Gmail and fill the card in. Async and
+    // advisory: the decision is already made, and a failed lookup leaves the card as it is.
+    if (capability === 'email.send' && !(Array.isArray(args.emailRecipients) && args.emailRecipients.length)) {
+      const drafts = draftIdsOf(args);
+      if (drafts.length) void this.annotateDraftApproval(req.id, sessionId, agent, args, drafts, decision).catch(() => { /* advisory */ });
+    }
     // Out-of-band ping (Slack/Discord DM to whoever can approve) — best-effort, never blocks the gate.
     try { this.approvalNotifier?.({ approvalId: req.id, sessionId, agent, capability, level: decision.level, riskClass: decision.riskClass, reason: decision.reason, headline: brief.headline }); } catch { /* notifications are advisory */ }
     // If the run was triggered from chat, surface the gate in that thread too (the approver DM reaches
@@ -7431,6 +7439,53 @@ export class TerminalManager {
     // waiter has to do is leave an audit trail. (It won't fire across a restart — that's fine.)
     settle.then((approved) => this.audit(sessionId, agent, 'approval.resolved', { approvalId: req.id, approved }));
     return { decision: 'pending', gateId: req.id };
+  }
+
+  /**
+   * Fill in a `GMAIL_SEND_DRAFT` approval from the mailbox (connectors/gmail-drafts.ts): the call carries
+   * only draft ids, so the card could say nothing about who the email goes to. Looks each draft up under
+   * the SAME Composio shelf the send would run on (the tool's server prefix → this run's session plan),
+   * then rewrites the approval's args + the card's brief with the recipients, subject and snippet — or
+   * flags a draft that no longer exists. Never touches the decision, and only while the card is pending.
+   */
+  private async annotateDraftApproval(approvalId: string, sessionId: string, agent: string, args: Record<string, unknown>, draftIds: string[], decision: Decision): Promise<void> {
+    const apiKey = this.os.settings.composioApiKey();
+    const tool = typeof args.tool === 'string' ? args.tool : '';
+    const at = tool.lastIndexOf('__');
+    const server = at > 0 ? tool.slice(0, at).replace(/^mcp__/, '') : '';
+    if (!apiKey || !server) return;
+    const runAs = this.db.prepare('SELECT run_as FROM term_sessions WHERE id = ?').get<{ run_as: string | null }>(sessionId)?.run_as ?? undefined;
+    const shelf = this.composioSessionPlan(runAs, agent).find((s) => s.id === server);
+    if (!shelf) return;
+    // Only accounts this run could actually send from: a claim disables the toolkit, a share pins ids.
+    if (shelf.opts?.disableToolkits?.some((t) => t.toLowerCase() === 'gmail')) return;
+    const pinned = shelf.opts?.connectedAccounts?.gmail;
+    const accounts = (await listConnectedAccounts(apiKey, shelf.userId))
+      .filter((a) => a.toolkit.toLowerCase() === 'gmail' && a.status.toUpperCase() === 'ACTIVE' && (!pinned || pinned.includes(a.id)))
+      .map((a) => a.id);
+    if (!accounts.length) return;
+    const ids = draftIds.slice(0, MAX_DRAFT_LOOKUPS);
+    const found = (await Promise.all(ids.map((id) => findGmailDraft(apiKey, accounts, id)))).filter((d): d is DraftSummary => !!d);
+    if (!found.length) {
+      this.audit(sessionId, agent, 'approval.draft.unresolved', { approvalId, drafts: ids.length });
+      return;
+    }
+    const recipients = [...new Set(found.filter((d) => !d.missing).flatMap((d) => [...d.to, ...d.cc, ...d.bcc]))];
+    const extra = {
+      emailDrafts: found,
+      emailDraftsTotal: draftIds.length,
+      ...(recipients.length ? { emailRecipients: recipients } : {}),
+    };
+    const row = this.db.prepare('SELECT args, status FROM approvals WHERE id = ?').get<{ args: string; status: string }>(approvalId);
+    if (!row || row.status !== 'pending') return;
+    const nextArgs = { ...safeParse(row.args), ...extra };
+    this.db.prepare('UPDATE approvals SET args = ? WHERE id = ?').run(JSON.stringify(nextArgs), approvalId);
+    const brief = briefFor('email.send', nextArgs, decision);
+    const msg = this.db.prepare('SELECT id, args FROM messages WHERE approval_id = ?').all<{ id: string; args: string | null }>(approvalId);
+    for (const m of msg) this.db.prepare('UPDATE messages SET args = ? WHERE id = ?').run(JSON.stringify({ ...safeParse(m.args ?? '{}'), ...extra, brief }), m.id);
+    this.audit(sessionId, agent, 'approval.draft.resolved', {
+      approvalId, drafts: found.length, missing: found.filter((d) => d.missing).length, recipients,
+    });
   }
 
   /**
@@ -8007,7 +8062,31 @@ export class TerminalManager {
    *  {@link hydrateTaskProposalCard}, and for the same reason: the card is acted on (unblock / reassign /
    *  cancel), so deciding on a snapshot means deciding on whoever the assignee was an hour ago. `status`
    *  also tells the client a `blocked` card has already been resolved elsewhere. */
-  private hydrateTaskCard(m: FeedMessage, runs: ReturnType<TerminalManager['taskRunStates']> = {}): FeedMessage {
+  /**
+   * The OPEN `wait_for` behind each blocked task, if one of its runs registered one. A task parked
+   * "blocked on you" while its agent is already waiting on a PR merge used to offer only Unblock / Unblock
+   * & run — neither of which merges anything, and the second starts a run the wait would start anyway.
+   * Knowing the wait lets the card say what will resume it and offer the one move that does (open / merge
+   * the PR). Newest wait per task; one query for the whole feed page.
+   */
+  taskOpenWaits(taskIds: string[]): Record<string, { id: string; kind: string; target: string; label: string; url?: string }> {
+    const out: Record<string, { id: string; kind: string; target: string; label: string; url?: string }> = {};
+    const ids = [...new Set(taskIds)].filter(Boolean);
+    if (!ids.length) return out;
+    const rows = this.db
+      .prepare(`SELECT w.id, w.kind, w.target, w.label, t.spawned_by FROM agent_waits w JOIN term_sessions t ON t.id = w.session_id
+                 WHERE w.status = 'waiting' AND t.spawned_by IN (${ids.map(() => '?').join(',')}) ORDER BY w.created_at DESC`)
+      .all<{ id: string; kind: string; target: string; label: string; spawned_by: string }>(...ids.map((i) => `task:${i}`));
+    for (const r of rows) {
+      const taskId = r.spawned_by.slice('task:'.length);
+      if (out[taskId]) continue;
+      const pr = r.kind === 'pr' ? /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(r.target) : null;
+      out[taskId] = { id: r.id, kind: r.kind, target: r.target, label: r.label, ...(pr ? { url: `https://github.com/${pr[1]}/${pr[2]}/pull/${pr[3]}` } : {}) };
+    }
+    return out;
+  }
+
+  private hydrateTaskCard(m: FeedMessage, runs: ReturnType<TerminalManager['taskRunStates']> = {}, waits: ReturnType<TerminalManager['taskOpenWaits']> = {}): FeedMessage {
     const args = (m.args ?? {}) as { taskId?: string; event?: string; reason?: string };
     if (!args.taskId) return m;
     const live = this.os.tasks.get(args.taskId);
@@ -8024,6 +8103,7 @@ export class TerminalManager {
               ...(live.assignee ? { assignee: live.assignee } : {}),
               ...(live.blockedOn ? { blockedOn: live.blockedOn } : {}),
               ...(run ? { run: { sessionId: run.sessionId, alive: run.alive, status: run.status, at: run.alive ? run.since : run.updatedAt } } : {}),
+              ...(waits[args.taskId] && live.status === 'blocked' ? { wait: waits[args.taskId] } : {}),
             }
           : { taskStatus: 'deleted' }),
       },
@@ -12240,4 +12320,9 @@ function describeGoalDelta(delta: Record<string, unknown>, note: string | undefi
   if ('dueAt' in delta) parts.push(delta.dueAt == null ? 'clear due date' : 'due date');
   if (note) parts.push('a note');
   return parts.length ? parts.join(', ') : 'no fields';
+}
+
+/** Parse a stored JSON object column, tolerating a corrupt or non-object payload as `{}`. */
+function safeParse(raw: string): Record<string, unknown> {
+  try { const v = JSON.parse(raw); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}; } catch { return {}; }
 }

@@ -383,6 +383,33 @@ export async function pullRequest(
 }
 
 /**
+ * Merge one PR as whoever owns `token` (`PUT /repos/:owner/:repo/pulls/:number/merge`). The method is
+ * the repo's own preference — squash, else merge, else rebase, read from the repo's settings — because
+ * a hardcoded method fails with 405 on every repo that disallows it. Returns `{ error }` carrying
+ * GitHub's own message (405 "not mergeable", 409 "head changed") so the console can show it verbatim.
+ */
+export async function mergePullRequest(
+  token: string,
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<{ merged: true; sha: string; method: string } | { error: string; status?: number }> {
+  const base = `${GH_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const headers = { ...BASE_HEADERS, authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  try {
+    const r = await fetch(base, { headers });
+    const meta = (r.ok ? await r.json().catch(() => ({})) : {}) as Record<string, unknown>;
+    const method = meta.allow_squash_merge !== false ? 'squash' : meta.allow_merge_commit !== false ? 'merge' : 'rebase';
+    const res = await fetch(`${base}/pulls/${number}/merge`, { method: 'PUT', headers, body: JSON.stringify({ merge_method: method }) });
+    const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || j.merged !== true) return { error: String(j.message || `merge → ${res.status}`), status: res.status };
+    return { merged: true, sha: String(j.sha ?? ''), method };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'merge failed' };
+  }
+}
+
+/**
  * A tiny in-memory installation-token cache: mint once, reuse until ~5 min before expiry, so a burst
  * of session launches doesn't hammer the mint endpoint (nor exhaust GitHub's rate limit). Keyed by
  * installation id + the repo/permission narrowing, since those change the token's scope. Process-local

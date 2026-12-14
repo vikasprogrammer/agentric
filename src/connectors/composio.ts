@@ -34,7 +34,7 @@ export function apiKeyOf(headers: Record<string, string>): string {
 }
 
 /** Where Composio's Tool Router API lives. Overridable so tests can point at a local stub. */
-function apiBase(): string {
+export function apiBase(): string {
   return (process.env.COMPOSIO_API_BASE || 'https://backend.composio.dev').replace(/\/+$/, '');
 }
 

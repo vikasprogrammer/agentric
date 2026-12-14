@@ -5436,6 +5436,8 @@ type BlockedTaskArgs = {
   options?: string[]
   /** The task's current run — is the session that raised the block still up? (`at` = started if alive, else last update.) */
   run?: { sessionId: string; alive: boolean; status: string; at: number }
+  /** The open `wait_for` one of its runs registered — what will resume it without anyone unblocking. */
+  wait?: { id: string; kind: string; target: string; label: string; url?: string }
 }
 
 /** An agent flagged a progress update as a key milestone / heads-up (carried in `args.important`). */
@@ -6400,7 +6402,7 @@ function PendingCard({ m, me }: { m: Msg; /** the reader — decides which contr
           {mayApprove ? (
             <div className="mt-2 flex flex-wrap gap-2">
               <Button size="sm" disabled={busy} onClick={() => m.approvalId && act(() => api.resolve(m.approvalId!, true))}><Check className="mr-1 h-3.5 w-3.5" /> Approve</Button>
-              {me?.role === 'owner' && (trustHost
+              {me?.role === 'owner' && alwaysScopable(brief) && (trustHost
                 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => m.approvalId && act(() => api.trustHost(m.approvalId!))} title={`Approve, and stop asking for ${trustHost} (this host only)`}><Shield className="mr-1 h-3.5 w-3.5" /> Trust host</Button>
                 : <Button size="sm" variant="outline" disabled={busy} onClick={() => m.approvalId && act(() => api.alwaysApprove(m.approvalId!))} title={`Approve, and stop asking for this same action${brief?.headline ? ` (“${brief.headline}”)` : ''} — revocable in Settings → Auto-approvals`}><Shield className="mr-1 h-3.5 w-3.5" /> Always</Button>)}
               <Button size="sm" variant="outline" disabled={busy} onClick={() => m.approvalId && act(() => api.resolve(m.approvalId!, false))}><X className="mr-1 h-3.5 w-3.5" /> Decline</Button>
@@ -7135,6 +7137,36 @@ const VERB_GLYPH: Record<string, string> = {
   deploy: '🚀', pay: '💳', send: '✉️', grant: '🔑', other: '•',
 }
 
+/** A draft send names only a draft id; the server reads each draft back from the mailbox
+ *  (src/connectors/gmail-drafts.ts) and stamps it on the card as `emailDrafts` — so the approver sees
+ *  who each email goes to and what it says, and is told plainly when a draft is gone. */
+type EmailDraftRow = { id: string; to: string[]; cc: string[]; bcc: string[]; subject?: string; snippet?: string; missing?: boolean }
+function EmailDrafts({ args }: { args: Record<string, unknown> }) {
+  const drafts = Array.isArray(args.emailDrafts) ? (args.emailDrafts as EmailDraftRow[]) : []
+  if (!drafts.length) return null
+  const total = typeof args.emailDraftsTotal === 'number' ? args.emailDraftsTotal : drafts.length
+  return (
+    <ul className="mt-1.5 space-y-1">
+      {drafts.map((d) => (
+        <li key={d.id} className={`rounded-md border px-2 py-1 text-xs ${d.missing ? 'border-red-200 bg-red-50/60 text-red-800' : 'bg-background/60'}`}>
+          {d.missing
+            ? <span>Draft <span className="font-mono">{d.id}</span> no longer exists in the mailbox. Approving it sends nothing.</span>
+            : <>
+                <div className="break-words"><span className="text-muted-foreground">To</span> <span className="font-mono">{[...d.to, ...d.cc.map((c) => `cc ${c}`), ...d.bcc.map((b) => `bcc ${b}`)].join(', ') || '(no recipients)'}</span></div>
+                {d.subject && <div className="break-words font-medium">{d.subject}</div>}
+                {d.snippet && <div className="line-clamp-2 break-words text-muted-foreground">{d.snippet}</div>}
+              </>}
+        </li>
+      ))}
+      {total > drafts.length && <li className="text-[11px] text-muted-foreground">+{total - drafts.length} more draft{total - drafts.length === 1 ? '' : 's'} in this send, not looked up</li>}
+    </ul>
+  )
+}
+
+/** "Always" needs something to scope the durable rule to. An email whose recipients are unknown has
+ *  nothing, so "always" would mean every email; the server refuses it, and the card doesn't offer it. */
+const alwaysScopable = (b: Brief | undefined): boolean => !b?.signature?.endsWith('|unknown')
+
 /** The body of an approval card. Leads with the DECISION BRIEF (headline · target · why) computed
  *  server-side (src/governance/briefer.ts, carried in `args.brief`) instead of a raw {tool,input} blob.
  *  The raw facts are preserved under a collapsed "raw" disclosure. Pre-brief cards (older rows, other
@@ -7175,6 +7207,7 @@ function ApprovalBrief({ m }: { m: Msg }) {
         <span className="font-mono text-[10px] text-muted-foreground/70">{m.capability}</span>
       </div>
       {brief.rationale && <div className="mt-1 break-words text-xs text-muted-foreground"><span className="text-amber-700">why:</span> {brief.rationale}</div>}
+      <EmailDrafts args={rawArgs as Record<string, unknown>} />
       <details className="mt-1">
         <summary className="cursor-pointer text-[10px] text-muted-foreground/70 hover:text-muted-foreground">raw</summary>
         <div className="mt-0.5 break-all font-mono text-[10px] text-muted-foreground/80">{JSON.stringify(rawArgs)}</div>
@@ -7358,6 +7391,19 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
       if (d.live && d.sessionId) return setHint('unblocked — its session is still running; open it to continue')
       setHint(d.error ? '⚠ unblocked, but ' + d.error : 'unblocked — a session is running it')
     }
+    // The agent already registered a wait (a PR merge, an app connection …) that resumes it on its own.
+    // Unblocking would start a SECOND run alongside the one the wait starts, so the card leads with what
+    // ends the wait instead — for a PR, open it or merge it here as yourself.
+    const wait = a.wait
+    const prWait = wait?.kind === 'pr' ? wait : undefined
+    const prNo = prWait?.target.split('#')[1]
+    const merge = async () => {
+      if (!prWait || !window.confirm(`Merge ${prWait.target} as you (your linked GitHub account)?\n\n${agentId || m.agent} resumes on its own once GitHub reports the merge.`)) return
+      setBusy(true); setHint('')
+      const r = await api.mergeTaskPr(taskId, prWait.id)
+      if (r.error) { setBusy(false); return setHint('⚠ ' + r.error) }
+      setHint(`merged (${r.method}) — ${agentId || m.agent} picks it up within a minute`)
+    }
     const reassign = async (to: string | null) => {
       setBusy(true); setHint('')
       const r = await api.patchTask(taskId, { assignee: to })
@@ -7385,6 +7431,17 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
             {a.reason
               ? <div className="mt-1 whitespace-pre-line break-words text-xs text-muted-foreground"><span className="text-amber-700">why:</span> <InlineLinks text={a.reason} /></div>
               : <div className="mt-1 text-[11px] italic text-muted-foreground/80">The agent left no reason — open the task to see what it was doing.</div>}
+            {wait && (
+              <div className="mt-1.5 flex items-start gap-1.5 rounded-md border border-amber-200 bg-background/60 px-2 py-1 text-xs text-muted-foreground">
+                <Clock className="mt-0.5 h-3 w-3 shrink-0 text-amber-600" />
+                <span>
+                  Waiting on {prWait?.url
+                    ? <a href={prWait.url} target="_blank" rel="noreferrer" className="font-mono text-foreground underline-offset-2 hover:underline">{prWait.target}</a>
+                    : <span className="text-foreground">{wait.label}</span>}
+                  {' '}— {agentId || m.agent} resumes on its own when it {prWait ? 'merges' : 'resolves'}. No need to unblock it.
+                </span>
+              </div>
+            )}
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
               <Select value={assignee || 'none'} onValueChange={(v) => { const next = !v || v === 'none' ? null : v; if (next !== assignee) reassign(next) }}>
                 <SelectTrigger size="sm" className="h-6 max-w-44 gap-1 border-dashed px-1.5 text-[11px]" disabled={busy} aria-label="Assignee">
@@ -7412,12 +7469,17 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
               className="mt-1.5 w-full resize-y rounded-md border bg-background px-2 py-1.5 text-xs"
             />
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              {run?.alive
+              {prWait ? (
+                <>
+                  <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Merge ${prWait.target} with your own GitHub account`} onClick={merge}><GitMerge className="mr-1 h-3 w-3" />Merge PR #{prNo}</Button>
+                  {prWait.url && <Button render={<a href={prWait.url} target="_blank" rel="noreferrer" />} size="sm" variant="outline" className="h-7 px-2.5 text-xs"><ExternalLink className="mr-1 h-3 w-3" />Open PR</Button>}
+                </>
+              ) : run?.alive
                 ? <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title="The run that raised this block is still up — answer it there instead of starting a second session" onClick={() => openRun(run.sessionId)}><TerminalSquare className="mr-1 h-3 w-3" />Open session</Button>
-                : agentId
+                : agentId && !wait
                   ? <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Put it back on the board and dispatch ${agentId} now`} onClick={() => act('todo', true)}><Play className="mr-1 h-3 w-3" />Unblock &amp; run</Button>
                   : null}
-              <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} onClick={() => act('todo')}><Check className="mr-1 h-3 w-3" />Unblock</Button>
+              <Button size="sm" variant={wait ? 'ghost' : 'outline'} className={`h-7 px-2.5 text-xs ${wait ? 'text-muted-foreground' : ''}`} disabled={busy} title={wait ? `Put it back on the board now — the wait on ${wait.label} still resumes ${agentId || m.agent} later` : undefined} onClick={() => act('todo')}><Check className="mr-1 h-3 w-3" />{wait ? 'Unblock anyway' : 'Unblock'}</Button>
               <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} onClick={() => act('cancelled')}>Cancel task</Button>
               {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
             </div>
@@ -7547,7 +7609,7 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
           {mayApprove ? (
             <>
               <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} onClick={() => resolve(true)}><Check className="mr-1 h-3.5 w-3.5" />Approve</Button>
-              {me.role === 'owner' && (
+              {me.role === 'owner' && alwaysScopable(briefOf) && (
                 trustHost
                   ? <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} onClick={trust} title={`Trust ${trustHost} and stop asking — adds an "allow" host grant for it (this host only)`}><Shield className="mr-1 h-3.5 w-3.5" />Trust host</Button>
                   : <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} onClick={always} title={`Approve this and stop asking for this same action${briefLabel ? ` (“${briefLabel}”)` : ''} — adds it to the auto-approval list (Settings → Auto-approvals), revocable anytime`}><Shield className="mr-1 h-3.5 w-3.5" />Always</Button>
