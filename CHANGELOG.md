@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.509.0] - 2026-12-16
+
+### Added
+- **A running agent is told when an app it can use gets connected.** A member connected their work Gmail at company level mid-run and said "added". The agent kept checking its personal `composio` namespace, saw only the personal Gmail, and twice told them a new session was needed. The account was reachable all along through `composio-company`: a Tool Router session resolves connections at call time, but the agent's prompt only lists what each namespace held at launch. Now a console connect (Connections, or fulfilling an agent's connection request) starts a 30-minute watch that the scheduler tick polls. When a new ACTIVE account appears, every live session holding that shelf gets a notice: the MCP server that reaches it, whose account it is, and that toolkit's accounts on every namespace the run has. Company connects reach every run; a personal connect reaches only that member's runs. Borrowed (shared) namespaces are pinned and skipped. A pinned namespace is told plainly that only a new session can reach the account. The notice rides the next governed tool call (merged into the gate's `note`) or the next prompt (UserPromptSubmit `context`), whichever comes first. Nothing is typed into the pane. `connection_request` on an app that already exists now says which server holds which account instead of "available next session". The Composio prompt section says new connections arrive live. Audited `connector.connected`, `connector.connected.noticed`, `connector.connected.delivered`. New `src/edge/connection-notice.ts`; pinned by `scripts/connection-notice-test.cjs` (35 checks).
+  **For users:** if you connect an app while an agent is working, the agent now finds it right away. You don't have to start a new session.
+
 ## [0.508.0] - 2026-12-14
 
 ### Added

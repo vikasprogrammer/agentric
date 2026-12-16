@@ -2096,7 +2096,8 @@ const TOOLS = [
       'you run as — their own account, e.g. their Gmail/calendar), which is almost always what you want. ' +
       'Request scope:"company" ONLY when the app is a shared organisation resource the whole fleet would ' +
       'legitimately use (a team Slack workspace, a shared analytics login) — never for someone\'s personal ' +
-      'inbox. If it is already connected you are told so (it is available next session); otherwise the ' +
+      'inbox. If it is already connected you are told which MCP server holds which account (usable in this ' +
+      'session — no restart); otherwise the ' +
       'request goes to the right human (you for personal, an owner/admin for company) to finish.',
     inputSchema: {
       type: 'object',
@@ -3915,15 +3916,16 @@ async function connectionRequest(args: Record<string, unknown>): Promise<string>
     headers: H({ 'content-type': 'application/json' }),
     body: JSON.stringify({ session: SESSION, toolkit, scope, reasoning: args.reasoning != null ? String(args.reasoning) : undefined }),
   });
-  const d = (await res.json()) as { ok?: boolean; status?: string; scope?: string; waitId?: string; error?: string };
+  const d = (await res.json()) as { ok?: boolean; status?: string; scope?: string; waitId?: string; error?: string; message?: string };
   if (!d.ok) return `Could not request the connection: ${d.error ?? 'unknown error'}`;
   const s = d.scope ?? scope;
-  if (d.status === 'exists') return `"${toolkit}" is already connected (${s}) — it'll be available to you next session.`;
+  // The server composes the "exists" answer (which MCP server holds which account) — echo it.
+  if (d.status === 'exists') return d.message ?? `"${toolkit}" is already connected (${s}) and usable in this session — call the ${s === 'company' ? 'composio-company' : 'composio'} MCP server.`;
   const resume = d.waitId ? ` This conversation is resumed automatically once it is connected (wait ${d.waitId}) — don't schedule checks for it; report and end your turn.` : '';
   if (d.status === 'duplicate') return `A ${s} request to connect "${toolkit}" is already awaiting a human.${resume}`;
   return s === 'company'
-    ? `Requested a COMPANY connection to "${toolkit}" — an owner/admin will complete the OAuth. Once connected it's available to every agent next session.${resume}`
-    : `Requested a PERSONAL connection to "${toolkit}" — the human you run as will complete the OAuth for their own account. Once connected it's available to you next session.${resume}`;
+    ? `Requested a COMPANY connection to "${toolkit}" — an owner/admin will complete the OAuth. Once connected it's reachable without a new session — you'll get a notice naming the MCP server that holds it.${resume}`
+    : `Requested a PERSONAL connection to "${toolkit}" — the human you run as will complete the OAuth for their own account. Once connected it's reachable without a new session — you'll get a notice naming the MCP server that holds it.${resume}`;
 }
 
 // ── Per-member GitHub token refresh: recover a live run whose ~8h GH_TOKEN went bad mid-flight ──────

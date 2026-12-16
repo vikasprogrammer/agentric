@@ -2695,6 +2695,9 @@ export class Automations {
     // Advance any in-flight async video renders (poll → ingest on completion). Fire-and-forget: it's
     // async, tick is sync, and a poll error must never break the scheduler loop.
     void this.tm.pollVideoJobs().catch(() => {});
+    // Console connects waiting for their OAuth to land → tell live sessions which MCP server reaches the
+    // new account (src/edge/connection-notice.ts). No-op unless a connect was started recently.
+    void this.tm.pollConnectionWatches().catch(() => {});
     // Keep the runtime-account quota snapshot fresh. Until this existed the snapshot was refreshed ONLY
     // when a human opened Settings → Runtime accounts, so on an unattended box `pick()` kept dispatching to
     // an account that had already hit its weekly wall — and the way we found out was a dropped customer

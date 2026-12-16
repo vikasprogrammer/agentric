@@ -1337,7 +1337,10 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // Already connected for this entity? Then the agent already has it (next launch) — no need to ask.
     const connected = await listConnectedAccounts(key, entity);
     if (connected.some((a) => a.toolkit.toLowerCase() === toolkit && a.status.toUpperCase() === 'ACTIVE')) {
-      return sendJson(res, 200, { ok: true, status: 'exists', scope });
+      // Say WHERE, not just "exists": which MCP server holds it, whose account it is, and what the other
+      // shelves hold for the same toolkit. "Already connected (personal) — available next session" sent
+      // one agent to the wrong namespace and had it tell the human to restart (connection-notice.ts).
+      return sendJson(res, 200, { ok: true, status: 'exists', scope, message: tm.connectionExistsMessage(session, toolkit, scope) });
     }
     const out = tm.requestConnection(session, agent, { toolkit, scope, member: scope === 'personal' ? member!.id : undefined, reasoning: b.reasoning != null ? String(b.reasoning) : undefined });
     // Resume this conversation once it is actually CONNECTED (the card going "fulfilled" only means the
@@ -2148,7 +2151,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     }
     // Who sent this turn — and, when it isn't the run-as member, one line telling the agent (the hook hands
     // it to claude as `additionalContext`).
-    const context = b.event === 'UserPromptSubmit' && typeof b.prompt === 'string' ? tm.attributeTurn(session, b.prompt) : null;
+    const speaker = b.event === 'UserPromptSubmit' && typeof b.prompt === 'string' ? tm.attributeTurn(session, b.prompt) : null;
+    // A connection that landed while this run was idle at its prompt (src/edge/connection-notice.ts): the
+    // next turn is the first chance to say which MCP server reaches it — typically "added it, try now".
+    const notice = b.event === 'UserPromptSubmit' ? tm.takeSessionNotice(session) : undefined;
+    if (notice) os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: tm.sessionAgent(session) ?? 'agent', type: 'connector.connected.delivered', data: { via: 'prompt' } });
+    const context = [speaker, notice].filter(Boolean).join('\n\n') || null;
     tm.recordLifecycle(session, String(b.event || ''), { reason: String(b.reason || ''), errorType: String(b.errorType || '') });
     if (context) return sendJson(res, 200, { ok: true, context });
     return sendJson(res, 200, { ok: true });
@@ -8522,6 +8530,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const r = await initiateConnection(key, userId, toolkit);
     if ('error' in r) return sendJson(res, 502, { error: r.error });
     os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'connector.connect', data: { toolkit, scope, userId } });
+    // Watch for the OAuth to land so live sessions that can reach it are told which MCP server does.
+    void tm.watchConnection(userId, toolkit);
     return sendJson(res, 200, { redirectUrl: r.redirectUrl });
   }
   // Disconnect a Composio connected account. COMPANY scope is owner/admin-only; PERSONAL is the
@@ -8568,6 +8578,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const r = await initiateConnection(key, entity, card.toolkit);
     if ('error' in r) return sendJson(res, 502, { error: r.error });
     tm.setConnectionRequestStatus(connReqFulfill[1], 'fulfilled');
+    void tm.watchConnection(entity, card.toolkit);
     os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'connection.request.fulfilled', data: { toolkit: card.toolkit, scope: card.scope, entity, requestedBy: card.agent } });
     return sendJson(res, 200, { ok: true, redirectUrl: r.redirectUrl });
   }

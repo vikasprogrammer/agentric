@@ -36,6 +36,7 @@ import { unwrapComposioEnvelope } from './capabilities/composio-envelope';
 import { parseAuthStub, authStubDenial, authStubRemedy, type AuthStub } from './connectors/mcp-auth-stub';
 import { briefFor } from './governance/briefer';
 import { ReliabilityMonitor } from './edge/reliability';
+import { ConnectWatches, SessionNotices, composeConnectionNotice, type ConnectWatch, type NamespaceAccounts } from './edge/connection-notice';
 import { DriftMonitor, DriftJudgement, buildDriftInput, judgeDriftConfirmed, driftNote, driftEscalationBody, askGist } from './edge/drift';
 import { resolveLlm } from './edge/llm';
 import { hostGovernanceDecision, stricterDecision } from './governance/host-match';
@@ -1119,6 +1120,11 @@ export class TerminalManager {
   /** The rabbit-hole focus check (edge/drift.ts). Mode lives in workspace settings; `AOS_DRIFT=0` is the
    *  process-level kill switch (tests, or a box that must make no out-of-band model calls). */
   private readonly drift = new DriftMonitor();
+  /** Console connects waiting for their OAuth to land, and the notices parked for live sessions once it
+   *  does (src/edge/connection-notice.ts). */
+  private readonly connectWatches = new ConnectWatches();
+  private readonly sessionNotices = new SessionNotices();
+  private connectPollInFlight = false;
   private readonly driftOn = process.env.AOS_DRIFT !== '0';
   /** Sessions whose runtime launch is SCHEDULED but whose pane doesn't exist yet (see
    *  `launchAgentRuntime`). `reachable` counts them as live so the window between "row written" and
@@ -6724,6 +6730,153 @@ export class TerminalManager {
   }
 
   /**
+   * Start watching for a console connect to complete (src/edge/connection-notice.ts). Snapshots the
+   * toolkit's accounts that already exist on the entity, so the poll can tell the new one apart. Called
+   * by the two console routes that start a Composio OAuth; never throws.
+   */
+  async watchConnection(userId: string, toolkit: string): Promise<void> {
+    const key = this.os.settings.composioApiKey();
+    if (!key || !userId || !toolkit) return;
+    try {
+      const accounts = await listConnectedAccounts(key, userId);
+      // listConnectedAccounts degrades to [] on any error, so the cache is unioned in: an account we already
+      // knew about must never be announced as new just because one list call failed.
+      const known = [
+        ...accounts.filter((a) => a.toolkit.toLowerCase() === toolkit.toLowerCase()).map((a) => a.id),
+        ...this.os.composioIdentities.forEntity(userId).filter((i) => i.toolkit.toLowerCase() === toolkit.toLowerCase()).map((i) => i.id),
+      ];
+      this.connectWatches.add(userId, toolkit.toLowerCase(), known, Date.now());
+    } catch { /* advisory: no watch, no notice — the next launch still sees the account */ }
+  }
+
+  /** Poll every due connect watch; called off the scheduler tick. One in flight at a time. */
+  async pollConnectionWatches(): Promise<number> {
+    if (this.connectPollInFlight || !this.connectWatches.size()) return 0;
+    const key = this.os.settings.composioApiKey();
+    if (!key) return 0;
+    this.connectPollInFlight = true;
+    let landed = 0;
+    try {
+      for (const w of this.connectWatches.due(Date.now())) {
+        const accounts = await listConnectedAccounts(key, w.userId);
+        const fresh = ConnectWatches.fresh(w, accounts);
+        if (!fresh.length) continue;
+        this.connectWatches.done(w);
+        landed++;
+        // Resolve WHOSE account it is before telling anyone — the account is the whole point of the notice.
+        await this.refreshComposioConnections([{ userId: w.userId }], { notify: false }).catch(() => ({ resolved: 0, expired: 0 }));
+        this.announceConnection(w, fresh, accounts.filter((a) => a.toolkit.toLowerCase() === w.toolkit && a.status.toUpperCase() === 'ACTIVE').map((a) => a.id));
+      }
+    } finally {
+      this.connectPollInFlight = false;
+    }
+    return landed;
+  }
+
+  /** The MCP servers a live session was actually launched with, or null when its config isn't on disk
+   *  (uid isolation writes it into the member home) — the caller then trusts the plan. */
+  private sessionMcpServers(sessionId: string): Set<string> | null {
+    if (!this.os.paths) return null;
+    try {
+      const raw = fs.readFileSync(path.join(this.os.paths.connectors, `session-${sessionId}.mcp.json`), 'utf8');
+      return new Set(Object.keys((JSON.parse(raw) as { mcpServers?: Record<string, unknown> }).mcpServers ?? {}));
+    } catch { return null; }
+  }
+
+  /**
+   * Park a notice for every live session that holds a namespace on `w.userId` — the company shelf reaches
+   * every run, a member's own shelf reaches the runs launched as that member. Shared (borrowed) namespaces
+   * are pinned to the accounts that were shared, so a new account never reaches them and they are skipped.
+   */
+  private announceConnection(w: ConnectWatch, freshIds: string[], activeIds: string[]): number {
+    const label = (userId: string, toolkit: string, ids?: string[]): string[] => {
+      const rows = this.os.composioIdentities.forEntity(userId)
+        .filter((i) => i.toolkit.toLowerCase() === toolkit && i.status.toUpperCase() === 'ACTIVE' && (!ids || ids.includes(i.id)));
+      return rows.map((i) => i.account || i.id);
+    };
+    const newLabels = (() => {
+      const named = label(w.userId, w.toolkit, freshIds);
+      // An id with no cache row yet still deserves a mention, by id.
+      return named.length ? named : freshIds;
+    })();
+    // Another ACTIVE account of the same toolkit already on this entity: which one the Tool Router picks
+    // is Composio's call, so the notice must not promise this one answers.
+    const shared = activeIds.some((id) => !freshIds.includes(id));
+    const rows = this.db.prepare("SELECT id, agent, run_as, launched_as, spawned_by FROM term_sessions WHERE status = 'running'")
+      .all<{ id: string; agent: string; run_as: string | null; launched_as: string | null; spawned_by: string | null }>();
+    const shelfName = (s: { scope: string; ownerMemberId?: string }): string =>
+      s.scope === 'company'
+        ? "the company's"
+        : s.scope === 'personal'
+          ? `${this.os.team.getMember(s.ownerMemberId ?? '')?.name || 'your'}'s own`
+          : `${this.os.team.getMember(s.ownerMemberId ?? '')?.name || 'a teammate'}'s shared`;
+    let told = 0;
+    for (const r of rows) {
+      if (!this.reachable(r.id)) continue;
+      const member = r.launched_as ?? this.resolveActingMember(r.run_as ?? undefined, r.spawned_by ?? undefined);
+      const servers = this.sessionMcpServers(r.id);
+      const plan = this.composioSessionPlan(member, r.agent).filter((s) => !servers || servers.has(s.id));
+      const target = plan.find((s) => s.userId === w.userId && s.scope !== 'shared');
+      if (!target) continue;
+      const opts = target.opts;
+      const pinned = !!opts && (
+        (opts.toolkits && !opts.toolkits.includes(w.toolkit))
+        || (opts.disableToolkits ?? []).includes(w.toolkit)
+        || (opts.connectedAccounts?.[w.toolkit] && !freshIds.some((id) => opts.connectedAccounts![w.toolkit].includes(id)))
+      );
+      const describe = (s: typeof target): NamespaceAccounts => ({ namespace: s.id, shelf: shelfName(s), accounts: label(s.userId, w.toolkit) });
+      let text = composeConnectionNotice({
+        toolkit: w.toolkit,
+        target: describe(target),
+        newAccounts: newLabels,
+        reachableNow: !pinned,
+        others: plan.filter((s) => s !== target).map(describe),
+      });
+      if (shared && !pinned) text += `\nNote: \`${target.id}\` now holds more than one ${w.toolkit} account and Composio picks which one a call uses — check with COMPOSIO_MANAGE_CONNECTIONS on that server (it reports the account in current_user_info) before acting.`;
+      this.sessionNotices.park(r.id, text, Date.now());
+      this.audit(r.id, r.agent, 'connector.connected.noticed', { toolkit: w.toolkit, entity: w.userId, namespace: target.id, reachableNow: !pinned, accounts: freshIds });
+      told++;
+    }
+    this.audit('-', 'system', 'connector.connected', { toolkit: w.toolkit, entity: w.userId, accounts: freshIds, sessionsNotified: told });
+    return told;
+  }
+
+  /**
+   * The `connection_request` answer when the toolkit is ALREADY on the requested shelf: which MCP server
+   * holds which account, across every namespace this run was launched with — so the agent goes to the
+   * right server instead of concluding it needs a new session.
+   */
+  connectionExistsMessage(sessionId: string, toolkit: string, scope: 'personal' | 'company'): string {
+    const row = this.db.prepare('SELECT agent, run_as, launched_as, spawned_by FROM term_sessions WHERE id = ?')
+      .get<{ agent: string; run_as: string | null; launched_as: string | null; spawned_by: string | null }>(sessionId);
+    const tk = toolkit.toLowerCase();
+    const lines: string[] = [];
+    if (row) {
+      const member = row.launched_as ?? this.resolveActingMember(row.run_as ?? undefined, row.spawned_by ?? undefined);
+      const servers = this.sessionMcpServers(sessionId);
+      for (const s of this.composioSessionPlan(member, row.agent).filter((p) => !servers || servers.has(p.id))) {
+        if (s.opts?.toolkits && !s.opts.toolkits.includes(tk)) continue;
+        const accounts = this.os.composioIdentities.forEntity(s.userId)
+          .filter((i) => i.toolkit.toLowerCase() === tk && i.status.toUpperCase() === 'ACTIVE')
+          .map((i) => i.account || i.id);
+        if (!accounts.length) continue;
+        const shelf = s.scope === 'company' ? "the company's" : s.scope === 'personal' ? 'your own' : 'shared with you';
+        lines.push(`- \`${s.id}\` (${shelf}): ${accounts.join(', ')}`);
+      }
+    }
+    const where = lines.length
+      ? ` ${toolkit} accounts available to you now:\n${lines.join('\n')}\nCall the MCP server that holds the account you need (tools named mcp__<server>__…).`
+      : ` Reach it through the ${scope === 'company' ? '`composio-company`' : '`composio`'} MCP server.`;
+    return `"${toolkit}" is already connected on the ${scope} shelf and usable in THIS session — no new session needed.${where}`
+      + `\nIf the person wants a DIFFERENT ${toolkit} account than these, ask them to add it in the console's Connections. A connection added while you run reaches you without a restart; you'll get a notice here naming the server that holds it.`;
+  }
+
+  /** Take whatever notices are parked for a session (gate allow path / next prompt). */
+  takeSessionNotice(sessionId: string): string | undefined {
+    return this.sessionNotices.take(sessionId, Date.now());
+  }
+
+  /**
    * Tell someone that a Composio connection has expired. An expired connection is silent by
    * construction — the agent simply finds the app missing and works around it — which is how one
    * tenant's company ClickUp sat dead for two weeks with nothing anywhere saying so. One card per
@@ -6914,7 +7067,9 @@ export class TerminalManager {
       'If the account that would act is NOT the one the task implies — a company task that would send ' +
       'from an individual\'s mailbox, or a personal task that would write into a teammate\'s Drive — stop ' +
       'and `ask` a human instead of proceeding. Never assume an app exists on a shelf because it exists ' +
-      'on another one.'
+      'on another one. This list is as of launch: each namespace resolves connections at call time, so an ' +
+      'account a human connects while you run is usable WITHOUT a new session — you get a notice naming ' +
+      'the namespace that holds it. When looking for an account, check every namespace, not just one.'
     );
   }
 
@@ -7322,6 +7477,12 @@ export class TerminalManager {
     this.markTurnBusy(sessionId, { answered: false });
 
     if (decision.effect === 'allow') {
+      // A connection that landed while this run was live (src/edge/connection-notice.ts) rides out on the
+      // next allowed top-level call, merged with whatever advisory note this call carries anyway.
+      const notice = sub ? undefined : this.takeSessionNotice(sessionId);
+      if (notice) this.audit(sessionId, agent, 'connector.connected.delivered', { via: 'gate' });
+      const withNotice = (note?: string): GateResult =>
+        note || notice ? { decision: 'allow', note: [note, notice].filter(Boolean).join('\n\n') } : { decision: 'allow' };
       // Behavioural-failure watch (phase 3): the effect is allowed, but if it completes a no-progress
       // LOOP — or backgrounds work whose cleanup can't survive the tool call — we let it through WITH an
       // advisory note: an `instruct` (allow + additionalContext) nudging the agent. Soft by design: the
@@ -7334,16 +7495,16 @@ export class TerminalManager {
           if (sig.kind === 'loop') data.count = sig.count; else data.reason = sig.reason;
           this.audit(sessionId, agent, sig.kind === 'loop' ? 'reliability.loop' : 'reliability.detached_work', data);
           this.driftObserve(sessionId, agent); // still counts toward the focus check; its note waits a call
-          return { decision: 'allow', note: sig.note };
+          return withNotice(sig.note);
         }
       }
       // Focus check (edge/drift.ts): count the action, maybe kick an out-of-band judgement, and deliver a
       // parked drift note on this call if an earlier judgement left one. Never blocks, never denies.
       if (!sub) {
         const note = this.driftObserve(sessionId, agent);
-        if (note) return { decision: 'allow', note };
+        if (note) return withNotice(note);
       }
-      return { decision: 'allow' };
+      return withNotice();
     }
     if (decision.effect === 'deny') return { decision: 'deny', reason: decision.reason, capability };
 
