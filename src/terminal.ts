@@ -6688,8 +6688,7 @@ export class TerminalManager {
    * where latency is already expected (the console's Connections page). Every failure degrades to "we
    * learned nothing this time": a probe that fails never blanks a label we already had.
    *
-   * `owners` maps an entity to the member accountable for it, so an expiry card reaches the person who
-   * can actually reauthorise it; an entity with no owner (the company shelf) goes to the admins tier.
+   * `ownerMemberId` on an entity is accepted for callers' sake; expiries are audited, not carded.
    */
   async refreshComposioConnections(
     entities: Array<{ userId: string; ownerMemberId?: string }>,
@@ -6726,8 +6725,6 @@ export class TerminalManager {
       const stale = accounts.filter((a) => a.status.toUpperCase() === 'EXPIRED');
       expired += stale.length;
       if (opts.notify !== false && stale.length) this.notifyExpiredConnections(userId);
-      // Retire any pre-v0.510.1 expired-connection card on this shelf (nothing posts them now).
-      this.reconcileExpiredCards(userId);
     }
     this.audit('-', 'system', 'connector.identity.refreshed', { entities: [...seen.keys()], resolved, expired });
     return { resolved, expired };
@@ -6903,28 +6900,6 @@ export class TerminalManager {
     this.audit('-', 'system', 'connector.expired', {
       entity: userId, toolkits: [...new Set(due.map((d) => d.toolkit))], lost: lostToolkits,
     });
-  }
-
-  /**
-   * Retire every `connection.expired` card still open for this entity. Nothing posts them any more,
-   * but tenants carry ones posted before v0.510.1, and a card that "clears itself once nothing is
-   * expired" would otherwise stand for as long as the app stays dead — which is the card the owner
-   * asked to get rid of.
-   */
-  private reconcileExpiredCards(userId: string): number {
-    const open = this.db
-      .prepare(`SELECT id, args FROM messages WHERE type = 'connection.expired' AND status = 'open'`)
-      .all<{ id: string; args: string | null }>();
-    let closed = 0;
-    for (const row of open) {
-      let a: Record<string, unknown> = {};
-      try { a = row.args ? JSON.parse(row.args) : {}; } catch { /* tolerate a corrupt payload */ }
-      if (String(a.entity ?? '') !== userId) continue;
-      this.db.prepare(`UPDATE messages SET status = 'resolved' WHERE id = ?`).run(row.id);
-      closed++;
-      this.audit('-', 'system', 'connector.expired.cleared', { entity: userId, toolkits: Array.isArray(a.toolkits) ? a.toolkits : [] });
-    }
-    return closed;
   }
 
   /**
