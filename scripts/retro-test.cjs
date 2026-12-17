@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+/* Retros (docs/retro-plan.md): each agent reviews its own day and proposes changes to itself, and a human
+ * approves them.
+ *
+ * Pins the parts that make it safe to turn on:
+ *   1. the evidence pack is built from OBSERVED outcomes, and a quiet day spawns nothing;
+ *   2. a finding must cite runs from its own retro's pack, as an anchored patch, within the budget;
+ *   3. nothing touches the prompt until a human approves, and the approval re-resolves against the
+ *      CURRENT prompt (a moved anchor is a conflict, never a guess);
+ *   4. one Inbox card per retro, kept in step;
+ *   5. while retros are on, a mid-run self-edit of CLAUDE.md is QUEUED, not applied, and lands in the pack;
+ *   6. recurrence: an applied finding whose cited failure comes back reads `ongoing`.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { spawnSync } = require('child_process');
+const ROOT = path.resolve(__dirname, '..');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-retro-test-'));
+process.env.AGENT_OS_HOME = HOME;
+process.env.AGENT_OS_TENANT = 'testco';
+process.env.AOS_NO_TTYD = '1';
+delete process.env.AGENT_OS_SECRET_KEY;
+
+// Every createSession here launches a real (doomed) tmux session on the scratch socket. Kill that tmux
+// server — and any client still attached to it — before removing the home, or it outlives the test.
+const cleanup = () => {
+  spawnSync('tmux', ['-S', path.join(HOME, 'tmux.sock'), 'kill-server'], { stdio: 'ignore' });
+  spawnSync('pkill', ['-f', `tmux -u -S ${path.join(HOME, 'tmux.sock')}`], { stdio: 'ignore' });
+  fs.rmSync(HOME, { recursive: true, force: true });
+};
+
+let pass = 0, fail = 0;
+const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${name}`)) : (fail++, console.log(`  \x1b[31m✗ ${name}\x1b[0m${d !== undefined ? ' — ' + JSON.stringify(d).slice(0, 500) : ''}`));
+
+const { buildPack, skipReason, listFindings } = require(path.join(ROOT, 'dist/edge/retro.js'));
+
+const PROMPT = [
+  '# Support drafter',
+  '',
+  'You draft replies to support tickets.',
+  '',
+  '## Method',
+  '',
+  'Read the ticket, draft a reply, save it as a draft.',
+  '',
+  '## Gotchas',
+  '',
+  'On 2026-11-02 the billing API returned 502 for an hour and I retried forty times before giving up.',
+  '',
+].join('\n');
+
+(async () => {
+  const { createHttpServer } = require(path.join(ROOT, 'dist/server.js'));
+  const { TenantRegistry } = require(path.join(ROOT, 'dist/tenant-registry.js'));
+  const registry = new TenantRegistry(ROOT, 0, path.join(ROOT, 'config/agent-os.config.json'));
+  registry.bootAll();
+  const { os: aos, tm, autos } = registry.default();
+  const server = createHttpServer(registry);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const db = aos.db;
+
+  const mk = (id, prompt) => {
+    const dir = path.join(aos.paths.userAgents, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const manifest = { id, version: '1.0.0', description: `${id} agent`, principal: `svc-${id}`, policyContext: 'default@v3', runtime: 'claude-code' };
+    fs.writeFileSync(path.join(dir, 'agent.json'), JSON.stringify(manifest, null, 2) + '\n');
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), prompt);
+    aos.registerAgent({ ...manifest, dir });
+    return id;
+  };
+  const diskOf = (id) => fs.readFileSync(path.join(aos.paths.userAgents, id, 'CLAUDE.md'), 'utf8');
+  let n = 0;
+  // A finished run with a human verdict — the one outcome basis that needs no transcript.
+  const run = (agent, rating, at, title = 'ticket run') => {
+    const id = `ses_synthetic${String(++n).padStart(4, '0')}`;
+    db.prepare("INSERT INTO term_sessions (id, agent, title, task, tmux, status, spawned_by, claude_session_id, rating, created_at, updated_at) VALUES (?, ?, ?, 'task', ?, 'done', 'automation:x', ?, ?, ?, ?)")
+      .run(id, agent, title, `aos-${id}`, `convo-${id}`, rating, at, at + 60_000);
+    return id;
+  };
+  const deny = (runId, capability) => aos.audit.append({ ts: Date.now(), runId, tenant: aos.tenant, principal: 'agent:x', type: 'gate.decision', data: { capability, decision: { effect: 'deny' }, effect: 'deny' } });
+
+  const AGENT = mk('support-drafter', PROMPT);
+  const QUIET = mk('quiet-bot', '# Quiet\n\nDo the thing.\n');
+  const now = Date.now();
+  const H = 3_600_000;
+
+  console.log('\n\x1b[1m1) the evidence pack, and the skip rule\x1b[0m');
+  const bad1 = run(AGENT, 'down', now - 5 * H, 'Draft reply to #4411');
+  const good1 = run(AGENT, 'up', now - 4 * H, 'Draft reply to #4412');
+  const bad2 = run(AGENT, 'down', now - 3 * H, 'Draft reply to #4413');
+  deny(bad2, 'email.send');
+  run(QUIET, 'up', now - 4 * H);
+  run(QUIET, 'up', now - 3 * H);
+
+  const pack = buildPack(aos, AGENT, now - 24 * H, now);
+  assert(pack.counts.scorable === 3 && pack.counts.nonSuccess === 2, 'conversations are scored from observed outcomes (2 rated down of 3)', pack.counts);
+  assert(pack.conversations[0].verdict === 'failure' && pack.conversations[0].basis === 'human-rating', 'non-success conversations come first, with the basis that decided them', pack.conversations[0]);
+  assert(pack.sessionIds.includes(bad1) && pack.sessionIds.includes(good1), 'every run in the window is citable');
+  assert(pack.denials.length === 1 && pack.denials[0].capability === 'email.send' && pack.denials[0].runs[0] === bad2, 'gate denials are counted per capability, with their runs', pack.denials);
+  assert(pack.triggers.length >= 2 && skipReason(pack) === null, 'failures + a denial are triggers: not a quiet day', pack.triggers);
+  const quietPack = buildPack(aos, QUIET, now - 24 * H, now);
+  assert(/quiet day/.test(skipReason(quietPack) || ''), 'all-success, no friction, nothing queued: skipped', skipReason(quietPack));
+
+  // Infra deaths are not the agent's doing: a prompt change cannot fix a dead account or a crashed pane.
+  const CRASHY = mk('crashy-bot', '# Crashy\n');
+  const crashed = [];
+  for (const h of [6, 5]) {
+    const id = `ses_crash${h}`;
+    db.prepare("INSERT INTO term_sessions (id, agent, title, task, tmux, status, spawned_by, claude_session_id, created_at, updated_at) VALUES (?, ?, 'cron', 'task', ?, 'crashed', 'automation:x', ?, ?, ?)")
+      .run(id, CRASHY, `aos-${id}`, `convo-${id}`, now - h * H, now - h * H + 5_000);
+    crashed.push(id);
+  }
+  const crashPack = buildPack(aos, CRASHY, now - 24 * H, now);
+  assert(crashPack.counts.infra === 2 && crashPack.counts.nonSuccess === 0 && !crashPack.sessionIds.includes(crashed[0]), 'runtime/box deaths are counted apart, not citable, not "failures"', crashPack.counts);
+  assert(skipReason(crashPack), 'and a day of only infra deaths is not a retro', crashPack.triggers);
+
+  const BIG = mk('big-idle-bot', '# Big\n\n' + 'x'.repeat(36_000));
+  const idle = buildPack(aos, BIG, now - 24 * H, now);
+  assert(skipReason(idle) && !idle.triggers.length, 'an idle agent over 80% of budget is NOT retro\'d daily: no runs, nothing to cite', idle.triggers);
+
+  const skipped = autos.retro.runFor(QUIET, { now });
+  assert(!skipped.spawned && skipped.retroId, 'a quiet day records a skipped retro and spawns nothing', skipped);
+  assert(db.prepare("SELECT status FROM retro_runs WHERE id = ?").get(skipped.retroId).status === 'skipped', 'the skip is recorded with its reason, so "why didn\'t it run" has an answer');
+
+  console.log('\n\x1b[1m2) the retro run and retro_propose\x1b[0m');
+  const started = autos.retro.runFor(AGENT, { now, since: now - 24 * H });
+  assert(started.spawned && started.sessionId, 'a day with failures spawns the agent\'s retro', started.reason);
+  const prov = db.prepare('SELECT spawned_by, headless, title, task FROM term_sessions WHERE id = ?').get(started.sessionId);
+  assert(prov.spawned_by === `retro:${started.retroId}` && prov.headless === 1, 'as the agent itself, headless, with retro: provenance', prov);
+  assert(/session ids/.test(prov.task) && prov.task.includes(bad1) && /Consider at least one deletion/.test(prov.task), 'the task carries the method and the evidence, with citable ids');
+  const again = autos.retro.runFor(AGENT, { now, force: true });
+  assert(!again.spawned && /already running/.test(again.reason), 'never two retros for one agent at once', again);
+
+  const secret = db.prepare('SELECT secret FROM term_sessions WHERE id = ?').get(started.sessionId).secret;
+  const propose = (body, session = started.sessionId, sec = secret) => fetch(base + '/api/agent/retro/propose', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-aos-secret': sec }, body: JSON.stringify({ session, ...body }),
+  }).then((r) => r.json());
+
+  const good = {
+    title: 'Check ticket status before drafting',
+    reason: 'Both down-rated runs drafted replies to tickets a human had already closed.',
+    evidence: [bad1, bad2],
+    placement: 'Every run drafts a reply, so every run needs the check first.',
+    claudeMdEdits: [{ oldString: 'Read the ticket, draft a reply, save it as a draft.', newString: 'Read the ticket; if it is already closed, stop. Otherwise draft a reply and save it as a draft.' }],
+  };
+  let r = await propose({ ...good, evidence: ['ses_notmine'] });
+  assert(!r.ok && /not runs from this retro/.test(r.error), 'evidence outside the pack is refused', r);
+  r = await propose({ ...good, claudeMd: 'everything new' });
+  assert(!r.ok && /full CLAUDE.md rewrite/.test(r.error), 'a full rewrite cannot be a finding', r);
+  r = await propose({ ...good, action: 'skill.new' });
+  assert(!r.ok && /aren't supported yet/.test(r.error), 'a not-yet-supported action is refused with a pointer to report', r);
+  r = await propose({ ...good, placement: '' });
+  assert(!r.ok && /placement is required/.test(r.error), 'the placement case is required');
+  r = await propose({ ...good, claudeMdEdits: [{ oldString: 'never was there', newString: 'x' }] });
+  assert(!r.ok && /not found/.test(r.error), 'an anchor that does not resolve is refused', r);
+  r = await propose({ ...good, claudeMdAppend: 'x'.repeat(41_000), claudeMdEdits: undefined });
+  assert(!r.ok && /budget|40,000|40000/.test(r.error), 'growth past the budget is refused', r);
+
+  const first = await propose(good);
+  assert(first.ok && first.approval === 'human' && /NOTHING has changed/.test(first.message), 'a valid finding is filed, needs a human, and says so', first);
+  assert(diskOf(AGENT) === PROMPT, 'and the prompt is untouched');
+  const waitPack = buildPack(aos, AGENT, now - 24 * H, now);
+  assert(/still awaits review/.test(skipReason(waitPack) || ''), 'backpressure: while a finding awaits review, the next retro is skipped', skipReason(waitPack));
+  const dup = await propose(good);
+  assert(!dup.ok && /identical/.test(dup.error), 'an identical finding is refused');
+
+  const prune = await propose({
+    title: 'Cut the 502 incident story',
+    reason: 'A dated incident narrative, re-read on every run; the rule is already in memory.',
+    evidence: [good1],
+    placement: 'Removing it from the every-run prompt is the point.',
+    claudeMdEdits: [{ oldString: 'On 2026-11-02 the billing API returned 502 for an hour and I retried forty times before giving up.', newString: 'Stop after 3 retries on a 5xx.' }],
+  });
+  assert(prune.ok && prune.bytesAfter < prune.bytesBefore, 'a deletion is a first-class finding (bytes go down)', prune);
+
+  const other = mk('other-bot', '# Other\n');
+  const otherRun = tm.createSession(other, 'not a retro', 'task');
+  const otherSecret = db.prepare('SELECT secret FROM term_sessions WHERE id = ?').get(otherRun.id).secret;
+  r = await propose(good, otherRun.id, otherSecret);
+  assert(!r.ok && /only works inside a retro/.test(r.error), 'retro_propose outside a retro run is refused', r);
+
+  console.log('\n\x1b[1m3) one Inbox card per retro\x1b[0m');
+  const cards = db.prepare("SELECT id, title, status, audience_kind FROM messages WHERE type = 'retro.findings'").all();
+  assert(cards.length === 1 && /proposes 2 changes/.test(cards[0].title) && cards[0].audience_kind === 'admins', 'two findings → ONE admin card, kept in step', cards);
+
+  console.log('\n\x1b[1m4) review: approve re-resolves, conflicts never guess\x1b[0m');
+  const owner = aos.team.listMembers().find((m) => m.role === 'owner');
+  const cookie = `aos_sid=${aos.team.createSession(owner.id)}`;
+  const list = await fetch(base + `/api/retro/findings?agent=${AGENT}`, { headers: { cookie } }).then((x) => x.json());
+  assert(list.findings.length === 2 && list.canApprove && list.runs[0].findings === 2, 'the agent page lists findings + runs', { n: list.findings?.length, runs: list.runs?.length });
+  // A human edits the prompt between the proposal and the approval, near (not on) the first anchor.
+  fs.writeFileSync(path.join(aos.paths.userAgents, AGENT, 'CLAUDE.md'), diskOf(AGENT).replace('You draft replies to support tickets.', 'You draft replies to support tickets, politely.'));
+  const ap = await fetch(base + `/api/retro/findings/${first.id}/approve`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
+  assert(ap.ok && ap.status === 'applied' && ap.rev, 'approving applies it as a revision', ap);
+  assert(diskOf(AGENT).includes('if it is already closed, stop') && diskOf(AGENT).includes('politely'), "re-applied to the CURRENT prompt: the human's newer edit survives");
+  // Now break the second finding's anchor before approving it.
+  fs.writeFileSync(path.join(aos.paths.userAgents, AGENT, 'CLAUDE.md'), diskOf(AGENT).replace('retried forty times', 'retried 40 times'));
+  const before = diskOf(AGENT);
+  const cf = await fetch(base + `/api/retro/findings/${prune.id}/approve`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
+  assert(!cf.ok && cf.conflict && diskOf(AGENT) === before, 'a moved anchor is a conflict and nothing is written', cf);
+  const card = db.prepare("SELECT title, status FROM messages WHERE type = 'retro.findings'").get();
+  assert(card.status === 'approved' && /all 2 findings reviewed/.test(card.title), 'once every finding is decided the card resolves', card);
+  const twice = await fetch(base + `/api/retro/findings/${first.id}/reject`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
+  assert(!twice.ok, 'a decided finding cannot be decided again');
+
+  console.log('\n\x1b[1m5) while retros are on, a mid-run self-edit is queued\x1b[0m');
+  aos.settings.setRetroConfig({ enabled: true });
+  const work = tm.createSession(AGENT, 'normal work', 'task');
+  const workSecret = db.prepare('SELECT secret FROM term_sessions WHERE id = ?').get(work.id).secret;
+  const selfEdit = (body) => fetch(base + '/api/agents/update', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-aos-secret': workSecret }, body: JSON.stringify({ session: work.id, ...body }),
+  }).then((x) => x.json());
+  const promptNow = diskOf(AGENT);
+  const q = await selfEdit({ claudeMdAppend: '## Lesson\n\nAlways double-check the customer email.' });
+  assert(q.ok && q.outcome === 'queued' && diskOf(AGENT) === promptNow, 'a CLAUDE.md self-edit is QUEUED and the prompt is unchanged', q);
+  const mixed = await selfEdit({ description: 'Drafts support replies', claudeMdAppend: '## Another\n\nnote' });
+  assert(mixed.ok && mixed.outcome === 'applied' && /QUEUED/.test(mixed.message) && diskOf(AGENT) === promptNow, 'other fields still apply now; the prompt part is queued', mixed);
+  assert(aos.agents.get(AGENT).description === 'Drafts support replies', 'the description did change');
+  const notes = db.prepare("SELECT COUNT(*) AS n FROM retro_notes WHERE agent = ? AND status = 'pending'").get(AGENT).n;
+  assert(notes === 2, 'both notes wait for the retro', notes);
+  const notePack = buildPack(aos, AGENT, now, Date.now() + 1);
+  assert(notePack.notes.length === 2 && /double-check the customer email/.test(notePack.notes[0].summary) && skipReason(notePack) === null, 'queued notes are in the next pack, and alone make it worth a run', notePack.notes);
+  aos.settings.setRetroConfig({ enabled: false });
+  const off = await selfEdit({ claudeMdAppend: '## Direct\n\nnow' });
+  assert(off.ok && off.outcome === 'applied' && diskOf(AGENT).includes('## Direct'), 'with retros off, self-edits apply exactly as before', off);
+
+  console.log('\n\x1b[1m6) recurrence: did the cited failure come back?\x1b[0m');
+  let f = listFindings(aos, AGENT).find((x) => x.id === first.id);
+  assert(f.recurrence && f.recurrence.verdict === 'too-early', 'just applied, nothing since: too-early', f.recurrence);
+  // Backdate the decision a minute so a run 'after' it can sit safely in the past (outcomes exclude the future).
+  db.prepare('UPDATE retro_findings SET decided_at = decided_at - 60000 WHERE id = ?').run(first.id);
+  run(AGENT, 'down', Date.now() - 30_000, 'Draft reply to #4499');
+  f = listFindings(aos, AGENT).find((x) => x.id === first.id);
+  assert(f.recurrence.verdict === 'ongoing' && f.recurrence.recurrences === 1, 'the same failure basis after it was applied: ongoing', f.recurrence);
+  const nextPack = buildPack(aos, AGENT, now, Date.now() + 120_000);
+  assert(nextPack.triggers.some((t) => /did not hold/.test(t)), 'and the next retro is told its fix did not hold', nextPack.triggers);
+
+  server.close();
+  try { registry.stopAll?.(); } catch { /* best effort */ }
+  console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m`);
+  cleanup();
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); cleanup(); process.exit(1); });

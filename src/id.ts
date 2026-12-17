@@ -51,6 +51,9 @@ export const ID_PREFIX = {
   autoApproval: 'aappr', // auto-approval list rules
   wakeup: 'wk', // queued agent wake-ups (edge/wakeups.ts)
   wait: 'wt', // event-driven waits (edge/waits.ts)
+  retro: 'rtr', // a nightly self-retro (edge/retro.ts)
+  retroFinding: 'rfd', // one change a retro proposes
+  retroNote: 'rnt', // a mid-run self-edit queued for the next retro
 } as const;
 
 export type IdEntity = keyof typeof ID_PREFIX;

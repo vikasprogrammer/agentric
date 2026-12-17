@@ -1144,7 +1144,7 @@ export interface AutoApproval {
 
 export interface Msg {
   id: string
-  type: 'task' | 'task.proposed' | 'update' | 'approval' | 'question' | 'completed' | 'artifact' | 'notification' | 'skill.proposed' | 'goal.proposed' | 'goal.ready' | 'goal.update.proposed' | 'skill.request' | 'secret.request' | 'host.proposed' | 'policy.proposal' | 'app.proposed' | 'automation.proposed' | 'agent.update.proposed' | 'connection.request' | 'connection.expired'
+  type: 'task' | 'task.proposed' | 'update' | 'approval' | 'question' | 'completed' | 'artifact' | 'notification' | 'skill.proposed' | 'goal.proposed' | 'goal.ready' | 'goal.update.proposed' | 'skill.request' | 'secret.request' | 'host.proposed' | 'policy.proposal' | 'app.proposed' | 'automation.proposed' | 'agent.update.proposed' | 'connection.request' | 'connection.expired' | 'retro.findings'
   sessionId: string
   agent: string
   title: string
@@ -1265,6 +1265,42 @@ export interface AutomationProposal {
 }
 /** An agent-proposed edit to ANOTHER agent's listing / CLAUDE.md, awaiting owner sign-off. `fields` holds
  *  only the changed keys (the delta); `claudeMd`, when present, is the full replacement system prompt. */
+/** Nightly self-retros (docs/retro-plan.md). */
+export interface RetroConfig { enabled: boolean; hour: number; maxConcurrent: number }
+export interface RetroRecurrence { verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked'; after: number; recurrences: number }
+export interface RetroFinding {
+  id: string
+  retroId: string
+  agent: string
+  title: string
+  reason: string
+  evidence: string[]
+  action: 'claude_md.edit'
+  placement: string | null
+  patch: { claudeMdEdits?: Array<{ oldString: string; newString: string }>; claudeMdAppend?: string }
+  bytesBefore: number | null
+  bytesAfter: number | null
+  approval: 'human' | 'auto'
+  status: 'proposed' | 'applied' | 'rejected' | 'conflict'
+  rev: number | null
+  decidedBy: string | null
+  decidedAt: number | null
+  createdAt: number
+  day?: string
+  recurrence?: RetroRecurrence
+}
+export interface RetroRun {
+  id: string
+  day: string
+  since: number
+  until: number
+  status: 'skipped' | 'running' | 'done'
+  reason: string | null
+  sessionId: string | null
+  findings: number
+  createdAt: number
+}
+
 export interface AgentUpdateProposal {
   id: string
   agent: string          // the proposing agent
@@ -2545,6 +2581,11 @@ export const api = {
     call<{ ok: boolean; orphaned: string[]; error?: string }>('DELETE', `/api/output-styles/${encodeURIComponent(name)}`),
   subagentDefault: () => call<{ mode: 'all' | 'none'; error?: string }>('GET', '/api/settings/subagent-default'),
   saveSubagentDefault: (mode: 'all' | 'none') => call<{ ok: boolean; mode?: 'all' | 'none'; error?: string }>('PUT', '/api/settings/subagent-default', { mode }),
+  retroFindings: (agent: string) => call<{ findings: RetroFinding[]; runs: RetroRun[]; pendingNotes: number; config: RetroConfig; canApprove: boolean; error?: string }>('GET', '/api/retro/findings?agent=' + encodeURIComponent(agent)),
+  decideRetroFinding: (id: string, approve: boolean) => call<{ ok?: boolean; status?: string; rev?: number | null; conflict?: boolean; error?: string }>('POST', `/api/retro/findings/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, {}),
+  runRetro: (agent: string, force: boolean) => call<{ spawned?: boolean; retroId?: string; sessionId?: string; reason?: string; triggers?: string[]; error?: string }>('POST', '/api/retro/run', { agent, force }),
+  retroConfig: () => call<{ config: RetroConfig; error?: string }>('GET', '/api/settings/retro'),
+  saveRetroConfig: (patch: Partial<RetroConfig>) => call<{ config?: RetroConfig; error?: string }>('PUT', '/api/settings/retro', patch),
   agentProposalTrust: () => call<{ trust: AgentProposalTrust; error?: string }>('GET', '/api/settings/agent-proposal-trust'),
   saveAgentProposalTrust: (patch: Partial<AgentProposalTrust>) => call<{ ok: boolean; trust?: AgentProposalTrust; error?: string }>('PUT', '/api/settings/agent-proposal-trust', patch),
   saveSessionMetrics: (value: SessionMetrics) => call<{ ok: boolean; sessionMetrics?: SessionMetrics; error?: string }>('PUT', '/api/settings/session-metrics', { value }),

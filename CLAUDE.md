@@ -408,7 +408,7 @@ Key modules:
   upgraded store, the self-learning loop keeps working. The `sqlite` backend IS the table (no wrap).
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
   **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 75 always-on tools
-  + 15 conditional (chat-reply / chat-react / egress / media / multi-org `github_token`, each exposed only when its
+  + 16 conditional (chat-reply / chat-react / egress / media / multi-org `github_token` / the retro-only `retro_propose`, each exposed only when its
   env flag is set; full list in `docs/agent-mcp-tools.md`). Memory: `recall`/`remember`/`revise`/`forget` (recall returns each memory's id, the
   handle for revise/forget). Episodic self-query (the run-history companion to semantic memory):
   `session_history` searches past sessions — with a `query`, ranked FTS5/bm25 over each run's title/task/
@@ -620,6 +620,17 @@ Key modules:
   emits a living KB page + a tenant-shared memory Insight, and **closes the loop** — distilled guidance is
   injected into every agent's prompt (`buildCompanyMd`, toggleable) and config **recommendations** are
   proposed for a human to Apply/Dismiss (`/api/dreaming*`). See `docs/self-learning-plan.md`.
+- `src/edge/retro.ts` — **nightly retros** (`docs/retro-plan.md`), the first step of the Insights rebuild:
+  each agent reviews its own day and proposes changes to ITS OWN CLAUDE.md, which a human approves. The
+  server builds a deterministic evidence pack from OBSERVED outcomes (`outcome.ts`, gate denials, rejected
+  approvals; never the agent's own report), skips a quiet day with no session, and otherwise spawns the
+  agent itself headless (`retro:<id>` provenance, narrowed `AOS_TOOLS`, `RETRO=1` exposes `retro_propose`).
+  A finding must cite session ids from its own pack, be an anchored patch within budget, and its approval
+  is decided by the SERVER (`approvalFor`, human for every v1 finding). Applied via `applyAgentEdit` after
+  re-resolving against the current prompt; recurrence of the cited failure feeds the next pack. ⚠ While
+  `retro_config.enabled`, `/api/agents/update` QUEUES an agent's own CLAUDE.md change (`retro_notes`)
+  instead of applying it: the retro is the prompt's one writer. Off by default. Pinned by
+  `scripts/retro-test.cjs`.
 - `src/edge/consolidation.ts` — the **consolidation gardener** (lever 4 of the learning loop): selects
   recent fleet **episodes + lessons** since a watermark (`learning.consolidated` audit) and spawns a
   governed **headless `consolidator` agent** (provisioned into `<home>/agents/consolidator`) that

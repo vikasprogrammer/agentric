@@ -10,6 +10,10 @@
 > 329 reports**, and its only auto-applied output currently tells every agent in the fleet to "slow
 > down" about a failure rate that does not exist in the data.
 
+> **2026-12-17:** the rebuild's self-learning half restarts as **nightly retros**: per-agent, evidence-cited,
+> human-approved changes to the agent's own prompt, with recurrence measured afterwards. See
+> [`retro-plan.md`](./retro-plan.md).
+
 ## 1. What exists today
 
 One admin-only page (`DreamingSettings` in `web/src/App.tsx`, ~800 lines) rendering **14 blocks**:

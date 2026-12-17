@@ -204,6 +204,51 @@ const ANSWER_TOOL = {
   },
 };
 
+// Retro tool — offered ONLY inside a nightly retro run (RETRO=1, a `retro:` session; docs/retro-plan.md).
+// Files ONE finding about the agent itself. Nothing changes until a human approves it; the server checks
+// the evidence against the retro's own pack and decides whether a human is needed, never the agent.
+const RETRO = process.env.RETRO === '1';
+
+const RETRO_PROPOSE_TOOL = {
+  name: 'retro_propose',
+  description:
+    'File ONE finding from your retro: a change to your own CLAUDE.md that your recent runs show is needed ' +
+    '(a missing or wrong instruction, a rule your evidence contradicts, redundant text to cut). It changes ' +
+    'NOTHING: a human reviews each finding and applies or rejects it. Read your prompt with agent_get first ' +
+    'and express the change as an anchored patch: claudeMdEdits (exact, unique oldString -> newString; an empty ' +
+    'newString deletes) and/or claudeMdAppend. A full rewrite is refused. `evidence` must list session ids ' +
+    'from your retro evidence that show the problem. At most 5 per retro; zero is a fine answer.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      title: { type: 'string', description: 'What changes, in a few words (≤120 chars). E.g. "Check the ticket status before drafting a reply".' },
+      reason: { type: 'string', description: 'What went wrong (or what is redundant) in the cited runs, and how this change prevents it. Concrete: name the behaviour, not a virtue.' },
+      evidence: { type: 'array', items: { type: 'string' }, description: 'Session ids (ses_…) from your retro evidence that show the problem.' },
+      placement: { type: 'string', description: 'Why this belongs in CLAUDE.md (re-read on EVERY run) rather than a skill, a KB page or a memory.' },
+      action: { type: 'string', enum: ['claude_md.edit'], description: 'The kind of change. Only claude_md.edit is supported for now.' },
+      claudeMdEdits: {
+        type: 'array',
+        items: { type: 'object', additionalProperties: false, properties: { oldString: { type: 'string' }, newString: { type: 'string' } }, required: ['oldString', 'newString'] },
+        description: 'Anchored replacements in your current CLAUDE.md. oldString must occur exactly once.',
+      },
+      claudeMdAppend: { type: 'string', description: 'Text appended to the end of your CLAUDE.md (prefer an edit in the right section).' },
+      baseHash: { type: 'string', description: 'The baseHash agent_get returned; the finding is refused if your prompt changed since.' },
+    },
+    required: ['title', 'reason', 'evidence', 'placement'],
+  },
+};
+
+async function retroPropose(args: Record<string, unknown>): Promise<string> {
+  const res = await fetch(AOS_URL + '/api/agent/retro/propose', {
+    method: 'POST',
+    headers: H({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ session: SESSION, ...args }),
+  });
+  const d = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+  return d.ok ? (d.message ?? 'Finding filed for human review.') : `Finding refused: ${d.error ?? 'unknown error'}`;
+}
+
 // Native proactive egress — offered to ANY session when the workspace has Slack/Discord configured
 // (SLACK_EGRESS / DISCORD_EGRESS = '1'), not just chat-triggered ones. Unlike the reply tools these
 // are NOT thread-bound: the agent names a channel or person, so it can message anyone / anywhere.
@@ -1789,7 +1834,9 @@ const TOOLS = [
       'here. Read your current prompt with agent_get FIRST, then prefer claudeMdEdits/claudeMdAppend over ' +
       'retyping the whole document — a hand-retyped claudeMd silently loses whatever you forget. Your ' +
       'CLAUDE.md has a 40,000-char budget: an edit that grows it past that is refused (shrinking is always ' +
-      'fine), so put procedures in skills, reference in the KB and one-off facts in memory. Takes ' +
+      'fine), so put procedures in skills, reference in the KB and one-off facts in memory. When your ' +
+      'workspace runs nightly retros, a CLAUDE.md change made here is QUEUED for your retro (which weighs it ' +
+      'against what your runs actually show) instead of applied; the reply says which happened. Takes ' +
       'effect on your next session. Every edit is snapshotted — inspect them with agent_history and undo ' +
       'with agent_revert. You can only edit yourself (the id defaults to you); to edit ANOTHER agent, use ' +
       'agent_propose_update.',
@@ -4239,6 +4286,7 @@ async function handle(req: JsonRpc): Promise<void> {
       ...(TELEGRAM_REPLY ? [TELEGRAM_REPLY_TOOL] : []),
       ...(CLICKUP_REPLY ? [CLICKUP_REPLY_TOOL] : []),
       ...(ASK_ANSWER ? [ANSWER_TOOL] : []),
+      ...(RETRO ? [RETRO_PROPOSE_TOOL] : []),
       ...(SLACK_EGRESS ? [SLACK_SEND_TOOL, SLACK_DM_TOOL] : []),
       ...(DISCORD_EGRESS ? [DISCORD_SEND_TOOL, DISCORD_DM_TOOL] : []),
       ...(IMAGE_GEN ? [IMAGE_GENERATE_TOOL, IMAGE_EDIT_TOOL] : []),
@@ -4276,6 +4324,7 @@ async function handle(req: JsonRpc): Promise<void> {
         : name === 'ask_human' || name === 'ask' ? await ask(args)
         : name === 'ask_agent' ? await askAgent(args)
         : name === 'answer' ? await answer(args)
+        : name === 'retro_propose' ? await retroPropose(args)
         : name === 'report' ? await report(args)
         : name === 'update' ? await update(args)
         : name === 'publish' ? await publish(args)

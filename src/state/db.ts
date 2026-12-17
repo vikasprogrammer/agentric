@@ -949,6 +949,60 @@ function migrate(db: Db): void {
     -- with them it can be judged on whether the number moved. Append-only: a wrong reading is corrected
     -- by taking another one, never by editing history, because a metric someone can quietly rewrite is
     -- worth less than no metric at all.
+    -- ── Retros: each agent reviews its own day and proposes changes to itself (docs/retro-plan.md) ──
+    -- One row per retro (normally one per agent per day; a manual re-run adds another), skipped ones included, so "why didn't it run" has an answer. The pack is
+    -- the deterministic evidence the run was handed; a finding may only cite session ids that are in it.
+    CREATE TABLE IF NOT EXISTS retro_runs (
+      id         TEXT PRIMARY KEY,
+      agent      TEXT NOT NULL,
+      day        TEXT NOT NULL,                 -- server-local YYYY-MM-DD the retro belongs to
+      since      INTEGER NOT NULL,
+      until      INTEGER NOT NULL,
+      status     TEXT NOT NULL,                 -- skipped | running | done
+      reason     TEXT,                          -- why it was skipped, or which triggers fired
+      pack       TEXT NOT NULL,                 -- JSON RetroPack
+      session_id TEXT,
+      card_id    TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_retro_runs_agent ON retro_runs(agent, day);
+    -- A finding = one proposed change, with the evidence it cites. Approval is decided by the SERVER.
+    CREATE TABLE IF NOT EXISTS retro_findings (
+      id           TEXT PRIMARY KEY,
+      retro_id     TEXT NOT NULL,
+      agent        TEXT NOT NULL,
+      title        TEXT NOT NULL,
+      reason       TEXT NOT NULL,
+      evidence     TEXT NOT NULL,               -- JSON string[] of session ids (all from the retro's pack)
+      action       TEXT NOT NULL,               -- v1: claude_md.edit
+      placement    TEXT,                        -- the agent's case for it living in the prompt
+      payload      TEXT NOT NULL,               -- JSON ClaudeMdPatch
+      base_hash    TEXT,
+      bytes_before INTEGER,
+      bytes_after  INTEGER,
+      approval     TEXT NOT NULL,               -- human | auto
+      status       TEXT NOT NULL,               -- proposed | applied | rejected | conflict
+      signature    TEXT,                        -- JSON { bases, caps } — what recurrence is counted against
+      rev          INTEGER,
+      decided_by   TEXT,
+      decided_at   INTEGER,
+      note         TEXT,
+      created_at   INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_retro_findings_agent ON retro_findings(agent, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_retro_findings_retro ON retro_findings(retro_id);
+    -- A mid-run self-edit of CLAUDE.md, queued for the next retro while retros are enabled.
+    CREATE TABLE IF NOT EXISTS retro_notes (
+      id         TEXT PRIMARY KEY,
+      agent      TEXT NOT NULL,
+      session_id TEXT,
+      payload    TEXT NOT NULL,                 -- JSON { claudeMdEdits?, claudeMdAppend?, claudeMd? }
+      status     TEXT NOT NULL,                 -- pending | consumed
+      retro_id   TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_retro_notes_agent ON retro_notes(agent, status);
+
     CREATE TABLE IF NOT EXISTS goal_readings (
       id       TEXT PRIMARY KEY,
       goal_id  TEXT NOT NULL,

@@ -1,0 +1,728 @@
+/**
+ * **Retros**: each agent reviews its own day and proposes changes to itself, and a human approves them.
+ * See docs/retro-plan.md.
+ *
+ * Agents already rewrite their own prompts: 52 mid-run `agent_update` self-edits in 30 days on one tenant,
+ * every one a reflex after a painful turn, none reviewed, all of them appends. That is how prompts reached
+ * 10–24x their original size. A retro replaces the reflex with a once-a-day pass that:
+ *
+ *   1. starts from a DETERMINISTIC evidence pack ({@link buildPack}) built from what the OS observed
+ *      (`outcome.ts` verdicts, gate denials, rejected approvals), not the agent's grade of its own effort;
+ *   2. is skipped outright on a quiet day ({@link skipReason}): no session, no cost;
+ *   3. runs as the agent itself, headless, with a narrowed tool offer and one new tool (`retro_propose`);
+ *   4. files FINDINGS (title · reason · evidence · action), each of which must cite runs from the pack,
+ *      and whose approval requirement the SERVER decides ({@link approvalFor}), never the agent;
+ *   5. applies an approved finding through `applyAgentEdit`, so it becomes a revertable revision;
+ *   6. counts whether the failure the finding cited came back ({@link recurrence}), and puts that verdict
+ *      into the next night's pack.
+ *
+ * While retros are enabled, a mid-run `agent_update` of the agent's own CLAUDE.md is queued as a NOTE
+ * ({@link Retro.queueNote}) for the next retro rather than applied: the retro is the prompt's one writer.
+ */
+import type { AgentOS } from '../kernel';
+import type { TerminalManager } from '../terminal';
+import type { AgentManifest } from '../types';
+import { newId } from '../id';
+import { deriveRunOutcomes, foldConversations, type OutcomeBasis, type RunVerdict } from './outcome';
+import {
+  agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, contentHash, readAgentSnapshot,
+  resolveClaudeMd, CLAUDE_MD_BUDGET, CLAUDE_MD_BUDGET_WARN, type ClaudeMdEdit, type ClaudeMdPatch,
+} from '../state/agent-edit';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** Default look-back when an agent has never had a retro. */
+const DEFAULT_WINDOW_MS = DAY;
+/** Never look back further than this, however long since the last retro. */
+const MAX_WINDOW_MS = 7 * DAY;
+/** At most this many findings per retro. A retro that wants to change more than this is rewriting. */
+export const MAX_FINDINGS = 5;
+/** Below this many scorable conversations after an applied finding, recurrence is `too-early`. */
+const MIN_AFTER = 3;
+/** Bound the pack so a busy agent's task text stays readable. */
+const MAX_CONVOS = 40;
+const MAX_LESSONS = 15;
+const MAX_NOTES = 10;
+const TICK_EVERY_MS = 5 * 60_000;
+
+/** Verdicts that count as "something to look at". `noop` is included on purpose: a run that decided to
+ *  do nothing is the cheapest place to find a pre-check, or a trigger that fires for no reason. */
+const NON_SUCCESS: ReadonlySet<RunVerdict> = new Set<RunVerdict>(['failure', 'partial', 'incomplete', 'noop']);
+
+/**
+ * Bases that mean the RUNTIME or the box failed, not the agent: a quota/auth death, a run that never got
+ * going, a crashed pane. A prompt change cannot fix any of them, and the live dry run showed they dominate:
+ * 37 of one agent's 44 weekly "failures" were these. Kept out of the triggers, the listed conversations and
+ * the citable ids; the pack names their count in one line so the agent knows to ignore them.
+ */
+const INFRA_BASES: ReadonlySet<OutcomeBasis> = new Set<OutcomeBasis>(['crashed', 'died-early', 'runtime-death']);
+const isInfra = (c: { verdict: RunVerdict; basis: OutcomeBasis }): boolean => NON_SUCCESS.has(c.verdict) && INFRA_BASES.has(c.basis);
+/** A trigger that is ONLY prompt size fires at most this often: it asks the same question every time. */
+const BUDGET_TRIGGER_EVERY_MS = 7 * DAY;
+
+/** Agents that never get a retro: the OS's own system workers. */
+const SYSTEM_AGENTS = new Set(['consolidator', 'improver', 'diagnosis', 'strategist']);
+
+/** Tools a retro run is offered: reads + `retro_propose`. Context shaping only; the gate governs effects. */
+export const RETRO_TOOLS = [
+  'retro_propose', 'agent_get', 'agent_history', 'session_history', 'session_open',
+  'kb_search', 'kb_read', 'skill_find', 'skill_get', 'report', 'recall', 'remember',
+];
+
+/** v1 understands one action. The rest are named so the brief and the refusal can point at them. */
+export type RetroAction = 'claude_md.edit';
+const FUTURE_ACTIONS = ['memory.add', 'memory.revise', 'memory.forget', 'skill.new', 'skill.edit', 'skill.remove', 'automation.new', 'automation.edit', 'automation.remove'];
+
+export type Approval = 'human' | 'auto';
+/**
+ * Whether a finding needs a person. Decided HERE, never by the agent. v1: every prompt edit needs a human,
+ * whatever the agent's maturity, until each agent's approve rate says otherwise (docs/retro-plan.md §2).
+ */
+export function approvalFor(_action: RetroAction): Approval {
+  return 'human';
+}
+
+export interface PackConversation {
+  convo: string;
+  runs: string[];
+  verdict: RunVerdict;
+  basis: OutcomeBasis;
+  title: string;
+  at: number;
+}
+
+export interface PackFriction { capability: string; count: number; runs: string[] }
+
+export interface PackNote { id: string; at: number; session: string | null; summary: string }
+
+export interface PriorFinding {
+  id: string;
+  title: string;
+  status: FindingStatus;
+  decidedAt: number | null;
+  recurrence?: Recurrence;
+}
+
+export interface RetroPack {
+  agent: string;
+  since: number;
+  until: number;
+  /** `nonSuccess` excludes `infra` (runtime/box deaths, not the agent's doing). */
+  counts: { scorable: number; success: number; nonSuccess: number; unknown: number; abandoned: number; infra: number };
+  /** When this agent last had a retro that actually ran (null = never). */
+  lastRetroAt: number | null;
+  conversations: PackConversation[];
+  denials: PackFriction[];
+  rejections: PackFriction[];
+  lessons: Array<{ at: number; text: string }>;
+  notes: PackNote[];
+  prompt: { chars: number; budget: number; runs30d: number; bytesTimesRuns: number };
+  prior: PriorFinding[];
+  /** The only session ids a finding from this retro may cite. */
+  sessionIds: string[];
+  triggers: string[];
+}
+
+export type FindingStatus = 'proposed' | 'applied' | 'rejected' | 'conflict';
+
+export interface Recurrence {
+  verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked';
+  /** Scorable conversations since the finding was applied. */
+  after: number;
+  /** Of those, how many matched the finding's signature (plus matching denials). */
+  recurrences: number;
+}
+
+export interface Finding {
+  id: string;
+  retroId: string;
+  agent: string;
+  title: string;
+  reason: string;
+  evidence: string[];
+  action: RetroAction;
+  placement: string | null;
+  patch: ClaudeMdPatch;
+  baseHash: string | null;
+  bytesBefore: number | null;
+  bytesAfter: number | null;
+  approval: Approval;
+  status: FindingStatus;
+  rev: number | null;
+  decidedBy: string | null;
+  decidedAt: number | null;
+  note: string | null;
+  createdAt: number;
+  day?: string;
+  recurrence?: Recurrence;
+}
+
+export interface RetroRunRow {
+  id: string;
+  agent: string;
+  day: string;
+  since: number;
+  until: number;
+  status: 'skipped' | 'running' | 'done';
+  reason: string | null;
+  sessionId: string | null;
+  cardId: string | null;
+  findings: number;
+  createdAt: number;
+}
+
+interface Signature { bases: OutcomeBasis[]; caps: string[] }
+
+interface FindingRow {
+  id: string; retro_id: string; agent: string; title: string; reason: string; evidence: string; action: string;
+  placement: string | null; payload: string; base_hash: string | null; bytes_before: number | null; bytes_after: number | null;
+  approval: string; status: string; signature: string | null; rev: number | null; decided_by: string | null;
+  decided_at: number | null; note: string | null; created_at: number;
+}
+
+interface RunRow {
+  id: string; agent: string; day: string; since: number; until: number; status: string; reason: string | null;
+  pack: string; session_id: string | null; card_id: string | null; created_at: number;
+}
+
+const json = <T>(s: string | null | undefined, fb: T): T => { if (!s) return fb; try { return JSON.parse(s) as T; } catch { return fb; } };
+const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+
+/** Server-local calendar day, `YYYY-MM-DD`. A retro is "today's" by the box's clock, like every cron. */
+export function localDay(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Run `fn` over `ids` in IN-list chunks (SQLite caps bound parameters). */
+function inChunks<T>(ids: string[], fn: (chunk: string[], ph: string) => T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    out.push(...fn(chunk, chunk.map(() => '?').join(',')));
+  }
+  return out;
+}
+
+function frictionOf(rows: Array<{ run_id: string; capability: string }>): PackFriction[] {
+  const by = new Map<string, PackFriction>();
+  for (const r of rows) {
+    const f = by.get(r.capability) ?? { capability: r.capability, count: 0, runs: [] };
+    f.count++;
+    if (!f.runs.includes(r.run_id)) f.runs.push(r.run_id);
+    by.set(r.capability, f);
+  }
+  return [...by.values()].sort((a, b) => b.count - a.count);
+}
+
+/** The agent's runs that were themselves retros: excluded from every count, so a retro never reviews retros. */
+function retroSessionIds(os: AgentOS, agent: string): Set<string> {
+  return new Set(os.db.prepare("SELECT id FROM term_sessions WHERE agent = ? AND spawned_by LIKE 'retro:%'").all<{ id: string }>(agent).map((r) => r.id));
+}
+
+/** Denied gate decisions on these runs, by capability. */
+function denialsOn(os: AgentOS, runIds: string[]): PackFriction[] {
+  const rows = inChunks(runIds, (c, ph) => os.db
+    .prepare(`SELECT run_id, data FROM audit_events WHERE type = 'gate.decision' AND run_id IN (${ph}) AND data LIKE '%"effect":"deny"%'`)
+    .all<{ run_id: string; data: string }>(...c));
+  return frictionOf(rows.map((r) => ({ run_id: r.run_id, capability: String(json<{ capability?: unknown }>(r.data, {}).capability ?? 'unknown') })));
+}
+
+function rejectionsOn(os: AgentOS, runIds: string[]): PackFriction[] {
+  const rows = inChunks(runIds, (c, ph) => os.db
+    .prepare(`SELECT run_id, capability FROM approvals WHERE status = 'rejected' AND run_id IN (${ph})`)
+    .all<{ run_id: string; capability: string }>(...c));
+  return frictionOf(rows);
+}
+
+/** Fold one agent's run outcomes into conversations, KEEPING the run ids (the citable handles). */
+function conversationsOf(os: AgentOS, agent: string, since: number, until: number): PackConversation[] {
+  const skip = retroSessionIds(os, agent);
+  const runs = deriveRunOutcomes(os, { since, until }).filter((r) => r.agent === agent && !skip.has(r.runId));
+  const byConvo = new Map<string, typeof runs>();
+  for (const r of runs) byConvo.set(r.convoId, [...(byConvo.get(r.convoId) ?? []), r]);
+  const titles = new Map<string, string>();
+  for (const row of inChunks(runs.map((r) => r.runId), (c, ph) => os.db.prepare(`SELECT id, title FROM term_sessions WHERE id IN (${ph})`).all<{ id: string; title: string }>(...c))) {
+    titles.set(row.id, row.title);
+  }
+  // Verdicts come from outcome.ts's own fold so a retro and Insights never disagree about a conversation.
+  const out: PackConversation[] = [];
+  for (const c of foldConversations(runs)) {
+    const rs = (byConvo.get(c.convoId) ?? []).sort((a, b) => a.at - b.at);
+    out.push({ convo: c.convoId, runs: rs.map((r) => r.runId), verdict: c.verdict, basis: c.basis, title: clip(titles.get(rs[0]?.runId ?? '') ?? '', 120), at: c.at });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+function noteSummary(payload: Record<string, unknown>): string {
+  if (typeof payload.claudeMdAppend === 'string') return `append: ${clip(payload.claudeMdAppend.trim(), 1200)}`;
+  if (Array.isArray(payload.claudeMdEdits)) {
+    return (payload.claudeMdEdits as ClaudeMdEdit[]).map((e) => `replace «${clip(String(e.oldString ?? ''), 200)}» → «${clip(String(e.newString ?? ''), 400)}»`).join('\n');
+  }
+  if (typeof payload.claudeMd === 'string') return `full rewrite to ${payload.claudeMd.length} chars (not shown: reread your prompt with agent_get)`;
+  return '(empty)';
+}
+
+/**
+ * The deterministic evidence for one agent over `[since, until)`. Reads only; spawns nothing.
+ */
+export function buildPack(os: AgentOS, agent: string, since: number, until: number): RetroPack {
+  const db = os.db;
+  const all = conversationsOf(os, agent, since, until);
+  const infra = all.filter(isInfra).length;
+  const convos = all.filter((c) => !isInfra(c));
+  const runIds = convos.flatMap((c) => c.runs);
+  const scorable = convos.filter((c) => c.verdict !== 'abandoned');
+  const counts = {
+    scorable: scorable.length,
+    success: scorable.filter((c) => c.verdict === 'success').length,
+    nonSuccess: scorable.filter((c) => NON_SUCCESS.has(c.verdict)).length,
+    unknown: scorable.filter((c) => c.verdict === 'unknown').length,
+    abandoned: convos.length - scorable.length,
+    infra,
+  };
+  // Non-success first, so a truncated list still carries what the retro is for.
+  const shown = [...convos.filter((c) => NON_SUCCESS.has(c.verdict)), ...convos.filter((c) => !NON_SUCCESS.has(c.verdict))].slice(0, MAX_CONVOS);
+
+  const lessons = db
+    .prepare("SELECT content, created_at FROM memories WHERE agent_id = ? AND tags LIKE '%\"lesson\"%' AND created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT ?")
+    .all<{ content: string; created_at: number }>(agent, since, until, MAX_LESSONS)
+    .map((r) => ({ at: r.created_at, text: clip(r.content.trim(), 600) }));
+
+  const notes = db
+    .prepare("SELECT id, session_id, payload, created_at FROM retro_notes WHERE agent = ? AND status = 'pending' ORDER BY created_at ASC LIMIT ?")
+    .all<{ id: string; session_id: string | null; payload: string; created_at: number }>(agent, MAX_NOTES)
+    .map((r) => ({ id: r.id, at: r.created_at, session: r.session_id, summary: noteSummary(json<Record<string, unknown>>(r.payload, {})) }));
+
+  const ag = os.agents.get(agent);
+  const claudeMd = ag ? readAgentSnapshot(ag).claudeMd : '';
+  const skip = retroSessionIds(os, agent);
+  const runs30d = db
+    .prepare('SELECT id FROM term_sessions WHERE agent = ? AND created_at >= ?')
+    .all<{ id: string }>(agent, until - 30 * DAY)
+    .filter((r) => !skip.has(r.id)).length;
+
+  const prior = listFindings(os, agent, 10).map((f) => ({ id: f.id, title: f.title, status: f.status, decidedAt: f.decidedAt, ...(f.recurrence ? { recurrence: f.recurrence } : {}) }));
+
+  const lastRetroAt = db.prepare("SELECT MAX(created_at) AS t FROM retro_runs WHERE agent = ? AND status != 'skipped' AND created_at < ?").get<{ t: number | null }>(agent, until)?.t ?? null;
+  const pack: RetroPack = {
+    agent, since, until, counts, lastRetroAt,
+    conversations: shown,
+    denials: denialsOn(os, runIds),
+    rejections: rejectionsOn(os, runIds),
+    lessons, notes,
+    prompt: { chars: claudeMd.length, budget: CLAUDE_MD_BUDGET, runs30d, bytesTimesRuns: claudeMd.length * runs30d },
+    prior,
+    // Every run in the window is citable, not just the shown ones: a finding about a success pattern
+    // (or a prune) may legitimately point at a run that didn't fail.
+    sessionIds: runIds,
+    triggers: [],
+  };
+  pack.triggers = triggersOf(pack);
+  return pack;
+}
+
+/** Why this pack is worth a run, in words. Empty = skip. */
+export function triggersOf(p: RetroPack): string[] {
+  const t: string[] = [];
+  if (p.counts.nonSuccess) t.push(`${p.counts.nonSuccess} of ${p.counts.scorable} conversations did not succeed`);
+  const denied = p.denials.reduce((n, d) => n + d.count, 0);
+  if (denied) t.push(`${denied} denied action${denied === 1 ? '' : 's'}`);
+  const rejected = p.rejections.reduce((n, d) => n + d.count, 0);
+  if (rejected) t.push(`${rejected} rejected approval${rejected === 1 ? '' : 's'}`);
+  if (p.notes.length) t.push(`${p.notes.length} queued self-edit${p.notes.length === 1 ? '' : 's'}`);
+  // Prompt size is a cost MULTIPLIED by runs, and a finding has to cite runs: on a day the agent didn't run
+  // there is neither a cost nor anything to cite. (Live dry run: an idle agent over budget would otherwise
+  // get the same retro every night.)
+  const overBudget = p.counts.scorable > 0 && p.prompt.chars >= p.prompt.budget * CLAUDE_MD_BUDGET_WARN;
+  // Only the size trigger is capped: alone, it asks the same question every night.
+  const sizeDue = t.length > 0 || !p.lastRetroAt || p.until - p.lastRetroAt >= BUDGET_TRIGGER_EVERY_MS;
+  if (overBudget && sizeDue) t.push(`prompt at ${Math.round((p.prompt.chars / p.prompt.budget) * 100)}% of budget`);
+  const ongoing = p.prior.filter((f) => f.recurrence?.verdict === 'ongoing').length;
+  if (ongoing) t.push(`${ongoing} earlier fix${ongoing === 1 ? '' : 'es'} did not hold`);
+  return t;
+}
+
+export function skipReason(p: RetroPack): string | null {
+  // Backpressure: findings nobody has reviewed yet. Another retro would propose against a prompt those
+  // findings are about to change, and pile a second card on the first. (Live dry run: an agent failing
+  // every day would otherwise get a retro every night whether or not anyone reads them.)
+  const waiting = p.prior.filter((f) => f.status === 'proposed').length;
+  if (waiting) return `${waiting} finding${waiting === 1 ? '' : 's'} from an earlier retro still await${waiting === 1 ? 's' : ''} review`;
+  if (p.triggers.length) return null;
+  if (!p.counts.scorable) return 'no scorable conversations in the window';
+  return `quiet day: ${p.counts.success}/${p.counts.scorable} succeeded, no friction, nothing queued`;
+}
+
+// ── findings: read side + recurrence ───────────────────────────────────────────────────────────────
+
+function toFinding(r: FindingRow): Finding {
+  return {
+    id: r.id, retroId: r.retro_id, agent: r.agent, title: r.title, reason: r.reason,
+    evidence: json<string[]>(r.evidence, []), action: r.action as RetroAction, placement: r.placement,
+    patch: json<ClaudeMdPatch>(r.payload, {}), baseHash: r.base_hash, bytesBefore: r.bytes_before, bytesAfter: r.bytes_after,
+    approval: r.approval as Approval, status: r.status as FindingStatus, rev: r.rev, decidedBy: r.decided_by,
+    decidedAt: r.decided_at, note: r.note, createdAt: r.created_at,
+  };
+}
+
+/**
+ * Did the problem a finding cited come back after it was applied? Counts conversations since `decided_at`
+ * whose verdict is non-success with a basis in the finding's signature, plus denials of its capabilities.
+ * Events, not rates: "it failed the same way twice since" is checkable; a rate hides behind a moving
+ * denominator. A finding whose cited runs carried no failure (a prune, a clarification) is `untracked`:
+ * there is nothing whose return could be counted, and inventing a verdict would be worse than saying so.
+ */
+export function recurrence(os: AgentOS, agent: string, rows: Array<{ id: string; decidedAt: number; signature: Signature }>, now = Date.now()): Map<string, Recurrence> {
+  const out = new Map<string, Recurrence>();
+  if (!rows.length) return out;
+  const from = Math.min(...rows.map((r) => r.decidedAt));
+  const convos = conversationsOf(os, agent, from, now);
+  const denials = denialsOn(os, convos.flatMap((c) => c.runs));
+  const runAt = new Map<string, number>();
+  for (const c of convos) for (const r of c.runs) runAt.set(r, c.at);
+  for (const r of rows) {
+    if (!r.signature.bases.length && !r.signature.caps.length) { out.set(r.id, { verdict: 'untracked', after: 0, recurrences: 0 }); continue; }
+    const after = convos.filter((c) => c.at >= r.decidedAt && c.verdict !== 'abandoned');
+    let hits = after.filter((c) => NON_SUCCESS.has(c.verdict) && r.signature.bases.includes(c.basis)).length;
+    for (const d of denials) {
+      if (r.signature.caps.includes(d.capability)) hits += d.runs.filter((id) => (runAt.get(id) ?? 0) >= r.decidedAt).length;
+    }
+    const verdict: Recurrence['verdict'] = hits > 0 ? 'ongoing' : after.length < MIN_AFTER ? 'too-early' : 'resolved';
+    out.set(r.id, { verdict, after: after.length, recurrences: hits });
+  }
+  return out;
+}
+
+export function listFindings(os: AgentOS, agent: string, limit = 50): Finding[] {
+  const rows = os.db
+    .prepare('SELECT f.*, r.day AS day FROM retro_findings f LEFT JOIN retro_runs r ON r.id = f.retro_id WHERE f.agent = ? ORDER BY f.created_at DESC LIMIT ?')
+    .all<FindingRow & { day: string | null }>(agent, limit);
+  const findings = rows.map((r) => ({ ...toFinding(r), ...(r.day ? { day: r.day } : {}) }));
+  const applied = rows.filter((r) => r.status === 'applied' && r.decided_at);
+  try {
+    const rec = recurrence(os, agent, applied.map((r) => ({ id: r.id, decidedAt: r.decided_at!, signature: json<Signature>(r.signature, { bases: [], caps: [] }) })));
+    for (const f of findings) { const v = rec.get(f.id); if (v) f.recurrence = v; }
+  } catch { /* recurrence is a read-side nicety; never let it hide the findings */ }
+  return findings;
+}
+
+// ── the brief ──────────────────────────────────────────────────────────────────────────────────────
+
+const fmtTs = (ts: number): string => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
+
+export function buildTask(p: RetroPack, day: string): string {
+  const L: string[] = [];
+  L.push(`# Your retro for ${day}`);
+  L.push('');
+  L.push(`This is not a work session: you are reviewing your OWN recent work (${fmtTs(p.since)} → ${fmtTs(p.until)} UTC) to find what`);
+  L.push('should change in your own system prompt (CLAUDE.md) so the next runs go better. Nothing you propose changes');
+  L.push('anything until a human approves it. Do not do any of the work itself, and do not contact anyone.');
+  L.push('');
+  L.push(`Why this retro is running: ${p.triggers.join('; ')}.`);
+  L.push('');
+  L.push('## Method');
+  L.push('1. **Verify before you believe.** The verdicts below were derived by the OS from what it observed (not from your');
+  L.push('   reports). Open the runs that matter with `session_open` and find out what actually happened.');
+  L.push('2. **Find causes, not symptoms.** "Be more careful" is not a finding. A finding names the specific instruction that');
+  L.push('   was missing, wrong, misleading or ignored, and the run(s) that show it.');
+  L.push('3. **Placement rule.** CLAUDE.md is re-read on EVERY run, so it is only for what fires on every run. A procedure');
+  L.push('   you need only sometimes belongs in a skill or a KB page; a fact belongs in `remember`. Only CLAUDE.md changes');
+  L.push('   are findings in this version; name the others in your `report` instead.');
+  L.push('4. **Consider at least one deletion.** Look for a rule your own evidence contradicts, a stale number, a duplicated');
+  L.push('   section, or a dated incident story where a one-line rule would do. A smaller, sharper prompt is a good outcome.');
+  L.push(`5. **File each change with \`retro_propose\`** (at most ${MAX_FINDINGS}). Read your prompt first with \`agent_get\`, and express the`);
+  L.push('   change as an anchored patch (`claudeMdEdits` with an exact, unique `oldString`, or `claudeMdAppend`). Cite the');
+  L.push('   session ids that show the problem in `evidence`. Zero findings is a fine answer when nothing needs to change.');
+  L.push('6. **Finish with `report`**: what you looked at, what you proposed, and any memory/skill/KB/automation change you');
+  L.push('   think is warranted but could not file.');
+  L.push('');
+  L.push('## Evidence');
+  const c = p.counts;
+  L.push(`Conversations: ${c.scorable} scorable (${c.success} success, ${c.nonSuccess} not, ${c.unknown} undecidable), ${c.abandoned} left by a person (no verdict).`);
+  if (c.infra) L.push(`${c.infra} more were killed by the runtime or the box (quota/auth death, crash, never started). That is not something your prompt can fix: they are left out of this review.`);
+  L.push('');
+  if (p.conversations.length) {
+    L.push('| when (UTC) | verdict | decided by | title | session ids |');
+    L.push('|---|---|---|---|---|');
+    for (const cv of p.conversations) L.push(`| ${fmtTs(cv.at)} | ${cv.verdict} | ${cv.basis} | ${cv.title.replace(/\|/g, '/')} | ${cv.runs.join(', ')} |`);
+    if (p.counts.scorable + p.counts.abandoned > p.conversations.length) L.push(`(${p.counts.scorable + p.counts.abandoned - p.conversations.length} more succeeded and are not listed; \`session_history\` finds them.)`);
+    L.push('');
+  }
+  if (p.denials.length) {
+    L.push('**Denied by the gate:** ' + p.denials.map((d) => `${d.capability} ×${d.count} (${d.runs.slice(0, 3).join(', ')})`).join('; '));
+    L.push('');
+  }
+  if (p.rejections.length) {
+    L.push('**Rejected by a human:** ' + p.rejections.map((d) => `${d.capability} ×${d.count} (${d.runs.slice(0, 3).join(', ')})`).join('; '));
+    L.push('');
+  }
+  if (p.lessons.length) {
+    L.push('**Lessons you stored in this window** (raw material; most belong in memory, not the prompt):');
+    for (const l of p.lessons) L.push(`- ${l.text.replace(/\n+/g, ' ')}`);
+    L.push('');
+  }
+  if (p.notes.length) {
+    L.push('**Self-edits you tried to make mid-run** (they were queued, not applied; decide which still deserve to be findings):');
+    for (const n of p.notes) L.push(`- ${fmtTs(n.at)}${n.session ? ` (${n.session})` : ''}: ${n.summary.replace(/\n/g, '\n  ')}`);
+    L.push('');
+  }
+  const pct = Math.round((p.prompt.chars / p.prompt.budget) * 100);
+  L.push(`**Your prompt:** ${p.prompt.chars.toLocaleString('en-US')} chars (${pct}% of the ${p.prompt.budget.toLocaleString('en-US')} budget), re-read on each of your ${p.prompt.runs30d} runs in the last 30 days.`);
+  L.push('');
+  if (p.prior.length) {
+    L.push('**Your earlier findings:**');
+    for (const f of p.prior) {
+      const rec = f.recurrence ? ` · ${f.recurrence.verdict === 'ongoing' ? `DID NOT HOLD: the same failure came back ${f.recurrence.recurrences}× in ${f.recurrence.after} conversations since` : f.recurrence.verdict === 'resolved' ? `held: no recurrence in ${f.recurrence.after} conversations` : f.recurrence.verdict}` : '';
+      L.push(`- "${f.title}": ${f.status}${rec}`);
+    }
+    L.push('');
+  }
+  L.push('Only the session ids above (and other runs from this window) may be cited as evidence.');
+  return L.join('\n');
+}
+
+// ── the engine ─────────────────────────────────────────────────────────────────────────────────────
+
+export interface RunResult { spawned: boolean; retroId?: string; sessionId?: string; reason?: string; pack?: RetroPack }
+
+export interface ProposeResult {
+  ok: boolean; id?: string; outcome?: 'proposed' | 'refused'; approval?: Approval; message?: string; error?: string;
+  bytesBefore?: number; bytesAfter?: number;
+}
+
+export class Retro {
+  private lastTick = 0;
+  constructor(private readonly os: AgentOS, private readonly tm: TerminalManager) {}
+
+  /** Agents a retro can run for: editable claude-code agents under the user root, not the OS's own workers. */
+  candidates(): AgentManifest[] {
+    return [...this.os.agents.values()].filter((ag) => !SYSTEM_AGENTS.has(ag.id) && ag.category !== 'System' && agentEditable(this.os, ag.id).ok);
+  }
+
+  /**
+   * Scheduler entry. Once the configured hour has passed, give each candidate agent at most one retro per
+   * day: a skipped row for a quiet day, a spawned run otherwise, bounded by `maxConcurrent`. Agents that
+   * don't fit this tick are picked up by a later one.
+   */
+  tick(now = Date.now()): void {
+    const cfg = this.os.settings.retroConfig();
+    if (!cfg.enabled) return;
+    if (now - this.lastTick < TICK_EVERY_MS) return;
+    this.lastTick = now;
+    this.settle();
+    if (new Date(now).getHours() < cfg.hour) return;
+    const day = localDay(now);
+    let running = this.runningCount();
+    for (const ag of this.candidates()) {
+      if (running >= cfg.maxConcurrent) break;
+      if (this.os.db.prepare('SELECT 1 FROM retro_runs WHERE agent = ? AND day = ? LIMIT 1').get(ag.id, day)) continue;
+      const r = this.runFor(ag.id, { by: 'scheduler', now });
+      if (r.spawned) running++;
+    }
+  }
+
+  private runningCount(): number {
+    return this.os.db.prepare("SELECT COUNT(*) AS n FROM retro_runs r JOIN term_sessions s ON s.id = r.session_id WHERE r.status = 'running' AND s.status = 'running'").get<{ n: number }>()?.n ?? 0;
+  }
+
+  /** Mark retros whose session ended as done, and resolve their cards once every finding is decided. */
+  private settle(): void {
+    const rows = this.os.db.prepare("SELECT r.id FROM retro_runs r LEFT JOIN term_sessions s ON s.id = r.session_id WHERE r.status = 'running' AND (s.id IS NULL OR s.status != 'running')").all<{ id: string }>();
+    for (const r of rows) this.os.db.prepare("UPDATE retro_runs SET status = 'done' WHERE id = ?").run(r.id);
+  }
+
+  /**
+   * Build the pack for one agent and, unless it's a quiet day (or `force`), spawn its retro. `since`
+   * overrides the window start, which is how the falsifier replays a week of history on a snapshot.
+   */
+  runFor(agentId: string, opts: { force?: boolean; by?: string; now?: number; since?: number } = {}): RunResult {
+    const editable = agentEditable(this.os, agentId);
+    if (!editable.ok) return { spawned: false, reason: editable.error };
+    const live = this.os.db
+      .prepare("SELECT r.id FROM retro_runs r JOIN term_sessions s ON s.id = r.session_id WHERE r.agent = ? AND r.status = 'running' AND s.status = 'running' LIMIT 1")
+      .get<{ id: string }>(agentId);
+    if (live) return { spawned: false, retroId: live.id, reason: 'a retro for this agent is already running' };
+
+    const until = opts.now ?? Date.now();
+    const prev = this.os.db.prepare('SELECT until FROM retro_runs WHERE agent = ? ORDER BY created_at DESC LIMIT 1').get<{ until: number }>(agentId);
+    const since = Math.max(until - MAX_WINDOW_MS, opts.since ?? prev?.until ?? until - DEFAULT_WINDOW_MS);
+    const day = localDay(until);
+    const pack = buildPack(this.os, agentId, since, until);
+    const retroId = newId('retro');
+    const skip = opts.force ? null : skipReason(pack);
+    const ins = this.os.db.prepare('INSERT INTO retro_runs (id, agent, day, since, until, status, reason, pack, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    if (skip) {
+      ins.run(retroId, agentId, day, since, until, 'skipped', skip, JSON.stringify(pack), Date.now());
+      this.os.audit.append({ ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: opts.by ?? 'scheduler', type: 'retro.skipped', data: { agent: agentId, retroId, day, reason: skip, scorable: pack.counts.scorable } });
+      return { spawned: false, retroId, reason: skip, pack };
+    }
+    if (!pack.sessionIds.length) {
+      // Even a forced retro needs runs to cite (queued notes stay pending for a day that has some).
+      ins.run(retroId, agentId, day, since, until, 'skipped', 'no runs in the window to review', JSON.stringify(pack), Date.now());
+      return { spawned: false, retroId, reason: 'no runs in the window to review', pack };
+    }
+    const reason = pack.triggers.join('; ') || 'forced';
+    ins.run(retroId, agentId, day, since, until, 'running', reason, JSON.stringify(pack), Date.now());
+    const session = this.tm.createSession(agentId, `Retro · ${day}`, buildTask(pack, day), `retro:${retroId}`, true);
+    this.os.db.prepare('UPDATE retro_runs SET session_id = ? WHERE id = ?').run(session.id, retroId);
+    if (pack.notes.length) {
+      const upd = this.os.db.prepare("UPDATE retro_notes SET status = 'consumed', retro_id = ? WHERE id = ? AND status = 'pending'");
+      for (const n of pack.notes) upd.run(retroId, n.id);
+    }
+    this.os.audit.append({ ts: Date.now(), runId: session.id, tenant: this.os.tenant, principal: opts.by ?? 'scheduler', type: 'retro.started', data: { agent: agentId, retroId, day, since, until, triggers: pack.triggers, sessionId: session.id, forced: !!opts.force } });
+    return { spawned: true, retroId, sessionId: session.id, reason, pack };
+  }
+
+  /** The retro row a `retro:<id>` session belongs to, if this session is one. */
+  retroOfSession(sessionId: string): RunRow | undefined {
+    const prov = this.tm.sessionProvenance(sessionId) ?? '';
+    if (!prov.startsWith('retro:')) return undefined;
+    return this.os.db.prepare('SELECT * FROM retro_runs WHERE id = ?').get<RunRow>(prov.slice('retro:'.length));
+  }
+
+  /** `retro_propose`: validate and store one finding. Writes nothing to the agent. */
+  propose(sessionId: string, agent: string, body: Record<string, unknown>): ProposeResult {
+    const refuse = (error: string): ProposeResult => ({ ok: false, outcome: 'refused', error });
+    const run = this.retroOfSession(sessionId);
+    if (!run) return refuse('retro_propose only works inside a retro run');
+    if (run.agent !== agent) return refuse('this retro belongs to another agent');
+    const action = String(body.action ?? 'claude_md.edit');
+    if (action !== 'claude_md.edit') {
+      return refuse(FUTURE_ACTIONS.includes(action)
+        ? `"${action}" findings aren't supported yet; only claude_md.edit is. Describe this change in your report so a human sees it.`
+        : `unknown action "${action}"; use claude_md.edit`);
+    }
+    const title = String(body.title ?? '').trim();
+    const reason = String(body.reason ?? '').trim();
+    const placement = String(body.placement ?? '').trim();
+    if (!title || title.length > 120) return refuse('title is required (1–120 chars): what changes, in a few words');
+    if (!reason) return refuse('reason is required: what went wrong (or what is redundant), and how this change addresses it');
+    if (!placement) return refuse('placement is required: why this belongs in CLAUDE.md (re-read on every run) rather than a skill, the KB or memory');
+    const evidence = Array.isArray(body.evidence) ? [...new Set(body.evidence.map((x) => String(x).trim()).filter(Boolean))] : [];
+    if (!evidence.length) return refuse('evidence is required: the session ids (from your retro evidence) that show the problem');
+    const pack = json<RetroPack>(run.pack, { sessionIds: [] } as unknown as RetroPack);
+    const citable = new Set(pack.sessionIds);
+    const bad = evidence.filter((id) => !citable.has(id));
+    if (bad.length) return refuse(`these ids are not runs from this retro's window: ${bad.slice(0, 5).join(', ')}. Cite session ids listed in your evidence (or other runs of yours from the same window).`);
+    if (body.claudeMd !== undefined) return refuse('a full CLAUDE.md rewrite cannot be a finding; express the change as claudeMdEdits (exact, unique oldString → newString) or claudeMdAppend');
+    const patch: ClaudeMdPatch = {};
+    if (Array.isArray(body.claudeMdEdits) && body.claudeMdEdits.length) {
+      patch.claudeMdEdits = (body.claudeMdEdits as Array<Record<string, unknown>>).map((e) => ({ oldString: String(e?.oldString ?? ''), newString: String(e?.newString ?? '') }));
+    }
+    if (typeof body.claudeMdAppend === 'string' && body.claudeMdAppend.trim()) patch.claudeMdAppend = body.claudeMdAppend;
+    if (!patch.claudeMdEdits && !patch.claudeMdAppend) return refuse('nothing to change: pass claudeMdEdits and/or claudeMdAppend');
+
+    const editable = agentEditable(this.os, agent);
+    if (!editable.ok) return refuse(editable.error);
+    const current = readAgentSnapshot(editable.ag).claudeMd;
+    if (body.baseHash !== undefined && String(body.baseHash) !== contentHash(current)) {
+      return refuse(`your baseHash is stale: CLAUDE.md is now ${contentHash(current)}. Re-read it with agent_get.`);
+    }
+    const resolved = resolveClaudeMd(current, patch);
+    if (!resolved.ok) return refuse(resolved.error);
+    if (resolved.text === undefined || resolved.text === current) return refuse('this patch leaves CLAUDE.md unchanged');
+    const size = assessClaudeMdSize(current, resolved.text);
+    if (size.over) return refuse(size.error ?? 'over the CLAUDE.md budget');
+    const risk = assessClaudeMdEdit(current, resolved.text);
+
+    const existing = this.os.db.prepare("SELECT retro_id, payload, status FROM retro_findings WHERE agent = ? AND status = 'proposed'").all<{ retro_id: string; payload: string; status: string }>(agent);
+    if (existing.some((f) => f.payload === JSON.stringify(patch))) return refuse('an identical change is already awaiting review');
+    if (existing.filter((f) => f.retro_id === run.id).length >= MAX_FINDINGS) return refuse(`a retro files at most ${MAX_FINDINGS} findings; keep the ones that matter most`);
+
+    // What recurrence will be counted against: the failure bases + denied capabilities of the cited runs.
+    const cited = new Set(evidence);
+    const bases = [...new Set(pack.conversations.filter((c) => NON_SUCCESS.has(c.verdict) && c.runs.some((r) => cited.has(r))).map((c) => c.basis))];
+    const caps = [...new Set([...pack.denials, ...pack.rejections].filter((d) => d.runs.some((r) => cited.has(r))).map((d) => d.capability))];
+
+    const approval = approvalFor('claude_md.edit');
+    const id = newId('retroFinding');
+    this.os.db
+      .prepare('INSERT INTO retro_findings (id, retro_id, agent, title, reason, evidence, action, placement, payload, base_hash, bytes_before, bytes_after, approval, status, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, run.id, agent, title, clip(reason, 4000), JSON.stringify(evidence), 'claude_md.edit', clip(placement, 1000), JSON.stringify(patch), contentHash(current), risk.bytesBefore, risk.bytesAfter, approval, 'proposed', JSON.stringify({ bases, caps }), Date.now());
+    this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.finding.proposed', data: { agent, retroId: run.id, findingId: id, title, approval, bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter, destructive: risk.destructive, evidence: evidence.length } });
+    this.refreshCard(run.id);
+    const delta = risk.bytesAfter - risk.bytesBefore;
+    return {
+      ok: true, id, outcome: 'proposed', approval, bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter,
+      message: `Filed finding "${title}". NOTHING has changed: a human reviews it before it touches your prompt (CLAUDE.md would go ${risk.bytesBefore} → ${risk.bytesAfter} chars, ${delta >= 0 ? '+' : ''}${delta}).${risk.destructive ? ` Note: ${risk.reason}; the reviewer will see that.` : ''}`,
+    };
+  }
+
+  /** Post the retro's Inbox card on its first finding; afterwards keep it in step (count, titles, resolved). */
+  refreshCard(retroId: string): void {
+    const run = this.os.db.prepare('SELECT * FROM retro_runs WHERE id = ?').get<RunRow>(retroId);
+    if (!run) return;
+    const findings = this.os.db.prepare('SELECT title, status FROM retro_findings WHERE retro_id = ? ORDER BY created_at ASC').all<{ title: string; status: string }>(retroId);
+    if (!findings.length) return;
+    const pending = findings.filter((f) => f.status === 'proposed').length;
+    const title = pending
+      ? `${run.agent} proposes ${pending} change${pending === 1 ? '' : 's'} to itself`
+      : `${run.agent}'s retro: all ${findings.length} finding${findings.length === 1 ? '' : 's'} reviewed`;
+    const mark: Record<string, string> = { proposed: '•', applied: '✓', rejected: '✗', conflict: '⚠' };
+    const body = `From its retro for ${run.day} (${run.reason ?? ''}).\n\n${findings.map((f) => `${mark[f.status] ?? '•'} ${f.title}`).join('\n')}\n\nReview each on the agent's page: nothing changes until someone approves it.`;
+    const args = { retroId, agent: run.agent, day: run.day, pending, total: findings.length };
+    const status = pending ? 'open' : findings.some((f) => f.status === 'applied') ? 'approved' : 'rejected';
+    if (!run.card_id) {
+      const cardId = this.tm.postRetroCard({ sessionId: run.session_id ?? `retro:${retroId}`, agent: run.agent, title, body, args });
+      this.os.db.prepare('UPDATE retro_runs SET card_id = ? WHERE id = ?').run(cardId, retroId);
+    } else {
+      this.tm.updateRetroCard(run.card_id, { title, body, args, status });
+    }
+  }
+
+  /** Approve (apply) or reject one finding. Caller has already checked the reviewer may do this. */
+  decide(findingId: string, approve: boolean, by: string, note?: string): { ok: boolean; status?: FindingStatus; rev?: number | null; conflict?: boolean; error?: string } {
+    const row = this.os.db.prepare('SELECT f.*, r.day AS day FROM retro_findings f LEFT JOIN retro_runs r ON r.id = f.retro_id WHERE f.id = ?').get<FindingRow & { day: string | null }>(findingId);
+    if (!row) return { ok: false, error: 'no such finding' };
+    if (row.status !== 'proposed') return { ok: false, error: `this finding was already ${row.status}` };
+    const now = Date.now();
+    const close = (status: FindingStatus, rev: number | null = null): void => {
+      this.os.db.prepare('UPDATE retro_findings SET status = ?, rev = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?').run(status, rev, by, now, note ?? null, findingId);
+      this.refreshCard(row.retro_id);
+    };
+    if (!approve) {
+      close('rejected');
+      this.os.audit.append({ ts: now, runId: '-', tenant: this.os.tenant, principal: by, type: 'retro.finding.rejected', data: { agent: row.agent, findingId, retroId: row.retro_id, title: row.title, note: note ?? undefined } });
+      return { ok: true, status: 'rejected' };
+    }
+    const editable = agentEditable(this.os, row.agent);
+    if (!editable.ok) return { ok: false, error: editable.error };
+    const current = readAgentSnapshot(editable.ag).claudeMd;
+    // Re-apply the PATCH to whatever the prompt says now: an approved edit from the same retro (or a
+    // human's own edit) may have landed since. A vanished anchor is a conflict, never a guess.
+    const resolved = resolveClaudeMd(current, json<ClaudeMdPatch>(row.payload, {}));
+    if (!resolved.ok || resolved.text === undefined) {
+      close('conflict');
+      this.os.audit.append({ ts: now, runId: '-', tenant: this.os.tenant, principal: by, type: 'retro.finding.conflict', data: { agent: row.agent, findingId, retroId: row.retro_id, error: resolved.ok ? 'no change' : resolved.error } });
+      return { ok: false, conflict: true, status: 'conflict', error: `the prompt changed since this was proposed and the edit no longer applies (${resolved.ok ? 'no change' : resolved.error}). Nothing was changed; the next retro can propose it again.` };
+    }
+    const size = assessClaudeMdSize(current, resolved.text);
+    if (size.over) return { ok: false, error: `applied to the current prompt this would exceed the ${size.budget}-char budget. Nothing was changed.` };
+    const applied = applyAgentEdit(this.os, editable.ag, { claudeMd: resolved.text }, { summary: `retro ${row.day ?? ''}: ${row.title} (approved by ${by})`.trim(), author: by });
+    if (!applied.ok) return { ok: false, error: applied.error };
+    close('applied', applied.rev);
+    this.os.audit.append({ ts: now, runId: '-', tenant: this.os.tenant, principal: by, type: 'retro.finding.applied', data: { agent: row.agent, findingId, retroId: row.retro_id, title: row.title, rev: applied.rev, bytesBefore: current.length, bytesAfter: resolved.text.length } });
+    return { ok: true, status: 'applied', rev: applied.rev };
+  }
+
+  /** Queue a mid-run self-edit of CLAUDE.md for the next retro (see the module header). */
+  queueNote(agent: string, sessionId: string | null, payload: Record<string, unknown>): string {
+    const id = newId('retroNote');
+    this.os.db.prepare("INSERT INTO retro_notes (id, agent, session_id, payload, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)").run(id, agent, sessionId, JSON.stringify(payload), Date.now());
+    this.os.audit.append({ ts: Date.now(), runId: sessionId ?? '-', tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.note.queued', data: { agent, noteId: id } });
+    return id;
+  }
+
+  runs(agent: string, limit = 14): RetroRunRow[] {
+    this.settle();
+    return this.os.db
+      .prepare('SELECT r.*, (SELECT COUNT(*) FROM retro_findings f WHERE f.retro_id = r.id) AS findings FROM retro_runs r WHERE r.agent = ? ORDER BY r.created_at DESC LIMIT ?')
+      .all<RunRow & { findings: number }>(agent, limit)
+      .map((r) => ({ id: r.id, agent: r.agent, day: r.day, since: r.since, until: r.until, status: r.status as RetroRunRow['status'], reason: r.reason, sessionId: r.session_id, cardId: r.card_id, findings: r.findings, createdAt: r.created_at }));
+  }
+
+  pendingNotes(agent: string): number {
+    return this.os.db.prepare("SELECT COUNT(*) AS n FROM retro_notes WHERE agent = ? AND status = 'pending'").get<{ n: number }>(agent)?.n ?? 0;
+  }
+}

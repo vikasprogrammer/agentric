@@ -36,6 +36,7 @@ import { unwrapComposioEnvelope } from './capabilities/composio-envelope';
 import { parseAuthStub, authStubDenial, authStubRemedy, type AuthStub } from './connectors/mcp-auth-stub';
 import { briefFor } from './governance/briefer';
 import { ReliabilityMonitor } from './edge/reliability';
+import { RETRO_TOOLS } from './edge/retro';
 import { ConnectWatches, SessionNotices, composeConnectionNotice, type ConnectWatch, type NamespaceAccounts } from './edge/connection-notice';
 import { DriftMonitor, DriftJudgement, buildDriftInput, judgeDriftConfirmed, driftNote, driftEscalationBody, askGist } from './edge/drift';
 import { resolveLlm } from './edge/llm';
@@ -646,7 +647,7 @@ function markDuplicateDispatches(nodes: ChainNode[]): void {
 
 export interface FeedMessage {
   id: string;
-  type: 'task' | 'task.proposed' | 'task.chat' | 'task.mention' | 'update' | 'approval' | 'question' | 'completed' | 'artifact' | 'notification' | 'skill.proposed' | 'goal.proposed' | 'goal.ready' | 'goal.update.proposed' | 'skill.request' | 'secret.request' | 'host.proposed' | 'app.proposed' | 'policy.proposal' | 'automation.proposed' | 'agent.update.proposed' | 'connection.request' | 'connection.expired';
+  type: 'task' | 'task.proposed' | 'task.chat' | 'task.mention' | 'update' | 'approval' | 'question' | 'completed' | 'artifact' | 'notification' | 'skill.proposed' | 'goal.proposed' | 'goal.ready' | 'goal.update.proposed' | 'skill.request' | 'secret.request' | 'host.proposed' | 'app.proposed' | 'policy.proposal' | 'automation.proposed' | 'agent.update.proposed' | 'connection.request' | 'connection.expired' | 'retro.findings';
   sessionId: string;
   agent: string;
   title: string;
@@ -6596,7 +6597,10 @@ export class TerminalManager {
 
     // The OS-owned tool server: recall/remember (memory) + ask (ask-human) + report (completion)
     // + list_capabilities/policy_check (policy preview).
-    const toolAllow = this.os.agents.get(agent)?.tools?.join(',') || undefined;
+    // A retro run (docs/retro-plan.md) gets its own narrowed offer and the `retro_propose` tool. Like the
+    // per-agent allowlist, this is context shaping only: the gate still governs every effect.
+    const retroRun = (this.sessionProvenance(sessionId) ?? '').startsWith('retro:');
+    const toolAllow = retroRun ? RETRO_TOOLS.join(',') : this.os.agents.get(agent)?.tools?.join(',') || undefined;
     // Multi-org GitHub: the `gh` escape hatch, and the org names the tool needs to describe itself.
     // Same guard as the git credential helper — a linked member's identity is never displaced by the bot.
     const ghIdent = new GithubIdentity(this.os);
@@ -6632,6 +6636,7 @@ export class TerminalManager {
         // schemas are re-read from the prompt on every turn). Context shaping only — the gateway is
         // still what governs whether an effect may happen. Unset ⇒ the full always-on set.
         ...(toolAllow ? { AOS_TOOLS: toolAllow } : {}),
+        ...(retroRun ? { RETRO: '1' } : {}),
         ...(this.os.settings.slackConfigured() ? { SLACK_EGRESS: '1' } : {}),
         ...(this.os.settings.discordConfigured() ? { DISCORD_EGRESS: '1' } : {}),
         // IMAGE_GEN: '1' exposes `image_generate` when a backend key (OpenRouter/Atlas) is configured.
@@ -8734,6 +8739,20 @@ export class TerminalManager {
     if (input.quiet) return;
     try { this.reviewNotifier?.({ sessionId: input.sessionId, agent: input.agent, kind: input.type, title: input.title, summary: input.summary ?? input.body, audience, ...(input.link ? { link: input.link } : {}) }); }
     catch { /* out-of-band push is advisory — never let it wedge the request */ }
+  }
+
+  /** A retro's ONE Inbox card (docs/retro-plan.md): posted on its first finding, then kept in step by
+   *  {@link updateRetroCard}. Admin-addressed and Inbox-only: nobody is blocked waiting on it. */
+  postRetroCard(input: { sessionId: string; agent: string; title: string; body: string; args: Record<string, unknown> }): string {
+    return this.addMessage({
+      type: 'retro.findings', sessionId: input.sessionId, agent: input.agent, title: input.title, body: input.body,
+      status: 'open', args: input.args, audienceKind: 'admins',
+    });
+  }
+
+  updateRetroCard(id: string, input: { title: string; body: string; args: Record<string, unknown>; status: FeedMessage['status'] }): void {
+    this.db.prepare("UPDATE messages SET title = ?, body = ?, args = ?, status = ? WHERE id = ? AND type = 'retro.findings'")
+      .run(input.title, input.body, JSON.stringify(input.args), input.status, id);
   }
 
   /** An agent proposed (or edited) a hosted App — post a review card so an owner/admin publishes it.
