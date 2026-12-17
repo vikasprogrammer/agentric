@@ -216,7 +216,7 @@ nothing anywhere saying so.
   (`lost` = toolkits with no live account left), deduped per connection for a week. **No Inbox card**
   since v0.510.1: the `connection.expired` card it used to post sat in NEEDS YOU, the column for things
   an agent is blocked on, for a standing condition nobody was waiting on. Cards posted by older builds
-  are retired on the next refresh (`connector.expired.cleared`).
+  are retired by a DB migration at boot.
 - **The console** shows an expired row with a **Reconnect** button (the same hosted OAuth), and hides
   the "Share with team" control — lending out a dead account helps nobody.
 - **`POST /api/connections/prune`** (owner/admin) deletes only **superseded** expired connections: an

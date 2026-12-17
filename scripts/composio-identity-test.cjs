@@ -194,13 +194,23 @@ check('…but is audited, naming only the toolkit with no live account as lost',
 tm.notifyExpiredConnections(ENTITY);
 check('the same expiry is not re-audited inside the quiet week', expiredAudits().length === auditsBefore + 1);
 
-// A card posted by an older build must not outlive the change — it is retired even while still expired.
-aos.db.prepare("INSERT INTO messages (id, type, session_id, agent, title, body, args, status, created_at) VALUES ('legacy1', 'connection.expired', '-', 'system', 't', 'b', ?, 'open', ?)")
-  .run(JSON.stringify({ entity: ENTITY, toolkits: ['google_search_console'] }), Date.now());
-aos.db.prepare("INSERT INTO messages (id, type, session_id, agent, title, body, args, status, created_at) VALUES ('legacy2', 'connection.expired', '-', 'system', 't', 'b', ?, 'open', ?)")
-  .run(JSON.stringify({ entity: owner.email, toolkits: ['linear'] }), Date.now());
-check('a pre-existing card is retired while the app is still expired', tm.reconcileExpiredCards(ENTITY) === 1 && !openCards().some((c) => c.id === 'legacy1'));
-check('…and another shelf\'s card waits for its own refresh', openCards().some((c) => c.id === 'legacy2'));
+// A card posted by an older build must not outlive the change: the DB migration retires it at boot,
+// even while the app is still expired.
+{
+  const { openDb } = require(path.resolve(__dirname, '..', 'dist/state/db'));
+  const scratch = path.join(require('os').tmpdir(), `aos-expired-sweep-${process.pid}.db`);
+  let d = openDb(scratch);
+  const ins = d.prepare("INSERT INTO messages (id, type, session_id, agent, title, body, args, status, created_at) VALUES (?, ?, '-', 'system', 't', 'b', '{}', 'open', 0)");
+  ins.run('legacy1', 'connection.expired');
+  ins.run('other1', 'skill.request');
+  d.close();
+  d = openDb(scratch);
+  const st = (id) => d.prepare('SELECT status FROM messages WHERE id = ?').get(id).status;
+  check('a pre-existing expired-connection card is retired at boot', st('legacy1') === 'resolved');
+  check('…and no other card type is touched', st('other1') === 'open');
+  d.close();
+  for (const f of [scratch, `${scratch}-wal`, `${scratch}-shm`]) { try { require('fs').unlinkSync(f); } catch { /* ignore */ } }
+}
 
 // ── 8. other review cards still DM ──────────────────────────────────────────────────────────────
 // The control: a card someone IS blocked on still pushes out-of-band.

@@ -1595,6 +1595,12 @@ function migrate(db: Db): void {
              WHERE owner IS NOT NULL AND instr(owner, '@') > 0
                AND EXISTS (SELECT 1 FROM members m WHERE m.email = lower(tasks.owner))`);
 
+  // Nothing posts a `connection.expired` Inbox card since v0.510.1 (an expired Composio connection is
+  // audited and shown on Connections, not raised in NEEDS YOU). Retire the ones older builds left open
+  // — they "clear themselves once nothing is expired", so on a shelf whose app stays dead they would
+  // otherwise stand forever. Idempotent; a no-op once swept.
+  db.exec(`UPDATE messages SET status = 'resolved' WHERE type = 'connection.expired' AND status = 'open'`);
+
   // WHEN an approval was decided (epoch ms), NULL while pending. `questions` already records `answered_at`;
   // this brings approvals to parity so the unified feed (src/state/feed.ts) can order a RESOLVED decision
   // by when you decided it, not by when it was raised — without a per-row scan of `audit_events`.

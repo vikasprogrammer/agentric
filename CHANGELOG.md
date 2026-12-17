@@ -8,10 +8,15 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.510.2] - 2026-12-17
+
+### Fixed
+- **Expired-connection cards left over from older builds are retired at boot.** v0.510.1 retired them only when Connections refreshed that shelf, so most stayed open (19 on one tenant, 33 on another). A DB migration now resolves every open `connection.expired` card on start; the per-shelf reconcile is gone.
+
 ## [0.510.1] - 2026-12-17
 
 ### Changed
-- **An expired Composio connection no longer posts a card into the Inbox's NEEDS YOU column.** The `connection.expired` card ("Your Composio connection has expired, and nothing else is connected for this app…") was a standing condition nobody was blocked on, sitting above the approvals and questions agents actually wait for. The expiry is still audited (`connector.expired`, with `lost` naming toolkits that have no live account left) and still shown on Connections as an expired row with a Reconnect button. Cards already open are retired on the next connections refresh, even if the app is still expired (`connector.expired.cleared`). Pinned by `scripts/composio-identity-test.cjs`.
+- **An expired Composio connection no longer posts a card into the Inbox's NEEDS YOU column.** The `connection.expired` card ("Your Composio connection has expired, and nothing else is connected for this app…") was a standing condition nobody was blocked on, sitting above the approvals and questions agents actually wait for. The expiry is still audited (`connector.expired`, with `lost` naming toolkits that have no live account left) and still shown on Connections as an expired row with a Reconnect button. Cards already open are retired on the next connections refresh, even if the app is still expired. Pinned by `scripts/composio-identity-test.cjs`.
   **For admins:** expired app connections no longer show up as a "Needs you" card in the Inbox. Check Connections for expired apps and reconnect them there. [Open Connections](#/connectors)
 
 ## [0.510.0] - 2026-12-17
