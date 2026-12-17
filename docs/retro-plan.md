@@ -194,6 +194,25 @@ scrubbed snapshot of northwind for one week of history, then hand-label each fin
 - **If findings are mostly appends:** the deletion step in the method isn't working. Fix the method
   before adding another action type.
 
+**Falsifier result (2026-12-17, northwind snapshot, 7 days of history).** 34 agents considered, 15 retros
+ran (the rest skipped: quiet or no scorable runs), each 1–3 minutes with 5–12 `session_open` calls. They
+filed 47 findings: **every one an anchored edit, no bare appends**, 23 of them shrinking the prompt.
+- **Net prompt bytes: −10,523** (−1.8k excluding the one agent at 119% of budget, which cut 8.7k).
+- **Hand-labelled: 44 approve, 1 needs a judgment call, 2 reject (94%).** The judgment call widens the
+  agent's own authority (a new action it may take unasked). One reject deletes a goal reference on a false
+  premise (the goal is active), which is what `replaces` exists for. The other fixes leaked keys by writing
+  vault values to a plaintext file, where the right fix is a secret assignment.
+- **Spot check: 7 of 8 factual claims checked against the data held; one was false.** Findings read as
+  confident whether or not they are right, so the reviewer has to check claims, not just the diff. That is
+  the case for §6's per-agent record rather than a blanket auto-apply.
+- **Cross-agent patterns are product bugs, not prompt fixes:** a cancelled dependency still auto-dispatches
+  its dependent task (two agents); a gated send on an unattended run times out and ends the run `partial`
+  with a duplicate-send risk on resume (two agents); a crash-recovery "finish the task" seed was read as
+  approval to merge a PR the agent had parked for a human. A retro can only route around these; the fix
+  belongs in the platform.
+- Prerequisite fixes found by running it: a retro run had the agent's connectors, egress, secrets and Bash
+  (v0.511.0 strips them), and `--disallowedTools` with a separate value ate the task prompt.
+
 **Then on live:** enable on northwind only. After two weeks read: approve rate, `ongoing` vs `resolved`,
 prompt bytes per agent. Retire the Improver, Dreaming's guidance injection, the topic extractor and
 recommendations v1 only after retros have earned it (`insights-revisit.md` Step 6).
