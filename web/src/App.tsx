@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type Recommendation, type DigestConfig, type DecisionsConfig, type DigestModel, type DreamingState, type Measurement, type Insights, type ImprovementTile, type MemoryCleanupPlan, type KbTidyPlan, type TaskReconcilePlan, type LibraryTidyPlan, type SessionTidyPlan, type StuckGoal, type TroubledAutomation, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -5395,6 +5395,7 @@ const REVIEW_KINDS: Record<string, { page: Route; detail?: string; label: string
   'secret.request': { page: 'settings', detail: 'secrets', label: 'Settings → Secrets' },
   'automation.proposed': { page: 'automations', label: 'Automations' },
   'agent.update.proposed': { page: 'agents', label: 'Agents' },
+  'retro.findings': { page: 'agents', label: 'Agents' },
   'goal.update.proposed': { page: 'goals', label: 'Goals' },
   'app.proposed': { page: 'apps', label: 'Apps' },
 }
@@ -5406,6 +5407,9 @@ function reviewTarget(m: Msg): { page: Route; detail?: string; label: string } |
   if (!r) return null
   const tgt = (m.args as { target?: string } | undefined)?.target
   if (m.type === 'agent.update.proposed' && tgt) return { page: 'agent', detail: tgt, label: `${tgt}’s settings` }
+  // A retro's findings are reviewed on the agent's own page (the Retro findings card sits at the top).
+  const ra = (m.args as { agent?: string } | undefined)?.agent
+  if (m.type === 'retro.findings' && ra) return { page: 'agent', detail: ra, label: `${ra}’s retro findings` }
   return r
 }
 
@@ -7298,7 +7302,7 @@ const REVIEW_ICON: Record<string, LucideIcon> = {
   'skill.proposed': Sparkles, 'skill.request': Sparkles,
   'host.proposed': Server, 'connection.request': Plug, 'connection.expired': Plug,
   'policy.proposal': Shield, 'secret.request': KeyRound,
-  'automation.proposed': Zap, 'agent.update.proposed': Pencil,
+  'automation.proposed': Zap, 'agent.update.proposed': Pencil, 'retro.findings': Lightbulb,
   'goal.update.proposed': Target, 'app.proposed': Package,
 }
 
@@ -7680,7 +7684,7 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
  *  gallery); the timestamp swaps to a dismiss button on hover. */
 function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenGoal, onDismiss, unread }: { m: Msg; members?: Member[]; onOpen: (tmux: string, title: string) => void; onOpenArtifact?: (id: string) => void; onOpenTask?: (id: string) => void; onOpenGoal?: (id: string) => void; onDismiss?: (id: string) => void; unread?: boolean }) {
   const open = () => onOpen('aos-' + m.sessionId, m.agent + ' · ' + m.sessionId)
-  const meta = (m.args ?? {}) as { artifactId?: string; filename?: string; taskId?: string; goalId?: string; event?: string; target?: string }
+  const meta = (m.args ?? {}) as { artifactId?: string; filename?: string; taskId?: string; goalId?: string; event?: string; target?: string; agent?: string }
   const goArtifact = m.type === 'artifact' && meta.artifactId && onOpenArtifact ? () => onOpenArtifact(meta.artifactId!) : null
   // A 'task' card has no session — it deep-links to the board (its taskId), not a terminal.
   const goTask = m.type === 'task' && meta.taskId && onOpenTask ? () => onOpenTask(meta.taskId!) : null
@@ -7690,11 +7694,11 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
   const goGoal = (m.type === 'goal.proposed' || m.type === 'goal.ready' || m.type === 'goal.update.proposed') && meta.goalId && onOpenGoal ? () => onOpenGoal(meta.goalId!) : null
   // An 'agent.update.proposed' card deep-links to the TARGET agent's page, where the owner review
   // card lives — not the proposer's session terminal. Hash routing, so setting the hash routes in place.
-  const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : null
+  const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : m.type === 'retro.findings' && meta.agent ? () => { window.location.hash = navHref('agent', meta.agent!) } : null
   const rowAction = goArtifact ?? goTask ?? goGoal ?? goAgentEdit ?? open
   // The new-tab target mirrors the click action — each deep-links fully (artifact by id, task by
   // id, goal by id, agent edit by target, else the session terminal).
-  const rowHref = goArtifact ? navHref('artifacts', meta.artifactId!) : goTask ? navHref('tasks', meta.taskId!) : goGoal ? navHref('goals', meta.goalId!) : goAgentEdit ? navHref('agent', meta.target!) : navHref('sessions', 'aos-' + m.sessionId)
+  const rowHref = goArtifact ? navHref('artifacts', meta.artifactId!) : goTask ? navHref('tasks', meta.taskId!) : goGoal ? navHref('goals', meta.goalId!) : goAgentEdit ? navHref('agent', (meta.target ?? meta.agent)!) : navHref('sessions', 'aos-' + m.sessionId)
 
   let Icon = Clock
   let iconCls = 'text-muted-foreground'
@@ -7766,6 +7770,13 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
     badge = resolved
       ? <ResolutionChip status={m.status} word={resolved} />
       : <Badge variant="outline" className="border-violet-300 px-1.5 py-0 text-[10px] font-normal text-violet-700">review in Agents</Badge>
+  } else if (m.type === 'retro.findings') {
+    Icon = Lightbulb; iconCls = 'text-amber-600'; highlight = m.status === 'open'
+    const resolved = m.status === 'open' ? '' : 'reviewed'
+    verb = 'proposed changes to itself'; detail = m.body
+    badge = resolved
+      ? <ResolutionChip status={m.status} word={resolved} />
+      : <Badge variant="outline" className="border-amber-300 px-1.5 py-0 text-[10px] font-normal text-amber-700">review on its page</Badge>
   } else if (m.type === 'goal.proposed') {
     Icon = Target; iconCls = 'text-indigo-600'; highlight = true
     verb = 'proposed a goal'; detail = m.body
@@ -16636,6 +16647,7 @@ function AgentPage({ agentId, agents, onSaved }: { agentId: string; agents: Agen
       {/* Pending cross-agent edit proposals sit at the TOP so an owner arriving from the inbox deep-link
           sees the review queue first (mirrors the PolicyEditor's atop-the-editor review pattern). */}
       {isCodingRuntime(info?.runtime) && <AgentUpdateProposalsCard agentId={agentId} onApplied={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
+      {isCodingRuntime(info?.runtime) && <RetroFindingsCard agentId={agentId} onApplied={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
       <p className="text-sm text-muted-foreground">
         <span className="font-medium text-foreground">{agentId}</span>
         {info && <RuntimeBadge runtime={info.runtime} />} — this agent's <span className="font-mono text-xs">CLAUDE.md</span> is its
@@ -16767,6 +16779,172 @@ function AgentUpdateProposalsCard({ agentId, onApplied }: { agentId: string; onA
         })}
       </CardContent>
     </Card>
+  )
+}
+
+/** An agent's nightly retro findings (docs/retro-plan.md): changes it proposes to its OWN prompt, each with
+ *  the reason and the runs that show it. Nothing applies until an owner/admin who can run the agent approves.
+ *  Below the queue: decided findings with whether the problem they targeted came back, and the recent runs
+ *  (skipped ones included, so "why didn't it run" has an answer). Silent for members (403). */
+function RetroFindingsCard({ agentId, onApplied }: { agentId: string; onApplied: () => void }) {
+  const [data, setData] = useState<{ findings: RetroFinding[]; runs: RetroRun[]; pendingNotes: number; config: RetroConfig; canApprove: boolean } | null>(null)
+  const [busy, setBusy] = useState('')
+  const [hint, setHint] = useState('')
+  const [showPast, setShowPast] = useState(false)
+  const load = () => api.retroFindings(agentId).then((r) => setData(r.error ? null : r)).catch(() => setData(null))
+  useEffect(() => { setData(null); setHint(''); setShowPast(false); load() }, [agentId]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!data) return null
+  const pending = data.findings.filter((f) => f.status === 'proposed')
+  const past = data.findings.filter((f) => f.status !== 'proposed')
+  const decide = async (f: RetroFinding, approve: boolean) => {
+    if (approve && !window.confirm(`Apply "${f.title}" to ${agentId}'s CLAUDE.md?\n\nIt records a revision you can revert from Revision history. The change applies on the agent's next session.`)) return
+    setBusy(f.id); setHint('')
+    const r = await api.decideRetroFinding(f.id, approve)
+    setBusy('')
+    if (r.error || !r.ok) setHint('⚠ ' + (r.error ?? 'failed'))
+    else setHint(approve ? 'applied, see Revision history' : 'rejected')
+    load(); if (approve && r.ok) onApplied()
+  }
+  const runNow = async () => {
+    setBusy('run'); setHint('')
+    const r = await api.runRetro(agentId, false)
+    setBusy('')
+    setHint(r.error ? '⚠ ' + r.error : r.spawned ? 'retro started' : `not run: ${r.reason ?? 'nothing to review'}`)
+    load()
+  }
+  // Nothing to show and retros off: stay out of the way entirely.
+  if (!pending.length && !past.length && !data.runs.length && !data.config.enabled) return null
+  const recLabel = (f: RetroFinding) => {
+    const r = f.recurrence
+    if (!r) return null
+    if (r.verdict === 'ongoing') return <Badge variant="outline" className="border-red-300 px-1.5 py-0 text-[10px] font-normal text-red-700">came back {r.recurrences}× in {r.after}</Badge>
+    if (r.verdict === 'resolved') return <Badge variant="outline" className="border-emerald-300 px-1.5 py-0 text-[10px] font-normal text-emerald-700">held, {r.after} runs since</Badge>
+    if (r.verdict === 'too-early') return <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">too early to tell</Badge>
+    return null
+  }
+  const delta = (f: RetroFinding) => f.bytesBefore != null && f.bytesAfter != null ? `${f.bytesBefore.toLocaleString()} → ${f.bytesAfter.toLocaleString()} chars (${f.bytesAfter - f.bytesBefore >= 0 ? '+' : ''}${(f.bytesAfter - f.bytesBefore).toLocaleString()})` : ''
+  return (
+    <Card className="border-amber-300 bg-amber-50/40">
+      <CardContent className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-amber-900"><Lightbulb className="h-3.5 w-3.5" /> Retro findings{pending.length ? ` (${pending.length} to review)` : ''}</div>
+          <div className="flex items-center gap-2">
+            {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
+            {data.canApprove && <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={!!busy} onClick={runNow}>Run retro now</Button>}
+          </div>
+        </div>
+        {!data.config.enabled && <div className="text-[11px] text-muted-foreground">Nightly retros are off for this workspace (Settings → Runtime). You can still run one by hand.</div>}
+        {data.pendingNotes > 0 && <div className="text-[11px] text-muted-foreground">{data.pendingNotes} self-edit{data.pendingNotes === 1 ? '' : 's'} this agent tried mid-run {data.pendingNotes === 1 ? 'is' : 'are'} queued for its next retro.</div>}
+        {pending.map((f) => (
+          <div key={f.id} className="space-y-2 rounded border border-amber-200 bg-background p-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{f.title}</span>
+              <span>· retro {f.day ?? ''}</span>
+              <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">CLAUDE.md</Badge>
+              <span className="font-mono text-[11px]">{delta(f)}</span>
+            </div>
+            <div className="text-sm"><span className="text-muted-foreground">Why: </span>{f.reason}</div>
+            {f.placement && <div className="text-xs"><span className="text-muted-foreground">Why in the prompt: </span>{f.placement}</div>}
+            <div className="flex flex-wrap items-center gap-1 text-xs">
+              <span className="text-muted-foreground">Evidence:</span>
+              {f.evidence.map((id) => <a key={id} href={navHref('sessions', 'aos-' + id)} className="font-mono text-[11px] text-amber-800 underline">{id}</a>)}
+            </div>
+            <div className="space-y-1">
+              {(f.patch.claudeMdEdits ?? []).map((e, i) => (
+                <div key={i} className="grid grid-cols-1 gap-1 md:grid-cols-2">
+                  <pre className="max-h-40 overflow-auto rounded bg-red-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-red-900">{e.oldString}</pre>
+                  <pre className="max-h-40 overflow-auto rounded bg-emerald-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-emerald-900">{e.newString || '(deleted)'}</pre>
+                </div>
+              ))}
+              {f.patch.claudeMdAppend && <pre className="max-h-40 overflow-auto rounded bg-emerald-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-emerald-900">+ {f.patch.claudeMdAppend}</pre>}
+            </div>
+            {data.canApprove
+              ? <div className="flex items-center gap-2 pt-1">
+                  <Button size="sm" disabled={!!busy} onClick={() => decide(f, true)}>Approve &amp; apply</Button>
+                  <Button size="sm" variant="outline" disabled={!!busy} onClick={() => decide(f, false)}>Reject</Button>
+                </div>
+              : <div className="text-[11px] text-muted-foreground">Someone who can run {agentId} has to review this.</div>}
+          </div>
+        ))}
+        {(past.length > 0 || data.runs.length > 0) && (
+          <div className="text-xs">
+            <button className="text-amber-800 underline" onClick={() => setShowPast((v) => !v)}>{showPast ? 'Hide' : 'Show'} history</button>
+            {showPast && (
+              <div className="mt-2 space-y-3">
+                {past.length > 0 && (
+                  <div className="space-y-1">
+                    {past.map((f) => (
+                      <div key={f.id} className="flex flex-wrap items-center gap-1.5">
+                        <span className={f.status === 'applied' ? 'text-emerald-700' : f.status === 'conflict' ? 'text-amber-700' : 'text-muted-foreground'}>{f.status === 'applied' ? '✓' : f.status === 'conflict' ? '⚠' : '✗'}</span>
+                        <span>{f.title}</span>
+                        <span className="text-muted-foreground">· {f.day ?? ''} · {f.status}{f.decidedBy ? ` by ${f.decidedBy}` : ''}{f.rev ? ` (rev ${f.rev})` : ''}</span>
+                        {recLabel(f)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {data.runs.length > 0 && (
+                  <div className="space-y-0.5 text-muted-foreground">
+                    {data.runs.map((r) => (
+                      <div key={r.id}>
+                        {r.day} · {r.status}{r.findings ? ` · ${r.findings} finding${r.findings === 1 ? '' : 's'}` : ''}{r.reason ? ` · ${r.reason}` : ''}
+                        {r.sessionId && <> · <a href={navHref('sessions', 'aos-' + r.sessionId)} className="underline">session</a></>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Settings → Runtime → nightly retros (docs/retro-plan.md). Off by default. While on, an agent's own
+ *  mid-run CLAUDE.md edits are queued for its retro instead of applied. */
+function RetroSettings({ canEdit }: { canEdit: boolean }) {
+  const [cfg, setCfg] = useState<RetroConfig | null>(null)
+  const [hint, setHint] = useState('')
+  useEffect(() => { api.retroConfig().then((r) => { if (!r.error) setCfg(r.config) }).catch(() => {}) }, [])
+  const save = async (patch: Partial<RetroConfig>) => {
+    if (!cfg) return
+    setCfg({ ...cfg, ...patch }); setHint('')
+    const r = await api.saveRetroConfig(patch)
+    if (r.error) return setHint('⚠ ' + r.error)
+    if (r.config) setCfg(r.config)
+    setHint('saved'); setTimeout(() => setHint(''), 2000)
+  }
+  if (!cfg) return null
+  return (
+    <div className="space-y-1 border-t pt-4">
+      <label className="text-sm font-medium">Nightly retros</label>
+      <p className="text-sm text-muted-foreground">
+        Each agent reviews its own day against what its runs actually did (failures, denials, rejected approvals) and proposes changes to its own system prompt.
+        A quiet day is skipped at no cost. Every proposed change waits for someone who can run the agent to approve it, on the agent's page.
+      </p>
+      <div className="flex flex-wrap items-center gap-3 pt-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={cfg.enabled} disabled={!canEdit} onChange={(e) => save({ enabled: e.target.checked })} />
+          Run retros every night after
+        </label>
+        <select value={cfg.hour} disabled={!canEdit || !cfg.enabled} onChange={(e) => save({ hour: Number(e.target.value) })} className="rounded-md border bg-background px-2 py-1.5 text-sm">
+          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
+        </select>
+        <span className="text-sm text-muted-foreground">server time, at most</span>
+        <input type="number" min={1} max={8} value={cfg.maxConcurrent} disabled={!canEdit || !cfg.enabled}
+          onChange={(e) => save({ maxConcurrent: Math.min(8, Math.max(1, Number(e.target.value) || 1)) })}
+          className="w-16 rounded-md border bg-background px-2 py-1.5 text-sm" />
+        <span className="text-sm text-muted-foreground">at a time</span>
+        {hint && <span className="font-mono text-xs text-muted-foreground">{hint}</span>}
+      </div>
+      <p className="pt-1 text-[11px] text-muted-foreground">
+        {cfg.enabled
+          ? <>While on, an agent changing its <em>own</em> CLAUDE.md mid-run is queued for its retro instead of applied, so each prompt changes at most once a day, with evidence and your approval. Other self-edits (description, model, skills) still apply immediately.</>
+          : <>While off, agents keep editing their own prompts mid-run with no review, as before.</>}
+      </p>
+    </div>
   )
 }
 
@@ -20462,6 +20640,7 @@ function RuntimeDefaultsSettings({ me }: { me: Member }) {
           </div>
         </div>
         <AgentProposalTrustSettings canEdit={canEdit} />
+        <RetroSettings canEdit={canEdit} />
         <TaskProposalsSettings canEdit={canEdit} />
         <CommitAttributionSettings canEdit={canEdit} />
       </CardContent>

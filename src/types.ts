@@ -2274,6 +2274,35 @@ export function sanitizeAgentProposalTrust(input: unknown): AgentProposalTrust {
   return { minMaturity, autoApplyAt, autoApply: b.autoApply === undefined ? DEFAULT_AGENT_PROPOSAL_TRUST.autoApply : !!b.autoApply };
 }
 
+/**
+ * Nightly **retros** (docs/retro-plan.md): each agent reviews its own day against observed outcomes and
+ * proposes changes to itself, which a human approves. While `enabled`, a mid-run `agent_update` of the
+ * agent's own CLAUDE.md is QUEUED for the retro instead of applied — the retro is the one writer.
+ */
+export interface RetroConfig {
+  /** Master switch. Default false — a tenant opts in. */
+  enabled: boolean;
+  /** Server-local hour (0–23) after which the day's retros start. Default 2. */
+  hour: number;
+  /** At most this many retro sessions run at once. Default 2. */
+  maxConcurrent: number;
+}
+
+export const DEFAULT_RETRO_CONFIG: RetroConfig = { enabled: false, hour: 2, maxConcurrent: 2 };
+
+export function sanitizeRetroConfig(input: unknown): RetroConfig {
+  const b = (input ?? {}) as Partial<Record<keyof RetroConfig, unknown>>;
+  const int = (v: unknown, lo: number, hi: number, fb: number): number => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;
+  };
+  return {
+    enabled: b.enabled === undefined ? DEFAULT_RETRO_CONFIG.enabled : b.enabled === true || b.enabled === 'true',
+    hour: int(b.hour, 0, 23, DEFAULT_RETRO_CONFIG.hour),
+    maxConcurrent: int(b.maxConcurrent, 1, 8, DEFAULT_RETRO_CONFIG.maxConcurrent),
+  };
+}
+
 /** Normalize an agent category label (from an API body or config file): trim, collapse internal
  *  whitespace, cap at 40 chars. Returns undefined when empty so an uncategorised agent's manifest
  *  carries no `category` key at all. */

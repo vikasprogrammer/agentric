@@ -21,6 +21,7 @@ import { CodingRuntimeId, isCodingRuntime, Task, TaskDiscussionDelivery, TaskDis
 import { runPrecheck, precheckVerdict, precheckBaseEnv, precheckNote, validatePrecheck, type PrecheckResult, type PrecheckVerdict } from './precheck';
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
+import { Retro } from './retro';
 import { autoArchiveSessions } from './session-tidy';
 import { reviewBets } from './bet-review';
 import { DirectMessages, type PostTo } from './direct-messages';
@@ -2808,6 +2809,7 @@ export class Automations {
     this.sweepCarriedApprovals(now);
     this.sweepWaits(now);
     this.sweepBets(now);
+    this.sweepRetros(now);
     this.sweepLoginExpiry(now);
     this.sweepExpiredShares(now);
     // Keep session search's transcript index current (time-boxed; see TerminalManager.indexSessionText).
@@ -2949,6 +2951,14 @@ export class Automations {
    * Throttled to one pass an hour: a metric measured every fortnight cannot change verdict between
    * two one-minute ticks, and re-running the query set 60 times an hour buys nothing.
    */
+  /** Nightly self-retros (docs/retro-plan.md). Self-throttled and off unless the tenant enabled them. */
+  private sweepRetros(now: Date): void {
+    try { this.retro.tick(now.getTime()); }
+    catch { /* never let a retro take down the automation scheduler */ }
+  }
+  private _retro?: Retro;
+  get retro(): Retro { return (this._retro ??= new Retro(this.os, this.tm)); }
+
   private sweepGoalMetrics(now: Date): void {
     if (now.getTime() - this.lastMetricReview < GOAL_REVIEW_INTERVAL_MS) return;
     this.lastMetricReview = now.getTime();

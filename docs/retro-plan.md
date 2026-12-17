@@ -1,0 +1,193 @@
+# Retros — agents review their own day and propose changes to themselves
+
+> **Status (2026-12-17): v1 in build** — CLAUDE.md findings only. This is the first part of the Insights
+> rebuild (`insights-revisit.md` §4): the self-learning loop rebuilt on observed outcomes, with a human
+> approving each change and every change measured afterwards.
+
+## 1. Why: agents already edit themselves, with no review
+
+Agents already rewrite their own system prompts. On northwind over the last 30 days there were
+**52 `agent_update` self-edits to CLAUDE.md**, 521 `lesson.stored` events and 3 `agent.claudemd.over_budget`
+refusals. Every one of those edits happened **mid-run**, as a reflex right after a painful turn, with
+no human in the loop. They only ever add text. The resulting prompt growth is documented in
+`insights-revisit.md` §Step 5 ("prompt shape"): globex `onboarding-assistant` grew 24x to 194KB, and
+`engineer` grew 10x until it was writing essay-length PR comments.
+
+So the missing piece is not "let an agent learn and update itself". That already happens. What's
+missing is that the update be:
+
+1. **based on evidence**: observed outcomes, not the agent's own grade of its own effort;
+2. **batched**: at most one change to a prompt per day, decided while looking at the whole day;
+3. **able to remove text**, not only add it;
+4. **reviewed** by a human before it changes the prompt;
+5. **measured**: did the problem the change targeted stop happening?
+
+## 2. Two decisions (taken 2026-12-17)
+
+- **The retro is the only way an agent changes its own CLAUDE.md.** While retros are enabled, a mid-run
+  `agent_update` touching CLAUDE.md is **queued as a note** for that night's retro rather than applied.
+  Every other field (description, tuning, skills, tools) still applies immediately. Humans editing in
+  the console and the cross-agent `agent_propose_update` lane are unchanged.
+- **Every v1 CLAUDE.md finding needs a human**, whatever the agent's maturity. Each agent's approve
+  rate is recorded, and that record is what will later decide when auto-apply can be unlocked.
+  Approval is computed by the server (`approvalFor`) and never declared by the agent.
+
+## 3. The loop
+
+```
+ nightly tick ──► evidence pack (deterministic) ──► skip? ──► retro run (the agent itself, headless)
+                                                              │  session_open / agent_get / recall …
+                                                              ▼
+                                                    retro_propose × ≤5  ─► findings (validated)
+                                                              │
+                                    ONE Inbox card per retro ◄┘
+                                              │
+                         owner/admin approve ─┴─ reject
+                                 │
+                 applyAgentEdit (revision, revertable)
+                                 │
+       recurrence: did the cited failure come back? ──► next night's pack
+```
+
+### 3a. Evidence pack — `src/edge/retro.ts` `buildPack`
+
+Built on the server from records the OS already keeps; no LLM is involved. It covers the window since
+the agent's previous retro (default 24h, at most 7 days):
+
+| section | source | why |
+|---|---|---|
+| conversations, each with verdict + basis + run ids | `outcome.ts` `deriveRunOutcomes` (Insights Step 1) | outcomes are observed, not self-graded |
+| denied capabilities (count) | `audit_events` `gate.decision` effect=deny on its runs | friction it keeps hitting |
+| rejected approvals | `approvals` status=rejected on its runs | a human disagreed with what it tried |
+| lessons it stored | `memories` tagged `lesson` | what it was going to append to its prompt anyway |
+| queued self-edit notes | `retro_notes` | the mid-run `agent_update` changes that were queued (§2) |
+| prompt size, budget, runs/30d, bytes×runs | CLAUDE.md, `term_sessions` | the cost of what it carries on every run |
+| earlier findings + their recurrence verdict | `retro_findings` | "your change from 12-14 didn't fix it" |
+
+**Infra deaths are left out.** A conversation that failed because the runtime or the box did
+(`crashed`, `died-early`, `runtime-death`: a quota or auth death, or a run that never got going) is not
+something a prompt change can fix. It is counted in one line of the pack, but it is not a trigger, it isn't
+listed, and it can't be cited.
+
+**Skip rule.** No retro (and no session spawned) when findings from an earlier retro still await review
+(backpressure: another retro would propose against a prompt those findings are about to change). Otherwise,
+no retro unless at least one of these holds:
+
+- a non-success conversation (`failure`, `partial`, `incomplete` or `noop`) that wasn't an infra death;
+- a denial or rejected approval;
+- a queued note;
+- the prompt is at or over 80% of budget **on a day the agent ran**, at most once a week when it is the
+  only trigger (on its own it asks the same question every night);
+- an earlier finding is `ongoing`.
+
+A quiet day costs nothing. Skipped runs are still recorded, with the reason, so "why didn't it run"
+can be answered.
+
+**Dry run on a northwind snapshot (2026-12-17, packs only, nothing spawned), 34 candidate agents × 7 days:**
+
+| version of the skip rule | retros / week | why it changed |
+|---|---|---|
+| first cut | 75 (32% of agent-days) | — |
+| size trigger needs a day with runs | 63 | an idle agent over budget was retro'd every night with nothing to cite |
+| infra deaths excluded, size trigger weekly | **33 (14%)** | 37 of `check-resolve-tickets`' 44 weekly "failures" were quota/auth deaths and never-started runs: a retro over them would have rewritten the prompt to fix a dead account |
+
+Backpressure isn't in that number (it depends on how fast people review), so the live rate is lower.
+
+### 3b. The retro run
+
+The run is **the agent itself** (it knows its own prompt and its own work), spawned headless with
+provenance `retro:<retroId>`. Its tool list is narrowed for this run only
+(`RETRO_TOOLS`: read tools + `retro_propose`). Narrowing the tool list only shapes what it's offered;
+the gate still governs every effect. The task is the method plus the pack.
+
+The method it is given:
+
+1. Open the cited runs (`session_open`) before believing a verdict.
+2. Find **causes**, not symptoms; a change has to name the run(s) that show it.
+3. **Placement rule** (learned from the four hand-migrations in `insights-revisit.md`): CLAUDE.md is
+   for what fires on **every** run. A conditional procedure belongs in a skill or the KB; a fact
+   belongs in `remember`. In v1 only the prompt change is a finding, and the other kinds are named
+   in its `report`.
+4. **Consider at least one deletion**: a rule its own evidence contradicts, a stale number, a
+   duplicated section, or a dated incident narrative where a one-line rule would do.
+5. At most 5 findings. Zero is a fine answer.
+
+### 3c. `retro_propose` — one finding
+
+| field | set by | validated |
+|---|---|---|
+| `title` | agent | 1–120 chars |
+| `reason` | agent | required; **`evidence` must cite ≥1 session id from THIS retro's pack**, else refused |
+| `action` | agent | v1: `claude_md.edit` only |
+| `placement` | agent | required: why this has to be in the prompt on every run |
+| `claudeMdEdits` / `claudeMdAppend` | agent | anchored patch only; a full `claudeMd` rewrite is refused; anchors must resolve; must stay within `CLAUDE_MD_BUDGET` |
+| `approval` | **server** | `approvalFor(action)`: `human` in v1 |
+
+A finding stores the patch, the `baseHash` it was written against, the bytes before/after, and a
+**signature** (the outcome bases + denied capabilities of the runs it cites). The signature is what
+recurrence is counted against.
+
+### 3d. Review
+
+- **One Inbox card per retro** (type `retro.findings`, addressed to admins, Inbox only with no DM:
+  no agent is blocked waiting on it). The card is updated in place as findings arrive and resolved
+  once every finding has been decided.
+- On the agent page, the **Retro findings** card lists each finding: title, reason, evidence links,
+  the patch, and the byte delta, with **Approve & apply** / **Reject**. Who can approve: an owner or
+  admin who can run the agent.
+- Approving re-resolves the patch against the CURRENT prompt. A moved anchor is a `conflict` and is
+  never guessed at. The change goes through `applyAgentEdit`, so it becomes a revision and can be
+  reverted from the agent's History.
+
+### 3e. Measurement (Insights Step 4's rule: measure the card, not our clicks)
+
+For each applied finding, count conversations after `decided_at` whose verdict is non-success and
+whose basis is in the finding's signature, plus denials of its capabilities. The verdict is one of:
+
+- `too-early`: fewer than 3 scorable conversations since, and no recurrence;
+- `resolved`: 0 recurrences;
+- `ongoing`: it came back. This goes into the next pack as an explicit "your fix didn't hold".
+
+The other failure mode, the prompt growing back, is tracked by prompt bytes over revisions, which
+`agent_revisions` already records.
+
+## 4. Tables
+
+- `retro_runs`: one row per retro (normally one per agent per day; a manual re-run adds another). Holds the window, the status (`skipped | running | done`), the
+  reason, the pack (JSON, including the cited-able session ids), the session id and the card id.
+- `retro_findings`: the findings (§3c), with status `proposed | applied | rejected | conflict`.
+- `retro_notes`: queued mid-run self-edits (`pending | consumed`).
+
+Settings: `retro_config` = `{ enabled (default false), hour (default 2, server-local), maxConcurrent (default 2) }`.
+
+## 5. v1 scope, exit criteria, falsifier
+
+**In:** pack + skip rule + nightly tick + manual "Run retro now"; `retro_propose` (`claude_md.edit`
+only); self-edit queueing; the findings table, card and approve/reject; recurrence; settings toggle;
+`scripts/retro-test.cjs`.
+
+**Out of v1, in this order:** `memory.*` findings → `skill.*` (new/edit/remove, routed to the existing
+skill-proposal path) → `automation.*` (routed to `automation_propose`) → a per-agent auto-apply tier
+unlocked by the approve rate → human corrections in chat as a pack signal.
+
+**Falsifier before enabling on a live tenant:** run retros (`POST /api/retro/run`, `force`) on a
+scrubbed snapshot of northwind for one week of history, then hand-label each finding as useful or noise.
+- **Exit:** at least 50% would have been approved, and net prompt bytes across the findings are ≤ 0.
+- **If findings are mostly appends:** the deletion step in the method isn't working. Fix the method
+  before adding another action type.
+
+**Then on live:** enable on northwind only. After two weeks read: approve rate, `ongoing` vs `resolved`,
+prompt bytes per agent. Retire the Improver, Dreaming's guidance injection, the topic extractor and
+recommendations v1 only after retros have earned it (`insights-revisit.md` Step 6).
+
+## 6. Code map
+
+- `src/edge/retro.ts`: pack, skip rule, `Retro` (tick / runFor / propose / decide / recurrence), the brief.
+- `src/state/db.ts`: the three tables.
+- `src/types.ts` + `src/governance/settings.ts`: `RetroConfig`.
+- `src/terminal.ts`: `RETRO=1` + narrowed `AOS_TOOLS` for `retro:` runs; `postRetroCard` / `updateRetroCard`.
+- `src/memory/memory-mcp.ts`: `retro_propose`; `agent_update` description notes the queueing.
+- `src/server.ts`: `/api/agent/retro/propose` (loopback), `/api/retro/*` (console), queueing in
+  `/api/agents/update`, `/api/settings/retro`.
+- `src/edge/automations.ts`: `tick()` → `Retro.tick`.
+- `web/src/App.tsx`: Retro findings card on the agent page, the Inbox card link, the settings toggle.

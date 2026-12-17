@@ -67,6 +67,7 @@ import { type ChatArtifactRef, type ChatKbRef, type ChatAppRef } from './edge/co
 import { summarizeConversation } from './edge/summarize';
 import { artifactThumb } from './edge/artifact-thumbs';
 import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
+import { listFindings } from './edge/retro';
 import { workContextFor } from './edge/work-context';
 import { automationEditBase, buildAutomationEditBrief, planAutomationEdit, planAutomationLifecycle, agentAutomationView, editStateOf, EDITABLE_TYPES, LIFECYCLE_ACTIONS, type AutomationLifecycle } from './edge/automation-edit';
 import { chooseAgent, dispatch, routerBrain, routableAgents, addressedAgent, RouteDecision } from './edge/router';
@@ -131,7 +132,7 @@ import { MAX_LIVE_BETS, MAX_LIVE_BETS_CEILING, resolveLiveBetCap } from './state
 import { AgentConfigSnapshot } from './state/agent-revisions';
 import { FeedFilter } from './state/feed';
 import { computeAgentStats, computeAgentStat } from './state/agent-stats';
-import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, contentHash, diffStat, manifestToSnapshot, onDiskManifest, readAgentSnapshot, rebaseProposal, resolveClaudeMd } from './state/agent-edit';
+import { agentEditable, applyAgentEdit, assessClaudeMdEdit, claudeMdPatchOf, assessClaudeMdSize, contentHash, diffStat, manifestToSnapshot, onDiskManifest, readAgentSnapshot, rebaseProposal, resolveClaudeMd } from './state/agent-edit';
 
 /** Sum busy + idle CPU tick counters across all cores (for a sampled utilization %). */
 function cpuTicks(): { idle: number; total: number } {
@@ -1237,6 +1238,16 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // cross-agent sibling of the self-only `agent_update`. Nothing is written here; a valid proposal posts an
   // owner-addressed 'agent.update.proposed' card and applies NOTHING until an OWNER who can run the target
   // approves. Pre-auth loopback, session-secret gated (proposer resolved from the session row, not the body).
+  // A retro run files one finding (docs/retro-plan.md). Validated against the retro's own evidence pack;
+  // writes nothing to the agent — a human approves each finding from the agent's page.
+  if (method === 'POST' && p === '/api/agent/retro/propose') {
+    const b = await readBody(req);
+    const session = String(b.session || '');
+    const agent = tm.sessionAgent(session);
+    if (!agent) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    return sendJson(res, 200, autos.retro.propose(session, agent, b));
+  }
   if (method === 'POST' && p === '/api/agent/agent/propose') {
     const b = await readBody(req);
     const session = String(b.session || '');
@@ -3028,6 +3039,24 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     }
     if (resolved.text !== undefined) fields.claudeMd = resolved.text;
     if (!Object.keys(fields).length) return sendJson(res, 200, { ok: false, outcome: 'refused', error: 'nothing to change — pass at least one field' });
+    // ── retros on: the nightly retro is the ONE writer of an agent's own CLAUDE.md (docs/retro-plan.md) ──
+    // A mid-run prompt change is queued as a note the retro weighs against the day's evidence; every other
+    // field still applies now. A retro run itself files findings with retro_propose, never through here.
+    const queueClaudeMd = 'claudeMd' in fields && os.settings.retroConfig().enabled;
+    if (queueClaudeMd) {
+      if (b.dryRun === true) {
+        const rest = Object.keys(fields).filter((k) => k !== 'claudeMd');
+        return sendJson(res, 200, { ok: true, id, outcome: 'dry_run', fields: rest, message: `Dry run — nothing was written. The CLAUDE.md change would be QUEUED for your nightly retro, not applied${rest.length ? `; ${rest.join(', ')} would apply now` : ''}.` });
+      }
+      autos.retro.queueNote(id, session, { ...(claudeMdPatchOf(b) ?? { claudeMd: fields.claudeMd }) });
+      delete fields.claudeMd;
+      if (!Object.keys(fields).length) {
+        return sendJson(res, 200, {
+          ok: true, id, outcome: 'queued', baseHash: contentHash(before.claudeMd),
+          message: `Queued, not applied: your CLAUDE.md is changed once a day, by your nightly retro, which weighs this note against what your runs actually show. Your prompt is unchanged for now. If this is a fact or a procedure rather than an every-run rule, \`remember\` it or put it in the KB instead.`,
+        });
+      }
+    }
     // ── dry run: say what WOULD happen, write nothing ──
     // Deliberately BEFORE the shrink guard: a dry run exists to make that guard discoverable, so it has
     // to report "this would be refused" rather than being refused itself.
@@ -3041,12 +3070,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // ── the size budget: self-improvement only appends, so growth past the budget is refused ──
     // No override flag on purpose — confirmRewrite exists because a big deletion can be deliberate, while
     // growing past the budget is never the only way to make a change (replace a rule, move one out).
-    if (size?.over) {
+    if (size?.over && !queueClaudeMd) {
       os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'agent.claudemd.over_budget', data: { agent: id, lane: 'self', bytesBefore: before.claudeMd.length, bytesAfter: size.chars, budget: size.budget } });
       return sendJson(res, 200, { ok: false, outcome: 'refused', overBudget: true, bytesBefore: before.claudeMd.length, bytesAfter: size.chars, budget: size.budget, error: size.error });
     }
     // ── the shrink guard: an accidental fragment looks exactly like this ──
-    if (risk?.destructive && b.confirmRewrite !== true) {
+    if (risk?.destructive && b.confirmRewrite !== true && !queueClaudeMd) {
       return sendJson(res, 200, {
         ok: false, outcome: 'refused', destructive: true,
         bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter, droppedHeadings: risk.droppedHeadings,
@@ -3056,14 +3085,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const out = applyAgentEdit(os, ag, fields, { summary: 'agent self-edit', author: `agent:${agent}` });
     if (!out.ok) return sendJson(res, 200, { ok: false, outcome: 'refused', error: out.error });
     const now = os.agents.get(id) ?? ag; // applyAgentEdit re-registered the manifest — log what it IS now
-    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'agent.config.updated', data: { agent: id, model: now.model, effort: now.effort, outputStyle: now.outputStyle, category: now.category, claudeMd: resolved.text !== undefined, bytesBefore: risk?.bytesBefore, bytesAfter: risk?.bytesAfter, destructive: risk?.destructive ?? false, rev: out.rev, by: `agent:${agent}` } });
+    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'agent.config.updated', data: { agent: id, model: now.model, effort: now.effort, outputStyle: now.outputStyle, category: now.category, claudeMd: resolved.text !== undefined && !queueClaudeMd, ...(queueClaudeMd ? { claudeMdQueued: true } : { bytesBefore: risk?.bytesBefore, bytesAfter: risk?.bytesAfter, destructive: risk?.destructive ?? false }), rev: out.rev, by: `agent:${agent}` } });
     // The revert hint names the revision that holds the state we just replaced, so "undo this" is one call.
     const undo = out.rev && out.rev > 1 ? ` Saved as rev ${out.rev}; undo with agent_revert { rev: ${out.rev - 1} }.` : out.rev ? ` Saved as rev ${out.rev}.` : ' Nothing actually changed (identical to the current config).';
     return sendJson(res, 200, {
       ok: true, id, rev: out.rev, outcome: 'applied',
-      ...(risk ? { bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter } : {}),
-      baseHash: resolved.text !== undefined ? contentHash(resolved.text) : contentHash(before.claudeMd),
-      message: `Applied to your listing "${id}" (${Object.keys(fields).join(', ')})${risk ? ` — CLAUDE.md ${diffStat(risk)}` : ''}.${undo} The next session you run will use it.${size?.note ? ` ${size.note}` : ''}`,
+      ...(risk && !queueClaudeMd ? { bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter } : {}),
+      baseHash: resolved.text !== undefined && !queueClaudeMd ? contentHash(resolved.text) : contentHash(before.claudeMd),
+      message: `Applied to your listing "${id}" (${Object.keys(fields).join(', ')})${risk && !queueClaudeMd ? ` — CLAUDE.md ${diffStat(risk)}` : ''}.${undo} The next session you run will use it.${size?.note && !queueClaudeMd ? ` ${size.note}` : ''}${queueClaudeMd ? ' Your CLAUDE.md change was QUEUED for your nightly retro, not applied.' : ''}`,
     });
   }
   // Agent reads its OWN revision history (self-scoped) — pick a rev to revert to.
@@ -3738,6 +3767,50 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // /api/automations/proposals). Rewriting another agent's system prompt is a privilege-bearing act — the
   // approve gate is OWNER-only AND the owner must be able to run the target (owners run everything, so this
   // is belt-and-suspenders that also future-proofs a narrower run model). Nothing is applied until approve.
+  // ── Retros (docs/retro-plan.md): an agent's findings about itself, reviewed here ──────────────────
+  if (method === 'GET' && p === '/api/retro/findings') {
+    const agent = url.searchParams.get('agent') || '';
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    if (!agent || !os.agents.get(agent)) return sendJson(res, 404, { error: 'unknown agent' });
+    return sendJson(res, 200, {
+      findings: listFindings(os, agent, 30),
+      runs: autos.retro.runs(agent, 14),
+      pendingNotes: autos.retro.pendingNotes(agent),
+      config: os.settings.retroConfig(),
+      canApprove: os.team.canRun(me, agent),
+    });
+  }
+  const retroDecide = p.match(/^\/api\/retro\/findings\/([\w.-]+)\/(approve|reject)$/);
+  if (method === 'POST' && retroDecide) {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const f = os.db.prepare('SELECT agent FROM retro_findings WHERE id = ?').get<{ agent: string }>(retroDecide[1]);
+    if (!f) return sendJson(res, 404, { error: 'no such finding' });
+    if (!os.team.canRun(me, f.agent)) return sendJson(res, 403, { error: `you cannot run "${f.agent}", so you cannot change its prompt` });
+    const b = await readBody(req);
+    const out = autos.retro.decide(retroDecide[1], retroDecide[2] === 'approve', me.email, b.note ? String(b.note) : undefined);
+    return sendJson(res, out.ok || out.conflict ? 200 : 409, out);
+  }
+  if (method === 'POST' && p === '/api/retro/run') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const b = await readBody(req);
+    const agent = String(b.agent || '');
+    if (!os.agents.get(agent)) return sendJson(res, 404, { error: 'unknown agent' });
+    if (!os.team.canRun(me, agent)) return sendJson(res, 403, { error: `you cannot run "${agent}"` });
+    const since = Number(b.sinceHours) > 0 ? Date.now() - Number(b.sinceHours) * 3_600_000 : undefined;
+    const out = autos.retro.runFor(agent, { force: b.force === true, by: me.email, since });
+    const { pack, ...rest } = out;
+    return sendJson(res, 200, { ...rest, triggers: pack?.triggers ?? [] });
+  }
+  if (method === 'GET' && p === '/api/settings/retro') {
+    return sendJson(res, 200, { config: os.settings.retroConfig() });
+  }
+  if (method === 'PUT' && p === '/api/settings/retro') {
+    if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
+    const b = await readBody(req);
+    const config = os.settings.setRetroConfig(b as Record<string, unknown>, me.email);
+    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'settings.retro.updated', data: { ...config } });
+    return sendJson(res, 200, { config });
+  }
   if (method === 'GET' && p === '/api/agents/proposals') {
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
     const target = url.searchParams.get('target') || undefined;

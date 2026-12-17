@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.510.0] - 2026-12-17
+
+### Added
+- **Nightly retros: each agent reviews its own day and proposes changes to itself, which a human approves.** This is the first step of the Insights rebuild (`docs/retro-plan.md`). Agents already rewrote their own prompts: 52 mid-run `agent_update` self-edits in 30 days on one tenant, none reviewed, all appends, which is how prompts grew 10–24x. A retro replaces that reflex with a once-a-day pass. Each night (after a configurable hour) the server builds a deterministic evidence pack per agent from observed outcomes (`outcome.ts` verdicts, gate denials, rejected approvals, the lessons it stored, its prompt size, and whether earlier fixes held). A quiet day is skipped with no session. Otherwise the agent itself runs headless with a narrowed tool offer and files findings with the new `retro_propose` tool: title, reason, cited session ids (which must come from its own pack), placement case, and an anchored CLAUDE.md patch. Full rewrites, uncited findings and growth past the 40k budget are refused, at most 5 per retro, and the method asks for at least one deletion. The SERVER decides approval (`approvalFor`, every v1 finding needs a human). One admin Inbox card per retro; findings are approved or rejected on the agent's page, re-resolved against the current prompt (a moved anchor is a conflict, never a guess), and applied as a revertable revision. An applied finding is then measured: if the failure it cited comes back it reads `ongoing` and the next retro is told its fix did not hold. While retros are on, a mid-run `agent_update` of the agent's own CLAUDE.md is QUEUED for the retro instead of applied; other fields still apply. Off by default (Settings → Runtime → Nightly retros); `POST /api/retro/run` runs one by hand. New `src/edge/retro.ts`, tables `retro_runs`/`retro_findings`/`retro_notes`; audited `retro.started`/`.skipped`, `retro.finding.proposed`/`.applied`/`.rejected`/`.conflict`, `retro.note.queued`. Pinned by `scripts/retro-test.cjs` (39 checks).
+  **For admins:** you can turn on nightly retros in Settings → Runtime. Each agent then reviews its own day and proposes fixes to its own instructions, and you approve or reject each one on the agent's page. [Open Settings](#/settings)
+
 ## [0.509.0] - 2026-12-16
 
 ### Added

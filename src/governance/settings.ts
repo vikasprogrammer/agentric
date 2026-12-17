@@ -12,7 +12,7 @@
 import { TwoFactorPolicy, DEFAULT_TWO_FACTOR_POLICY, sanitizeTwoFactorPolicy } from './mfa';
 import { Db } from '../state/db';
 import { ChatContinuityConfig, sanitizeChatContinuity } from '../edge/chat-continuity';
-import { AgentProposalTrust, Branding, EnrichPattern, GithubInstallationRecord, MemoryConfig, Recommendation, RouterConfig, RuntimeTuning, sanitizeAgentProposalTrust, sanitizeBranding, sanitizeGithubInstallation, sanitizeRuntimeTuning } from '../types';
+import { AgentProposalTrust, Branding, RetroConfig, sanitizeRetroConfig, EnrichPattern, GithubInstallationRecord, MemoryConfig, Recommendation, RouterConfig, RuntimeTuning, sanitizeAgentProposalTrust, sanitizeBranding, sanitizeGithubInstallation, sanitizeRuntimeTuning } from '../types';
 
 const COMPANY_KEY = 'company_md';
 const REVIEW_KEY = 'code_review_md'; // the fleet-wide code-review policy (how agents review a diff/PR)
@@ -46,6 +46,7 @@ const SESSION_METRICS_KEY = 'session_metrics'; // sessions-list money column: 'c
 const AUDIT_RETENTION_KEY = 'audit_retention_days'; // days of audit_events MIRROR to keep (0 = keep all)
 /** Default mirror window. Covers every read window the product has (longest: Insights' 30 days) with margin. */
 export const AUDIT_RETENTION_DEFAULT_DAYS = 90;
+const RETRO_CONFIG_KEY = 'retro_config'; // nightly self-retros (JSON RetroConfig, docs/retro-plan.md)
 const AGENT_PROPOSAL_TRUST_KEY = 'agent_proposal_trust'; // cross-agent edit tiers keyed on proposer maturity (JSON AgentProposalTrust)
 
 /** What the sessions list shows in its money column: dollar cost, token total, or both. */
@@ -621,6 +622,17 @@ export class SettingsStore {
     } catch {
       return sanitizeAgentProposalTrust({});
     }
+  }
+
+  retroConfig(): RetroConfig {
+    const raw = this.getRow(RETRO_CONFIG_KEY)?.value;
+    if (!raw) return sanitizeRetroConfig({});
+    try { return sanitizeRetroConfig(JSON.parse(raw) as Record<string, unknown>); } catch { return sanitizeRetroConfig({}); }
+  }
+
+  setRetroConfig(cfg: Partial<RetroConfig>, by?: string): RetroConfig {
+    this.set(RETRO_CONFIG_KEY, JSON.stringify(sanitizeRetroConfig({ ...this.retroConfig(), ...cfg })), by);
+    return this.retroConfig();
   }
 
   setAgentProposalTrust(cfg: Partial<AgentProposalTrust>, by?: string): AgentProposalTrust {
