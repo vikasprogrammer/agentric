@@ -408,7 +408,7 @@ Key modules:
   upgraded store, the self-learning loop keeps working. The `sqlite` backend IS the table (no wrap).
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
   **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 75 always-on tools
-  + 16 conditional (chat-reply / chat-react / egress / media / multi-org `github_token` / the retro-only `retro_propose`, each exposed only when its
+  + 17 conditional (chat-reply / chat-react / egress / media / multi-org `github_token` / the retro-only `retro_propose`/`retro_withdraw`, each exposed only when its
   env flag is set; full list in `docs/agent-mcp-tools.md`). Memory: `recall`/`remember`/`revise`/`forget` (recall returns each memory's id, the
   handle for revise/forget). Episodic self-query (the run-history companion to semantic memory):
   `session_history` searches past sessions — with a `query`, ranked FTS5/bm25 over each run's title/task/
@@ -624,7 +624,7 @@ Key modules:
   each agent reviews its own day and proposes changes to ITS OWN CLAUDE.md, which a human approves. The
   server builds a deterministic evidence pack from OBSERVED outcomes (`outcome.ts`, gate denials, rejected
   approvals; never the agent's own report), skips a quiet day with no session, and otherwise spawns the
-  agent itself headless (`retro:<id>` provenance, narrowed `AOS_TOOLS`, `RETRO=1` exposes `retro_propose`).
+  agent itself headless (`retro:<id>` provenance, narrowed `AOS_TOOLS`, `RETRO=1` exposes `retro_propose`/`retro_withdraw`). Each retro sees the agent's still-open suggestions in full and keeps, revises (`replaces`) or withdraws them; only a full queue (5) skips it. A retro run reaches nothing outside the OS (no connectors, egress, secrets, Bash/Write/web).
   A finding must cite session ids from its own pack, be an anchored patch within budget, and its approval
   is decided by the SERVER (`approvalFor`, human for every v1 finding). Applied via `applyAgentEdit` after
   re-resolving against the current prompt; recurrence of the cited failure feeds the next pack. ⚠ While

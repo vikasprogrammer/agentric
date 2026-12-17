@@ -29,7 +29,7 @@ missing is that the update be:
   Every other field (description, tuning, skills, tools) still applies immediately. Humans editing in
   the console and the cross-agent `agent_propose_update` lane are unchanged.
 - **Every v1 CLAUDE.md finding needs a human**, whatever the agent's maturity. Each agent's approve
-  rate is recorded, and that record is what will later decide when auto-apply can be unlocked.
+  rate is recorded, and that record is what will later decide when auto-apply can be unlocked (§6).
   Approval is computed by the server (`approvalFor`) and never declared by the agent.
 
 ## 3. The loop
@@ -62,16 +62,20 @@ the agent's previous retro (default 24h, at most 7 days):
 | lessons it stored | `memories` tagged `lesson` | what it was going to append to its prompt anyway |
 | queued self-edit notes | `retro_notes` | the mid-run `agent_update` changes that were queued (§2) |
 | prompt size, budget, runs/30d, bytes×runs | CLAUDE.md, `term_sessions` | the cost of what it carries on every run |
-| earlier findings + their recurrence verdict | `retro_findings` | "your change from 12-14 didn't fix it" |
+| **open suggestions, in full** (id, reason, evidence, the patch, whether it still applies) | `retro_findings` status=proposed | so it keeps, revises or withdraws them instead of filing them again |
+| other agents' pending proposals to its CLAUDE.md | `messages` `agent.update.proposed`, open | so it doesn't duplicate or fight them |
+| decided findings + their recurrence verdict | `retro_findings` | "your change from 12-14 didn't fix it" |
 
 **Infra deaths are left out.** A conversation that failed because the runtime or the box did
 (`crashed`, `died-early`, `runtime-death`: a quota or auth death, or a run that never got going) is not
 something a prompt change can fix. It is counted in one line of the pack, but it is not a trigger, it isn't
 listed, and it can't be cited.
 
-**Skip rule.** No retro (and no session spawned) when findings from an earlier retro still await review
-(backpressure: another retro would propose against a prompt those findings are about to change). Otherwise,
-no retro unless at least one of these holds:
+**Skip rule.** No retro (and no session spawned) when the agent already has `MAX_FINDINGS` (5) suggestions
+awaiting review: there is nothing it could add, and a retro every night that nobody reads is spend with no
+reader. Below that cap, open suggestions don't stop a retro; it sees them in full (above) and settles them
+first. (v0.510.0 skipped on ANY open finding, so a retro could never revise its own suggestion in the light
+of a new day.) Otherwise, no retro unless at least one of these holds:
 
 - a non-success conversation (`failure`, `partial`, `incomplete` or `noop`) that wasn't an infra death;
 - a denial or rejected approval;
@@ -98,7 +102,10 @@ Backpressure isn't in that number (it depends on how fast people review), so the
 The run is **the agent itself** (it knows its own prompt and its own work), spawned headless with
 provenance `retro:<retroId>`. Its tool list is narrowed for this run only
 (`RETRO_TOOLS`: read tools + `retro_propose`). Narrowing the tool list only shapes what it's offered;
-the gate still governs every effect. The task is the method plus the pack.
+the gate still governs every effect. It reaches nothing outside the OS: no connectors, no Composio, no
+egress/media tools, no shell secrets, GitHub token or host keys, and Claude Code's Bash, Write, Edit, web and
+sub-agent tools are withheld (`--disallowedTools`). It keeps Read/Grep/Glob over its own folder and
+`session_open` over its runs. The task is the method plus the pack.
 
 The method it is given:
 
@@ -121,7 +128,18 @@ The method it is given:
 | `action` | agent | v1: `claude_md.edit` only |
 | `placement` | agent | required: why this has to be in the prompt on every run |
 | `claudeMdEdits` / `claudeMdAppend` | agent | anchored patch only; a full `claudeMd` rewrite is refused; anchors must resolve; must stay within `CLAUDE_MD_BUDGET` |
+| `replaces` | agent | optional: the id of one of its own OPEN suggestions that this finding revises. The old one becomes `superseded` (pointing at the revision) and the revision may also cite its evidence. Only an open finding can be revised |
 | `approval` | **server** | `approvalFor(action)`: `human` in v1 |
+
+**No two open findings on the same text.** A new finding whose anchored edits overlap an open suggestion's
+(same span of the current prompt) is refused with a pointer to revise that one (`replaces`); an identical
+patch is refused naming the open one. Approving one of two overlapping findings would turn the other into
+a conflict, and the reviewer would have to work out which was current.
+
+**`retro_withdraw({ id, reason })`** drops one of the agent's own open suggestions (status `withdrawn`, the
+reason kept as the note), e.g. when today's evidence contradicts it or the prompt moved under it. Both
+are audited (`retro.finding.superseded` / `.withdrawn`) and both update the card of the retro that filed
+the original; a card whose findings were all revised or withdrawn resolves as `superseded`.
 
 A finding stores the patch, the `baseHash` it was written against, the bytes before/after, and a
 **signature** (the outcome bases + denied capabilities of the runs it cites). The signature is what
@@ -168,7 +186,7 @@ only); self-edit queueing; the findings table, card and approve/reject; recurren
 
 **Out of v1, in this order:** `memory.*` findings → `skill.*` (new/edit/remove, routed to the existing
 skill-proposal path) → `automation.*` (routed to `automation_propose`) → a per-agent auto-apply tier
-unlocked by the approve rate → human corrections in chat as a pack signal.
+unlocked by the approve rate (§6) → human corrections in chat as a pack signal.
 
 **Falsifier before enabling on a live tenant:** run retros (`POST /api/retro/run`, `force`) on a
 scrubbed snapshot of northwind for one week of history, then hand-label each finding as useful or noise.
@@ -180,7 +198,43 @@ scrubbed snapshot of northwind for one week of history, then hand-label each fin
 prompt bytes per agent. Retire the Improver, Dreaming's guidance injection, the topic extractor and
 recommendations v1 only after retros have earned it (`insights-revisit.md` Step 6).
 
-## 6. Code map
+## 6. v2: auto-apply, earned per agent
+
+v1 sends every finding to a human because there is no record to trust yet. v2 lets an agent's own
+findings apply without review **once that agent's record earns it**, and takes the privilege back
+automatically. It is not built until v1 has produced that record on a live tenant.
+
+**Why not before.** The prompt is re-read on every run, so it is the highest-blast-radius thing an agent
+can change. The old Insights failed because its auto-applied output got the least scrutiny
+(`insights-revisit.md`). The server checks that a finding cites real sessions, not that its reasoning is
+right; until a human has graded enough of an agent's reasoning, the human is the only check on it. And
+neither size nor deletion makes an edit safe: a wrong deletion of an every-run rule fails silently, and
+small appends are how the prompts bloated.
+
+**Unlock (per agent, computed by the server in `approvalFor`, never declared by the agent):**
+- at least 10 reviewed findings, at least 90% of them approved;
+- no applied finding of that agent currently reading `ongoing` (the cited failure came back);
+- the workspace setting allows it (Settings → Runtime → Nightly retros, off by default).
+
+**Shape still gates every finding, whatever the record.** A finding goes to a human if it is destructive
+(`assessClaudeMdEdit`: deletes >20% or drops a `#` heading), would end over `CLAUDE_MD_BUDGET`, changes
+more than a small delta (threshold set from v1's byte distribution), or is the agent's first edit of a
+section it has never touched. Same rule as the cross-agent lane: maturity predicts intent, not the
+correctness of a transcription.
+
+**Apply, then notify.** An auto-applied finding goes through `applyAgentEdit` like an approved one
+(revision author `retro:<id>`), and the retro card lists it as applied with a one-click revert.
+
+**Automatic stand-down.** A human reverting an auto-applied finding, or one of them reading `ongoing`,
+returns that agent to human review. It re-earns the tier from findings reviewed after the stand-down.
+
+**Measure it.** Recurrence of auto-applied findings vs human-approved ones, per agent and fleet-wide. If
+auto-applied findings come back more often, the tier closes for everyone and the thresholds are revisited.
+
+A retro revising or withdrawing its own unreviewed suggestion was listed here first; it needs no record
+(nothing goes live without approval either way) and shipped in v0.511.0 (§3a, §3c).
+
+## 7. Code map
 
 - `src/edge/retro.ts`: pack, skip rule, `Retro` (tick / runFor / propose / decide / recurrence), the brief.
 - `src/state/db.ts`: the three tables.

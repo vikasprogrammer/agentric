@@ -981,12 +981,13 @@ function migrate(db: Db): void {
       bytes_before INTEGER,
       bytes_after  INTEGER,
       approval     TEXT NOT NULL,               -- human | auto
-      status       TEXT NOT NULL,               -- proposed | applied | rejected | conflict
+      status       TEXT NOT NULL,               -- proposed | applied | rejected | conflict | superseded | withdrawn
       signature    TEXT,                        -- JSON { bases, caps } — what recurrence is counted against
       rev          INTEGER,
       decided_by   TEXT,
       decided_at   INTEGER,
       note         TEXT,
+      replaces     TEXT,                        -- the open finding this one revised (it is now superseded)
       created_at   INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_retro_findings_agent ON retro_findings(agent, created_at DESC);
@@ -1522,6 +1523,8 @@ function migrate(db: Db): void {
   // Which BET this task is work for (src/state/bets.ts). Nullable and inert: a task with no bet behaves
   // exactly as before, and the bet never spawns anything — only its tasks do.
   addColumn(db, 'tasks', 'bet_id', 'TEXT');
+  // A retro finding that revises an earlier, still-unreviewed one (docs/retro-plan.md §3c).
+  addColumn(db, 'retro_findings', 'replaces', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_bet ON tasks(bet_id)');
   // The goal an automation's runs WORK FOR (docs/tasks-plan.md §8d). Every task one of its runs files
   // inherits it, so recurring work lands under the goal it serves without each run naming it. NULL =

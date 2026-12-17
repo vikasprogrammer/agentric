@@ -400,6 +400,10 @@ notify_resumed() {
 RUNTIME_ARGS=()
 [ -n "${CLAUDE_MODEL:-}" ]  && RUNTIME_ARGS+=(--model "$CLAUDE_MODEL")
 [ -n "${CLAUDE_EFFORT:-}" ] && RUNTIME_ARGS+=(--effort "$CLAUDE_EFFORT")
+# Built-in tools this run may not use (a retro run: no shell, no writes, no web, no sub-agents).
+# Must be the `=` form: the flag is variadic, so a separate value lets it swallow the task prompt that
+# follows as more tool names (every word became a "deny rule" and the session started with no task).
+[ -n "${CLAUDE_DISALLOWED_TOOLS:-}" ] && RUNTIME_ARGS+=("--disallowedTools=$CLAUDE_DISALLOWED_TOOLS")
 [ -n "${CLAUDE_MODEL:-}${CLAUDE_EFFORT:-}" ] && \
   dim "tuning: model=${CLAUDE_MODEL:-default} effort=${CLAUDE_EFFORT:-default}"
 

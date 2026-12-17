@@ -1281,7 +1281,10 @@ export interface RetroFinding {
   bytesBefore: number | null
   bytesAfter: number | null
   approval: 'human' | 'auto'
-  status: 'proposed' | 'applied' | 'rejected' | 'conflict'
+  status: 'proposed' | 'applied' | 'rejected' | 'conflict' | 'superseded' | 'withdrawn'
+  /** The open finding this one revised (now `superseded`). */
+  replaces?: string | null
+  note?: string | null
   rev: number | null
   decidedBy: string | null
   decidedAt: number | null

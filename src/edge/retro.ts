@@ -65,9 +65,14 @@ const SYSTEM_AGENTS = new Set(['consolidator', 'improver', 'diagnosis', 'strateg
 
 /** Tools a retro run is offered: reads + `retro_propose`. Context shaping only; the gate governs effects. */
 export const RETRO_TOOLS = [
-  'retro_propose', 'agent_get', 'agent_history', 'session_history', 'session_open',
+  'retro_propose', 'retro_withdraw', 'agent_get', 'agent_history', 'session_history', 'session_open',
   'kb_search', 'kb_read', 'skill_find', 'skill_get', 'report', 'recall', 'remember',
 ];
+
+/** Claude Code built-ins a retro run may not use. It reads (Read/Grep/Glob, `session_open`) and files
+ *  findings; it has no reason to run a shell, write a file, browse, or spawn a sub-agent. A live run on a
+ *  snapshot used Bash to wander into another checkout of its own folder. */
+export const RETRO_DISALLOWED_TOOLS = ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent'];
 
 /** v1 understands one action. The rest are named so the brief and the refusal can point at them. */
 export type RetroAction = 'claude_md.edit';
@@ -103,6 +108,25 @@ export interface PriorFinding {
   recurrence?: Recurrence;
 }
 
+/** A finding of this agent's that nobody has reviewed yet. The retro sees it in full so it can keep it,
+ *  revise it (`retro_propose` with `replaces`) or withdraw it (`retro_withdraw`), never file it twice. */
+export interface OpenFinding {
+  id: string;
+  title: string;
+  reason: string;
+  placement: string | null;
+  evidence: string[];
+  patch: ClaudeMdPatch;
+  bytesBefore: number | null;
+  bytesAfter: number | null;
+  createdAt: number;
+  /** False when the prompt has moved under it and the patch no longer resolves: approving it would conflict. */
+  applies: boolean;
+}
+
+/** Another agent's pending `agent_propose_update` that changes this agent's CLAUDE.md. Read-only here. */
+export interface OpenProposal { id: string; from: string; rationale: string | null; createdAt: number }
+
 export interface RetroPack {
   agent: string;
   since: number;
@@ -117,13 +141,19 @@ export interface RetroPack {
   lessons: Array<{ at: number; text: string }>;
   notes: PackNote[];
   prompt: { chars: number; budget: number; runs30d: number; bytesTimesRuns: number };
+  /** Decided findings (applied/rejected/…), newest first, with recurrence. */
   prior: PriorFinding[];
+  /** This agent's findings still awaiting review. */
+  open: OpenFinding[];
+  /** Other agents' pending proposals to change this agent's CLAUDE.md. */
+  proposals: OpenProposal[];
   /** The only session ids a finding from this retro may cite. */
   sessionIds: string[];
   triggers: string[];
 }
 
-export type FindingStatus = 'proposed' | 'applied' | 'rejected' | 'conflict';
+/** `superseded` = a later retro revised it (`replaces`); `withdrawn` = a later retro dropped it. */
+export type FindingStatus = 'proposed' | 'applied' | 'rejected' | 'conflict' | 'superseded' | 'withdrawn';
 
 export interface Recurrence {
   verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked';
@@ -152,6 +182,8 @@ export interface Finding {
   decidedBy: string | null;
   decidedAt: number | null;
   note: string | null;
+  /** The open finding this one revised, if any. */
+  replaces: string | null;
   createdAt: number;
   day?: string;
   recurrence?: Recurrence;
@@ -177,7 +209,7 @@ interface FindingRow {
   id: string; retro_id: string; agent: string; title: string; reason: string; evidence: string; action: string;
   placement: string | null; payload: string; base_hash: string | null; bytes_before: number | null; bytes_after: number | null;
   approval: string; status: string; signature: string | null; rev: number | null; decided_by: string | null;
-  decided_at: number | null; note: string | null; created_at: number;
+  decided_at: number | null; note: string | null; replaces: string | null; created_at: number;
 }
 
 interface RunRow {
@@ -302,7 +334,13 @@ export function buildPack(os: AgentOS, agent: string, since: number, until: numb
     .all<{ id: string }>(agent, until - 30 * DAY)
     .filter((r) => !skip.has(r.id)).length;
 
-  const prior = listFindings(os, agent, 10).map((f) => ({ id: f.id, title: f.title, status: f.status, decidedAt: f.decidedAt, ...(f.recurrence ? { recurrence: f.recurrence } : {}) }));
+  const findings = listFindings(os, agent, 30);
+  const prior = findings.filter((f) => f.status !== 'proposed').slice(0, 10).map((f) => ({ id: f.id, title: f.title, status: f.status, decidedAt: f.decidedAt, ...(f.recurrence ? { recurrence: f.recurrence } : {}) }));
+  const open = findings.filter((f) => f.status === 'proposed').map((f) => ({
+    id: f.id, title: f.title, reason: f.reason, placement: f.placement, evidence: f.evidence, patch: f.patch,
+    bytesBefore: f.bytesBefore, bytesAfter: f.bytesAfter, createdAt: f.createdAt,
+    applies: resolveClaudeMd(claudeMd, f.patch).ok,
+  }));
 
   const lastRetroAt = db.prepare("SELECT MAX(created_at) AS t FROM retro_runs WHERE agent = ? AND status != 'skipped' AND created_at < ?").get<{ t: number | null }>(agent, until)?.t ?? null;
   const pack: RetroPack = {
@@ -312,7 +350,8 @@ export function buildPack(os: AgentOS, agent: string, since: number, until: numb
     rejections: rejectionsOn(os, runIds),
     lessons, notes,
     prompt: { chars: claudeMd.length, budget: CLAUDE_MD_BUDGET, runs30d, bytesTimesRuns: claudeMd.length * runs30d },
-    prior,
+    prior, open,
+    proposals: openProposalsFor(os, agent),
     // Every run in the window is citable, not just the shown ones: a finding about a success pattern
     // (or a prune) may legitimately point at a run that didn't fail.
     sessionIds: runIds,
@@ -344,15 +383,38 @@ export function triggersOf(p: RetroPack): string[] {
 }
 
 export function skipReason(p: RetroPack): string | null {
-  // Backpressure: findings nobody has reviewed yet. Another retro would propose against a prompt those
-  // findings are about to change, and pile a second card on the first. (Live dry run: an agent failing
-  // every day would otherwise get a retro every night whether or not anyone reads them.)
-  const waiting = p.prior.filter((f) => f.status === 'proposed').length;
-  if (waiting) return `${waiting} finding${waiting === 1 ? '' : 's'} from an earlier retro still await${waiting === 1 ? 's' : ''} review`;
+  // Backpressure: a full queue of unreviewed findings. Below that, open findings don't stop a retro: it sees
+  // them in full and keeps, revises or withdraws them rather than piling on. At the cap there is nothing it
+  // could add, and a retro every night nobody reads is spend with no reader. (Live dry run: an agent
+  // failing every day would otherwise get a retro every night whether or not anyone reviews them.)
+  if (p.open.length >= MAX_FINDINGS) return `${p.open.length} findings from earlier retros still await review`;
   if (p.triggers.length) return null;
   if (!p.counts.scorable) return 'no scorable conversations in the window';
   return `quiet day: ${p.counts.success}/${p.counts.scorable} succeeded, no friction, nothing queued`;
 }
+
+/** Other agents' open `agent.update.proposed` cards that change this agent's CLAUDE.md. */
+function openProposalsFor(os: AgentOS, agent: string): OpenProposal[] {
+  return os.db
+    .prepare("SELECT id, agent, args, created_at FROM messages WHERE type = 'agent.update.proposed' AND status = 'open' ORDER BY created_at DESC LIMIT 20")
+    .all<{ id: string; agent: string; args: string | null; created_at: number }>()
+    .map((r) => ({ r, a: json<Record<string, unknown>>(r.args, {}) }))
+    .filter(({ a }) => String(a.target ?? '') === agent && ('claudeMd' in ((a.fields as object) ?? {}) || !!a.patch))
+    .map(({ r, a }) => ({ id: r.id, from: r.agent, rationale: a.rationale ? String(a.rationale) : null, createdAt: r.created_at }));
+}
+
+/** Where each anchored edit lands in `text`, as [start, end) ranges. Appends land nowhere in particular. */
+function editRanges(text: string, patch: ClaudeMdPatch): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const e of patch.claudeMdEdits ?? []) {
+    const at = e.oldString ? text.indexOf(e.oldString) : -1;
+    if (at >= 0) out.push([at, at + e.oldString.length]);
+  }
+  return out;
+}
+
+const overlaps = (a: Array<[number, number]>, b: Array<[number, number]>): boolean =>
+  a.some(([s1, e1]) => b.some(([s2, e2]) => s1 < e2 && s2 < e1));
 
 // ── findings: read side + recurrence ───────────────────────────────────────────────────────────────
 
@@ -362,7 +424,7 @@ function toFinding(r: FindingRow): Finding {
     evidence: json<string[]>(r.evidence, []), action: r.action as RetroAction, placement: r.placement,
     patch: json<ClaudeMdPatch>(r.payload, {}), baseHash: r.base_hash, bytesBefore: r.bytes_before, bytesAfter: r.bytes_after,
     approval: r.approval as Approval, status: r.status as FindingStatus, rev: r.rev, decidedBy: r.decided_by,
-    decidedAt: r.decided_at, note: r.note, createdAt: r.created_at,
+    decidedAt: r.decided_at, note: r.note, replaces: r.replaces ?? null, createdAt: r.created_at,
   };
 }
 
@@ -431,10 +493,16 @@ export function buildTask(p: RetroPack, day: string): string {
   L.push('   are findings in this version; name the others in your `report` instead.');
   L.push('4. **Consider at least one deletion.** Look for a rule your own evidence contradicts, a stale number, a duplicated');
   L.push('   section, or a dated incident story where a one-line rule would do. A smaller, sharper prompt is a good outcome.');
-  L.push(`5. **File each change with \`retro_propose\`** (at most ${MAX_FINDINGS}). Read your prompt first with \`agent_get\`, and express the`);
+  if (p.open.length) {
+    L.push('5. **Settle your open suggestions first** (listed under Evidence; a human has not reviewed them yet). For each: keep it');
+    L.push('   (do nothing), revise it (`retro_propose` with `replaces: <its id>`, which takes its place on the review card), or');
+    L.push('   withdraw it (`retro_withdraw`) when today\'s evidence contradicts it or it no longer applies. Never file the same');
+    L.push('   change again as a new finding: a new finding that touches the same text as an open one is refused.');
+  }
+  L.push(`${p.open.length ? 6 : 5}. **File each change with \`retro_propose\`** (at most ${MAX_FINDINGS}). Read your prompt first with \`agent_get\`, and express the`);
   L.push('   change as an anchored patch (`claudeMdEdits` with an exact, unique `oldString`, or `claudeMdAppend`). Cite the');
   L.push('   session ids that show the problem in `evidence`. Zero findings is a fine answer when nothing needs to change.');
-  L.push('6. **Finish with `report`**: what you looked at, what you proposed, and any memory/skill/KB/automation change you');
+  L.push(`${p.open.length ? 7 : 6}. **Finish with \`report\`**: what you looked at, what you proposed, and any memory/skill/KB/automation change you`);
   L.push('   think is warranted but could not file.');
   L.push('');
   L.push('## Evidence');
@@ -470,6 +538,23 @@ export function buildTask(p: RetroPack, day: string): string {
   const pct = Math.round((p.prompt.chars / p.prompt.budget) * 100);
   L.push(`**Your prompt:** ${p.prompt.chars.toLocaleString('en-US')} chars (${pct}% of the ${p.prompt.budget.toLocaleString('en-US')} budget), re-read on each of your ${p.prompt.runs30d} runs in the last 30 days.`);
   L.push('');
+  if (p.open.length) {
+    L.push(`**Your open suggestions** (${p.open.length}, not yet reviewed; settle these first):`);
+    for (const f of p.open) {
+      const d = (f.bytesAfter ?? 0) - (f.bytesBefore ?? 0);
+      L.push(`- \`${f.id}\` "${f.title}" (filed ${fmtTs(f.createdAt)}, ${d >= 0 ? '+' : ''}${d} chars${f.applies ? '' : '; NO LONGER APPLIES: your prompt changed under it, so revise or withdraw it'})`);
+      L.push(`  reason: ${clip(f.reason, 500).replace(/\n+/g, ' ')}`);
+      L.push(`  evidence: ${f.evidence.join(', ')}`);
+      for (const e of f.patch.claudeMdEdits ?? []) L.push(`  replace: ${JSON.stringify(clip(e.oldString, 300))} → ${JSON.stringify(clip(e.newString, 400))}`);
+      if (f.patch.claudeMdAppend) L.push(`  append: ${JSON.stringify(clip(f.patch.claudeMdAppend, 400))}`);
+    }
+    L.push('');
+  }
+  if (p.proposals.length) {
+    L.push('**Other agents have proposed changes to your prompt** (a human reviews those separately; don\'t duplicate them):');
+    for (const pr of p.proposals) L.push(`- from ${pr.from}, ${fmtTs(pr.createdAt)}${pr.rationale ? `: ${clip(pr.rationale, 300).replace(/\n+/g, ' ')}` : ''}`);
+    L.push('');
+  }
   if (p.prior.length) {
     L.push('**Your earlier findings:**');
     for (const f of p.prior) {
@@ -478,7 +563,7 @@ export function buildTask(p: RetroPack, day: string): string {
     }
     L.push('');
   }
-  L.push('Only the session ids above (and other runs from this window) may be cited as evidence.');
+  L.push('Only the session ids above (and other runs from this window) may be cited as evidence. A revision may also cite the evidence of the finding it replaces.');
   return L.join('\n');
 }
 
@@ -601,8 +686,13 @@ export class Retro {
     if (!placement) return refuse('placement is required: why this belongs in CLAUDE.md (re-read on every run) rather than a skill, the KB or memory');
     const evidence = Array.isArray(body.evidence) ? [...new Set(body.evidence.map((x) => String(x).trim()).filter(Boolean))] : [];
     if (!evidence.length) return refuse('evidence is required: the session ids (from your retro evidence) that show the problem');
+    const replacesId = body.replaces ? String(body.replaces).trim() : '';
+    const replaced = replacesId ? this.os.db.prepare('SELECT * FROM retro_findings WHERE id = ? AND agent = ?').get<FindingRow>(replacesId, agent) : undefined;
+    if (replacesId && !replaced) return refuse(`no finding ${replacesId} of yours to replace`);
+    if (replaced && replaced.status !== 'proposed') return refuse(`finding ${replacesId} is already ${replaced.status}; only an open finding can be revised`);
     const pack = json<RetroPack>(run.pack, { sessionIds: [] } as unknown as RetroPack);
-    const citable = new Set(pack.sessionIds);
+    // A revision may keep citing the runs that justified the finding it replaces.
+    const citable = new Set([...pack.sessionIds, ...(replaced ? json<string[]>(replaced.evidence, []) : [])]);
     const bad = evidence.filter((id) => !citable.has(id));
     if (bad.length) return refuse(`these ids are not runs from this retro's window: ${bad.slice(0, 5).join(', ')}. Cite session ids listed in your evidence (or other runs of yours from the same window).`);
     if (body.claudeMd !== undefined) return refuse('a full CLAUDE.md rewrite cannot be a finding; express the change as claudeMdEdits (exact, unique oldString → newString) or claudeMdAppend');
@@ -626,8 +716,17 @@ export class Retro {
     if (size.over) return refuse(size.error ?? 'over the CLAUDE.md budget');
     const risk = assessClaudeMdEdit(current, resolved.text);
 
-    const existing = this.os.db.prepare("SELECT retro_id, payload, status FROM retro_findings WHERE agent = ? AND status = 'proposed'").all<{ retro_id: string; payload: string; status: string }>(agent);
-    if (existing.some((f) => f.payload === JSON.stringify(patch))) return refuse('an identical change is already awaiting review');
+    const existing = this.os.db
+      .prepare("SELECT id, retro_id, title, payload FROM retro_findings WHERE agent = ? AND status = 'proposed'")
+      .all<{ id: string; retro_id: string; title: string; payload: string }>(agent)
+      .filter((f) => f.id !== replacesId);
+    const same = existing.find((f) => f.payload === JSON.stringify(patch));
+    if (same) return refuse(`an identical change is already awaiting review: "${same.title}" (${same.id})`);
+    // Two open findings rewriting the same text: approving one makes the other conflict, and the reviewer
+    // has to work out which is current. Revise the open one instead.
+    const mine = editRanges(current, patch);
+    const clash = existing.find((f) => overlaps(mine, editRanges(current, json<ClaudeMdPatch>(f.payload, {}))));
+    if (clash) return refuse(`this change touches the same text as your open finding "${clash.title}" (${clash.id}). Revise that one instead: pass replaces: "${clash.id}"`);
     if (existing.filter((f) => f.retro_id === run.id).length >= MAX_FINDINGS) return refuse(`a retro files at most ${MAX_FINDINGS} findings; keep the ones that matter most`);
 
     // What recurrence will be counted against: the failure bases + denied capabilities of the cited runs.
@@ -638,15 +737,37 @@ export class Retro {
     const approval = approvalFor('claude_md.edit');
     const id = newId('retroFinding');
     this.os.db
-      .prepare('INSERT INTO retro_findings (id, retro_id, agent, title, reason, evidence, action, placement, payload, base_hash, bytes_before, bytes_after, approval, status, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, run.id, agent, title, clip(reason, 4000), JSON.stringify(evidence), 'claude_md.edit', clip(placement, 1000), JSON.stringify(patch), contentHash(current), risk.bytesBefore, risk.bytesAfter, approval, 'proposed', JSON.stringify({ bases, caps }), Date.now());
+      .prepare('INSERT INTO retro_findings (id, retro_id, agent, title, reason, evidence, action, placement, payload, base_hash, bytes_before, bytes_after, approval, status, signature, replaces, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, run.id, agent, title, clip(reason, 4000), JSON.stringify(evidence), 'claude_md.edit', clip(placement, 1000), JSON.stringify(patch), contentHash(current), risk.bytesBefore, risk.bytesAfter, approval, 'proposed', JSON.stringify({ bases, caps }), replaced?.id ?? null, Date.now());
+    if (replaced) {
+      this.os.db.prepare("UPDATE retro_findings SET status = 'superseded', decided_by = ?, decided_at = ?, note = ? WHERE id = ? AND status = 'proposed'").run(`retro:${run.id}`, Date.now(), `revised by ${id}`, replaced.id);
+      this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.finding.superseded', data: { agent, retroId: run.id, findingId: replaced.id, by: id } });
+      if (replaced.retro_id !== run.id) this.refreshCard(replaced.retro_id);
+    }
     this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.finding.proposed', data: { agent, retroId: run.id, findingId: id, title, approval, bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter, destructive: risk.destructive, evidence: evidence.length } });
     this.refreshCard(run.id);
     const delta = risk.bytesAfter - risk.bytesBefore;
     return {
       ok: true, id, outcome: 'proposed', approval, bytesBefore: risk.bytesBefore, bytesAfter: risk.bytesAfter,
-      message: `Filed finding "${title}". NOTHING has changed: a human reviews it before it touches your prompt (CLAUDE.md would go ${risk.bytesBefore} → ${risk.bytesAfter} chars, ${delta >= 0 ? '+' : ''}${delta}).${risk.destructive ? ` Note: ${risk.reason}; the reviewer will see that.` : ''}`,
+      message: `${replaced ? `Revised "${replaced.title}" as` : 'Filed finding'} "${title}". NOTHING has changed: a human reviews it before it touches your prompt (CLAUDE.md would go ${risk.bytesBefore} → ${risk.bytesAfter} chars, ${delta >= 0 ? '+' : ''}${delta}).${risk.destructive ? ` Note: ${risk.reason}; the reviewer will see that.` : ''}`,
     };
+  }
+
+  /** `retro_withdraw`: drop one of this agent's own unreviewed findings, with the reason. */
+  withdraw(sessionId: string, agent: string, body: Record<string, unknown>): { ok: boolean; error?: string; message?: string } {
+    const run = this.retroOfSession(sessionId);
+    if (!run) return { ok: false, error: 'retro_withdraw only works inside a retro run' };
+    if (run.agent !== agent) return { ok: false, error: 'this retro belongs to another agent' };
+    const id = String(body.id ?? '').trim();
+    const reason = String(body.reason ?? '').trim();
+    if (!reason) return { ok: false, error: 'reason is required: what makes this finding wrong or unnecessary now' };
+    const f = this.os.db.prepare('SELECT * FROM retro_findings WHERE id = ? AND agent = ?').get<FindingRow>(id, agent);
+    if (!f) return { ok: false, error: `no finding ${id} of yours` };
+    if (f.status !== 'proposed') return { ok: false, error: `finding ${id} is already ${f.status}; only an open finding can be withdrawn` };
+    this.os.db.prepare("UPDATE retro_findings SET status = 'withdrawn', decided_by = ?, decided_at = ?, note = ? WHERE id = ? AND status = 'proposed'").run(`retro:${run.id}`, Date.now(), clip(reason, 1000), id);
+    this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.finding.withdrawn', data: { agent, retroId: run.id, findingId: id, reason: clip(reason, 300) } });
+    this.refreshCard(f.retro_id);
+    return { ok: true, message: `Withdrew "${f.title}". It leaves the review card; nothing about your prompt changed.` };
   }
 
   /** Post the retro's Inbox card on its first finding; afterwards keep it in step (count, titles, resolved). */
@@ -656,13 +777,19 @@ export class Retro {
     const findings = this.os.db.prepare('SELECT title, status FROM retro_findings WHERE retro_id = ? ORDER BY created_at ASC').all<{ title: string; status: string }>(retroId);
     if (!findings.length) return;
     const pending = findings.filter((f) => f.status === 'proposed').length;
+    const reviewed = findings.filter((f) => f.status !== 'superseded' && f.status !== 'withdrawn').length;
     const title = pending
       ? `${run.agent} proposes ${pending} change${pending === 1 ? '' : 's'} to itself`
-      : `${run.agent}'s retro: all ${findings.length} finding${findings.length === 1 ? '' : 's'} reviewed`;
-    const mark: Record<string, string> = { proposed: '•', applied: '✓', rejected: '✗', conflict: '⚠' };
+      : reviewed
+        ? `${run.agent}'s retro: all ${reviewed} finding${reviewed === 1 ? '' : 's'} reviewed`
+        : `${run.agent}'s retro: its findings were revised or withdrawn by a later retro`;
+    const mark: Record<string, string> = { proposed: '•', applied: '✓', rejected: '✗', conflict: '⚠', superseded: '↻', withdrawn: '–' };
     const body = `From its retro for ${run.day} (${run.reason ?? ''}).\n\n${findings.map((f) => `${mark[f.status] ?? '•'} ${f.title}`).join('\n')}\n\nReview each on the agent's page: nothing changes until someone approves it.`;
     const args = { retroId, agent: run.agent, day: run.day, pending, total: findings.length };
-    const status = pending ? 'open' : findings.some((f) => f.status === 'applied') ? 'approved' : 'rejected';
+    const status = pending ? 'open'
+      : findings.some((f) => f.status === 'applied') ? 'approved'
+      : findings.some((f) => f.status === 'rejected' || f.status === 'conflict') ? 'rejected'
+      : 'superseded'; // every finding was revised or withdrawn by a later retro: nothing left to review here
     if (!run.card_id) {
       const cardId = this.tm.postRetroCard({ sessionId: run.session_id ?? `retro:${retroId}`, agent: run.agent, title, body, args });
       this.os.db.prepare('UPDATE retro_runs SET card_id = ? WHERE id = ?').run(cardId, retroId);
@@ -717,7 +844,7 @@ export class Retro {
   runs(agent: string, limit = 14): RetroRunRow[] {
     this.settle();
     return this.os.db
-      .prepare('SELECT r.*, (SELECT COUNT(*) FROM retro_findings f WHERE f.retro_id = r.id) AS findings FROM retro_runs r WHERE r.agent = ? ORDER BY r.created_at DESC LIMIT ?')
+      .prepare("SELECT r.*, (SELECT COUNT(*) FROM retro_findings f WHERE f.retro_id = r.id AND f.status NOT IN ('superseded', 'withdrawn')) AS findings FROM retro_runs r WHERE r.agent = ? ORDER BY r.created_at DESC LIMIT ?")
       .all<RunRow & { findings: number }>(agent, limit)
       .map((r) => ({ id: r.id, agent: r.agent, day: r.day, since: r.since, until: r.until, status: r.status as RetroRunRow['status'], reason: r.reason, sessionId: r.session_id, cardId: r.card_id, findings: r.findings, createdAt: r.created_at }));
   }

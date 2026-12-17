@@ -36,7 +36,7 @@ import { unwrapComposioEnvelope } from './capabilities/composio-envelope';
 import { parseAuthStub, authStubDenial, authStubRemedy, type AuthStub } from './connectors/mcp-auth-stub';
 import { briefFor } from './governance/briefer';
 import { ReliabilityMonitor } from './edge/reliability';
-import { RETRO_TOOLS } from './edge/retro';
+import { RETRO_DISALLOWED_TOOLS, RETRO_TOOLS } from './edge/retro';
 import { ConnectWatches, SessionNotices, composeConnectionNotice, type ConnectWatch, type NamespaceAccounts } from './edge/connection-notice';
 import { DriftMonitor, DriftJudgement, buildDriftInput, judgeDriftConfirmed, driftNote, driftEscalationBody, askGist } from './edge/drift';
 import { resolveLlm } from './edge/llm';
@@ -3985,30 +3985,36 @@ export class TerminalManager {
     // (a fork's first run resumes nothing), and the launcher checks RESUME before FORK_FROM, so a later
     // reattach — which sets RESUME=1 from the persisted env — resumes THIS branch instead of re-forking.
     if (o.forkFrom) env.FORK_FROM = o.forkFrom;
-    // The agent's opt-in shell secrets (vault keys → shell env vars, e.g. GH_TOKEN for `gh`).
-    this.injectShellSecrets(env, o.agent, manifest, o.id);
-    // Secrets ASSIGNED to this agent from the Secrets page — the inverse view of `shellSecrets`,
-    // granted centrally rather than declared in the manifest. Same env-var injection, additive.
-    this.injectAssignedSecrets(env, o.agent, o.id);
-    // Company-bot git baseline: when the App is configured, fill GH_TOKEN with a short-lived, org-scoped
-    // installation token so EVERY session can push — no per-agent PAT needed. Only fills the gap: an
-    // explicit agent GH_TOKEN (shellSecret/assigned) still wins, and a connected member overrides below.
-    this.injectGithubBaseline(env, o.agent, o.id);
-    // Per-member git: if THIS run's run-as human has linked their own GitHub account, their token
-    // OVERRIDES the bot/agent GH_TOKEN — so git push / gh pr are authored as the actual person.
-    const asMember = this.injectMemberGithub(env, o.agent, o.actingMember, o.id);
-    // …and keep it CURRENT for the life of the run: `gh` and `git` fetch the member's token from the server
-    // on each call instead of trusting the copy baked into the env at launch (see installLiveGithub).
-    const liveGithub = this.installLiveGithub(env, o.agent, o.actingMember, o.id);
-    // Whatever set GH_TOKEN above (member token or agent bot), teach plain `git` to use it too — `gh`
-    // reads GH_TOKEN natively but `git push` over HTTPS does not, so without this only half the toolchain
-    // authenticates. A github.com-scoped credential helper closes that gap. On a bot run whose App spans
-    // several orgs the helper also resolves per REPO, since one bot token only covers one org — but never
-    // on a member run, where doing so would re-author that human's commits as the bot.
-    this.configureGitCredentials(env, { multiOrg: !asMember && !liveGithub && !!env.AOS_GH_ORGS, live: liveGithub });
-    // Phase 2c: granted Host connections' SSH keys → a session ssh_config + ssh/scp PATH shim, so the
-    // agent's plain `ssh` authenticates to a host without ever handling the key. (Local-lane only.)
-    this.injectHostCredentials(env, o.agent, o.actingMember, o.id);
+    // A retro run reviews the agent's own work; it gets none of the agent's credentials (no shell secrets,
+    // no GitHub token, no host keys). Its MCP config is cut down the same way (buildMcpConfigJson).
+    const retroRun = (this.sessionProvenance(o.id) ?? '').startsWith('retro:');
+    if (retroRun) env.CLAUDE_DISALLOWED_TOOLS = RETRO_DISALLOWED_TOOLS.join(',');
+    if (!retroRun) {
+      // The agent's opt-in shell secrets (vault keys → shell env vars, e.g. GH_TOKEN for `gh`).
+      this.injectShellSecrets(env, o.agent, manifest, o.id);
+      // Secrets ASSIGNED to this agent from the Secrets page — the inverse view of `shellSecrets`,
+      // granted centrally rather than declared in the manifest. Same env-var injection, additive.
+      this.injectAssignedSecrets(env, o.agent, o.id);
+      // Company-bot git baseline: when the App is configured, fill GH_TOKEN with a short-lived, org-scoped
+      // installation token so EVERY session can push — no per-agent PAT needed. Only fills the gap: an
+      // explicit agent GH_TOKEN (shellSecret/assigned) still wins, and a connected member overrides below.
+      this.injectGithubBaseline(env, o.agent, o.id);
+      // Per-member git: if THIS run's run-as human has linked their own GitHub account, their token
+      // OVERRIDES the bot/agent GH_TOKEN — so git push / gh pr are authored as the actual person.
+      const asMember = this.injectMemberGithub(env, o.agent, o.actingMember, o.id);
+      // …and keep it CURRENT for the life of the run: `gh` and `git` fetch the member's token from the server
+      // on each call instead of trusting the copy baked into the env at launch (see installLiveGithub).
+      const liveGithub = this.installLiveGithub(env, o.agent, o.actingMember, o.id);
+      // Whatever set GH_TOKEN above (member token or agent bot), teach plain `git` to use it too — `gh`
+      // reads GH_TOKEN natively but `git push` over HTTPS does not, so without this only half the toolchain
+      // authenticates. A github.com-scoped credential helper closes that gap. On a bot run whose App spans
+      // several orgs the helper also resolves per REPO, since one bot token only covers one org — but never
+      // on a member run, where doing so would re-author that human's commits as the bot.
+      this.configureGitCredentials(env, { multiOrg: !asMember && !liveGithub && !!env.AOS_GH_ORGS, live: liveGithub });
+      // Phase 2c: granted Host connections' SSH keys → a session ssh_config + ssh/scp PATH shim, so the
+      // agent's plain `ssh` authenticates to a host without ever handling the key. (Local-lane only.)
+      this.injectHostCredentials(env, o.agent, o.actingMember, o.id);
+    }
     // Follow-ups that arrived while this launch was in flight. Taken HERE, in the synchronous tail — from
     // this line to `spawn` nothing awaits, and the `.finally` that clears `launching` runs as a microtask
     // before any new socket event — so no message can land between the fold and the pane existing.
@@ -6550,7 +6556,12 @@ export class TerminalManager {
     // `actingMember` is the identity the session runs AS (runAs ?? the spawning member). Undefined for a
     // pure automation/system spawn → org + shared connectors only, never a person's private credentials.
     const memberId = actingMember;
-    const config = this.os.connectors.mcpConfig(memberId);
+    // A retro run (docs/retro-plan.md) reviews the agent's own work and proposes edits to its prompt. It
+    // has no business reaching the world: no connectors, no Composio, no egress/media tools, only the OS's
+    // own tool server below. The tool allowlist can't do this on its own: it narrows the agentos server's
+    // offer, not the other MCP servers, and the conditional egress tools sit outside it.
+    const retroRun = (this.sessionProvenance(sessionId) ?? '').startsWith('retro:');
+    const config = retroRun ? { mcpServers: {} as ReturnType<typeof this.os.connectors.mcpConfig>['mcpServers'] } : this.os.connectors.mcpConfig(memberId);
 
     // Connector→vault: any env/header value written as `secret:KEY` (or `secret:PRINCIPAL/KEY`) is a
     // reference, not a literal. Resolve it to the real credential from the encrypted vault HERE, at
@@ -6563,7 +6574,7 @@ export class TerminalManager {
     // rows. When a key is set we mint a fresh Tool Router session for each relevant identity and layer
     // it on. The minted URL still needs the key on the connection (x-api-key) or claude gets 401 and
     // sees zero tools (verified against the live endpoint). A mint failure just drops that one — audited.
-    const apiKey = this.os.settings.composioApiKey();
+    const apiKey = retroRun ? undefined : this.os.settings.composioApiKey();
     if (apiKey) {
       // `composio` → the running member's OWN connected apps (their email as user_id); `composio-company`
       // → apps connected under the shared service entity, usable by every agent. Automation/system spawns
@@ -6599,7 +6610,6 @@ export class TerminalManager {
     // + list_capabilities/policy_check (policy preview).
     // A retro run (docs/retro-plan.md) gets its own narrowed offer and the `retro_propose` tool. Like the
     // per-agent allowlist, this is context shaping only: the gate still governs every effect.
-    const retroRun = (this.sessionProvenance(sessionId) ?? '').startsWith('retro:');
     const toolAllow = retroRun ? RETRO_TOOLS.join(',') : this.os.agents.get(agent)?.tools?.join(',') || undefined;
     // Multi-org GitHub: the `gh` escape hatch, and the org names the tool needs to describe itself.
     // Same guard as the git credential helper — a linked member's identity is never displaced by the bot.
@@ -6637,21 +6647,21 @@ export class TerminalManager {
         // still what governs whether an effect may happen. Unset ⇒ the full always-on set.
         ...(toolAllow ? { AOS_TOOLS: toolAllow } : {}),
         ...(retroRun ? { RETRO: '1' } : {}),
-        ...(this.os.settings.slackConfigured() ? { SLACK_EGRESS: '1' } : {}),
-        ...(this.os.settings.discordConfigured() ? { DISCORD_EGRESS: '1' } : {}),
+        ...(!retroRun && this.os.settings.slackConfigured() ? { SLACK_EGRESS: '1' } : {}),
+        ...(!retroRun && this.os.settings.discordConfigured() ? { DISCORD_EGRESS: '1' } : {}),
         // IMAGE_GEN: '1' exposes `image_generate` when a backend key (OpenRouter/Atlas) is configured.
-        ...(this.os.settings.imageGenConfigured() ? { IMAGE_GEN: '1' } : {}),
+        ...(!retroRun && this.os.settings.imageGenConfigured() ? { IMAGE_GEN: '1' } : {}),
         // VIDEO_GEN: '1' exposes `video_generate` when a video backend key (fal/Atlas) is configured.
-        ...(this.os.settings.videoGenConfigured() ? { VIDEO_GEN: '1' } : {}),
+        ...(!retroRun && this.os.settings.videoGenConfigured() ? { VIDEO_GEN: '1' } : {}),
         // VIDEO_UNDERSTAND: '1' exposes `video_understand` (video→text) — needs Atlas (its multimodal LLMs).
-        ...(this.os.settings.atlasKey() ? { VIDEO_UNDERSTAND: '1' } : {}),
+        ...(!retroRun && this.os.settings.atlasKey() ? { VIDEO_UNDERSTAND: '1' } : {}),
         // GH_ORG_TOKEN: '1' exposes `github_token` — ONLY when the App spans several orgs AND this run is
         // on the bot lane. `git` already resolves per repo through the session's credential helper, but
         // `gh` reads GH_TOKEN and ignores credential helpers, so it stays on the primary org; this tool is
         // its way out. Withheld from a run acting as a human who linked their own GitHub (their token
         // already spans their orgs, and a bot token would re-author their work) and from single-org
         // tenants, who would only pay for a schema they can never use.
-        ...ghOrgToken,
+        ...(retroRun ? {} : ghOrgToken),
       },
     };
     return JSON.stringify(config, null, 2);

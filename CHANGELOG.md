@@ -8,6 +8,14 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.511.0] - 2026-12-17
+
+### Added
+- **A retro sees the suggestions it already has open, and settles them before filing new ones.** Before, any unreviewed finding skipped the agent's next retro, so a suggestion could never be refined when a new day's evidence came in. Now each retro's pack carries every open suggestion in full: the id, reason, evidence and the patch, plus whether it still applies to the current prompt. It also lists other agents' pending proposals to change this agent's prompt. The brief asks the retro to keep, revise or withdraw each open suggestion first. `retro_propose` takes `replaces: <id>` to revise one (the old one becomes `superseded` and the revision may cite its evidence), and the new `retro_withdraw` drops one with a reason. A new finding that touches the same text as an open one is refused with that hint, since approving one would turn the other into a conflict. Only a full queue (5 open) still skips a retro. Audited `retro.finding.superseded` / `retro.finding.withdrawn`; pinned in `scripts/retro-test.cjs` (57 checks).
+  **For admins:** A retro now refines or withdraws its own earlier suggestions instead of piling new ones on top, so the agent page shows only the current version of each.
+
+### Fixed
+- **A retro run reaches nothing outside the OS.** Running real retros on a snapshot showed the run still had everything an ordinary run of that agent has. It got the agent's connectors and Composio servers, plus the Slack/Discord egress and media tools, which sit outside the tool allowlist. Its shell also held the agent's secrets and GitHub token, and it used Bash to read a different checkout of its own folder. A `retro:` run now gets only the OS's own tool server, with no egress or media flags and no shell secrets, GitHub token or host keys. Claude Code's Bash, Write, Edit, web and sub-agent tools are withheld (`--disallowedTools=…`, a new `CLAUDE_DISALLOWED_TOOLS` launcher input; it must be the `=` form, because the flag is variadic and a separate value swallowed the task prompt as more tool names, so the session started with no task). It keeps Read/Grep/Glob and `session_open`. Pinned in `scripts/retro-test.cjs`.
 ## [0.510.2] - 2026-12-17
 
 ### Fixed
