@@ -165,59 +165,44 @@ check('the agent is told to stop and ask when the acting account is wrong', /sto
 aos.settings.setComposioApiKey('', 'owner@testco');
 check('a workspace with no Composio key gets no section', !/whose account you are about to act as/i.test(tm.buildCompanyMd('some-agent', owner.id, false, '')));
 
-// ── 7. the expiry card: one line per app, honest grammar, and it clears itself ───────────────────
-// A card that outlives its condition is worse than no card — it sits in NEEDS YOU claiming an app is
-// unavailable after the human has already fixed it, and a review card has no reject path, so there is
-// no way to make it go away. That happened live the afternoon this shipped.
+// ── 7. an expired connection is audited, never carded (v0.510.1) ─────────────────────────────────
+// It used to post a `connection.expired` card into NEEDS YOU. That column is for things an agent is
+// blocked on; a dead connection is a standing condition, surfaced on Connections (expired badge +
+// Reconnect) and in the audit trail instead. The owner asked for the card gone.
 const ENTITY = `service:${aos.tenant}`;
 const openCards = () => aos.db.prepare("SELECT id, title, body, args FROM messages WHERE type = 'connection.expired' AND status = 'open'").all();
+const expiredAudits = () => aos.db.prepare("SELECT data FROM audit_events WHERE type = 'connector.expired'").all();
 
-// Two expired accounts of the SAME app, plus one that has already been reconnected.
 aos.composioIdentities.upsert([
   { id: 'x1', userId: ENTITY, toolkit: 'google_search_console', account: 'a@x.io', status: 'EXPIRED' },
-  { id: 'x2', userId: ENTITY, toolkit: 'google_search_console', account: 'a@x.io', status: 'EXPIRED' },
   { id: 'x3', userId: ENTITY, toolkit: 'clickup', status: 'EXPIRED' },
   { id: 'x4', userId: ENTITY, toolkit: 'clickup', status: 'ACTIVE' },
 ]);
-tm.notifyExpiredConnections(ENTITY);
-let cards = openCards();
-check('one card is posted', cards.length === 1);
-check('two expired accounts of one app are ONE line, not two', (cards[0].body.match(/google_search_console/g) || []).length === 1);
-check('a reconnected app raises nothing — it is housekeeping, not news', !/clickup/.test(cards[0].body + cards[0].title));
-check('the title names only what is actually unavailable', cards[0].title === 'Connection expired — google_search_console unavailable');
-check('the body reads as English', /^The company Composio connection has expired, and nothing else is connected for this app/.test(cards[0].body));
-check('…and says it will clear itself', /clears itself/.test(cards[0].body));
-check('a personal shelf says "Your"', (() => {
-  aos.composioIdentities.upsert([{ id: 'y1', userId: owner.email, toolkit: 'linear', status: 'EXPIRED' }]);
-  tm.notifyExpiredConnections(owner.email, owner.id);
-  const mine = openCards().find((c) => JSON.parse(c.args).entity === owner.email);
-  return mine && /^Your Composio connection has expired/.test(mine.body);
-})());
-
-// The same connections are still expired → the card must stand.
-tm.reconcileExpiredCards(ENTITY);
-check('the card stands while the app is still expired', openCards().some((c) => JSON.parse(c.args).entity === ENTITY));
-// The human reconnects it (or deletes it — either way nothing is expired any more).
-aos.composioIdentities.upsert([
-  { id: 'x1', userId: ENTITY, toolkit: 'google_search_console', account: 'a@x.io', status: 'ACTIVE' },
-  { id: 'x2', userId: ENTITY, toolkit: 'google_search_console', account: 'a@x.io', status: 'ACTIVE' },
-]);
-check('the card closes itself once nothing is expired', tm.reconcileExpiredCards(ENTITY) === 1 && !openCards().some((c) => JSON.parse(c.args).entity === ENTITY));
-check('…and another shelf\'s card is left alone', openCards().some((c) => JSON.parse(c.args).entity === owner.email));
-// Deleting the connection outright (the live case: the rows were pruned, not reconnected) also clears it.
-aos.composioIdentities.pruneEntity(owner.email, new Set());
-check('deleting the expired connection clears its card too', tm.reconcileExpiredCards(owner.email) === 1 && openCards().length === 0);
-
-// ── 8. the card is Inbox-only — no Slack/Discord DM ─────────────────────────────────────────────
-// Every other review card is an agent BLOCKED on a human, so interrupting them is the point. An expired
-// connection is a standing condition nobody is waiting on, and it self-heals — a DM for it is pure noise
-// on top of chat that is already noisy enough to bury the cards people must answer.
 let dms = 0;
 tm.setReviewNotifier(() => { dms++; });
-aos.composioIdentities.upsert([{ id: 'z1', userId: ENTITY, toolkit: 'notion', status: 'EXPIRED' }]);
+const auditsBefore = expiredAudits().length;
 tm.notifyExpiredConnections(ENTITY);
-check('an expired-connection card lands in the Inbox', openCards().some((c) => /notion/.test(c.title)));
-check('…and sends no Slack/Discord DM', dms === 0);
+check('an expired connection posts NO Inbox card', openCards().length === 0);
+check('…and sends no DM', dms === 0);
+check('…but is audited, naming only the toolkit with no live account as lost', (() => {
+  const rows = expiredAudits();
+  if (rows.length !== auditsBefore + 1) return false;
+  const d = JSON.parse(rows[rows.length - 1].data || '{}');
+  const lost = d.lost || (d.args && d.args.lost) || [];
+  return JSON.stringify(lost) === JSON.stringify(['google_search_console']);
+})());
+tm.notifyExpiredConnections(ENTITY);
+check('the same expiry is not re-audited inside the quiet week', expiredAudits().length === auditsBefore + 1);
+
+// A card posted by an older build must not outlive the change — it is retired even while still expired.
+aos.db.prepare("INSERT INTO messages (id, type, session_id, agent, title, body, args, status, created_at) VALUES ('legacy1', 'connection.expired', '-', 'system', 't', 'b', ?, 'open', ?)")
+  .run(JSON.stringify({ entity: ENTITY, toolkits: ['google_search_console'] }), Date.now());
+aos.db.prepare("INSERT INTO messages (id, type, session_id, agent, title, body, args, status, created_at) VALUES ('legacy2', 'connection.expired', '-', 'system', 't', 'b', ?, 'open', ?)")
+  .run(JSON.stringify({ entity: owner.email, toolkits: ['linear'] }), Date.now());
+check('a pre-existing card is retired while the app is still expired', tm.reconcileExpiredCards(ENTITY) === 1 && !openCards().some((c) => c.id === 'legacy1'));
+check('…and another shelf\'s card waits for its own refresh', openCards().some((c) => c.id === 'legacy2'));
+
+// ── 8. other review cards still DM ──────────────────────────────────────────────────────────────
 // The control: a card someone IS blocked on still pushes out-of-band.
 tm.requestConnection('-', 'some-agent', { toolkit: 'linear', scope: 'company', reasoning: 'need it' });
 check('control: a card an agent is blocked on still DMs', dms === 1);

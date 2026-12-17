@@ -6701,7 +6701,7 @@ export class TerminalManager {
     for (const e of entities) if (e.userId && !seen.has(e.userId)) seen.set(e.userId, e.ownerMemberId);
     let resolved = 0;
     let expired = 0;
-    for (const [userId, ownerMemberId] of seen) {
+    for (const [userId] of seen) {
       const accounts = await listConnectedAccounts(key, userId);
       if (!accounts.length) continue;
       // Status first, so an expired connection is recorded even when the identity probe fails.
@@ -6725,9 +6725,8 @@ export class TerminalManager {
       }
       const stale = accounts.filter((a) => a.status.toUpperCase() === 'EXPIRED');
       expired += stale.length;
-      if (opts.notify !== false && stale.length) this.notifyExpiredConnections(userId, ownerMemberId);
-      // ALWAYS, including when nothing is expired — that is exactly the case that has to retire a card
-      // whose problem the human has already fixed.
+      if (opts.notify !== false && stale.length) this.notifyExpiredConnections(userId);
+      // Retire any pre-v0.510.1 expired-connection card on this shelf (nothing posts them now).
       this.reconcileExpiredCards(userId);
     }
     this.audit('-', 'system', 'connector.identity.refreshed', { entities: [...seen.keys()], resolved, expired });
@@ -6882,77 +6881,37 @@ export class TerminalManager {
   }
 
   /**
-   * Tell someone that a Composio connection has expired. An expired connection is silent by
-   * construction — the agent simply finds the app missing and works around it — which is how one
-   * tenant's company ClickUp sat dead for two weeks with nothing anywhere saying so. One card per
-   * entity, deduped for a week per connection, addressed to whoever can actually reauthorise it.
+   * Record that a Composio connection has expired. Audit only — no Inbox card (v0.510.1).
+   *
+   * This used to post a `connection.expired` review card into NEEDS YOU. It was the wrong surface: an
+   * expired connection is a standing condition nobody is blocked on, so it sat at the top of the column
+   * meant for approvals and questions an agent is actually waiting on, and the owner asked for it gone.
+   * The signal still lives where someone fixing connections looks — Connections shows the row as
+   * expired with a Reconnect button — and in the audit trail (`connector.expired`, with `lost` naming
+   * the toolkits that have no live account left). Deduped per connection for a week as before, so a
+   * refresh doesn't re-audit the same expiry.
    */
-  private notifyExpiredConnections(userId: string, ownerMemberId?: string): void {
+  private notifyExpiredConnections(userId: string): void {
     const QUIET_MS = 7 * 24 * 60 * 60 * 1000;
     const due = this.os.composioIdentities.unnotifiedExpired(userId, QUIET_MS);
     if (!due.length) return;
     const live = new Set(
       this.os.composioIdentities.forEntity(userId).filter((i) => i.status.toUpperCase() === 'ACTIVE').map((i) => i.toolkit),
     );
-    // Reconnecting leaves the old row behind, so an expired connection whose toolkit is live again is
-    // housekeeping, not news — "Clear replaced" in Connections deals with it. Only a toolkit with NO
-    // live account left is a capability the fleet has actually lost, and only that is worth a card in
-    // someone's NEEDS YOU column. Mark the rest notified so they stop being reconsidered every refresh.
     const lostToolkits = [...new Set(due.filter((d) => !live.has(d.toolkit)).map((d) => d.toolkit))];
     this.os.composioIdentities.markNotified(due.map((d) => d.id));
     this.audit('-', 'system', 'connector.expired', {
       entity: userId, toolkits: [...new Set(due.map((d) => d.toolkit))], lost: lostToolkits,
     });
-    if (!lostToolkits.length) return;
-    // One line per TOOLKIT, not per connection row: two expired accounts of the same app are one
-    // problem, and listing "google_search_console, google_search_console" reads like a bug (it was one).
-    const accountOf = (t: string): string => due.find((d) => d.toolkit === t && d.account)?.account ?? '';
-    const whose = ownerMemberId ? 'Your' : 'The company';
-    const n = lostToolkits.length;
-    // Each app is named ONCE — in the list, where its account can sit beside it. The opening line stays
-    // generic so a single-app card doesn't say the same slug twice in three lines.
-    const body = [
-      `${whose} Composio connection${n === 1 ? ' has' : 's have'} expired, and nothing else is connected for ${n === 1 ? 'this app' : 'these apps'} — so agents cannot use ${n === 1 ? 'it' : 'them'} at all:`,
-      ...lostToolkits.map((t) => `- ${t}${accountOf(t) ? ` (${accountOf(t)})` : ''}`),
-      '',
-      `Reconnect ${n === 1 ? 'it' : 'them'} in Connections to restore ${n === 1 ? 'it' : 'them'}. This card clears itself once nothing is expired.`,
-    ].join('\n');
-    this.postReviewCard({
-      type: 'connection.expired',
-      sessionId: '-',
-      agent: 'system',
-      title: `Connection expired — ${lostToolkits.join(', ')} unavailable`,
-      body,
-      args: { entity: userId, toolkits: lostToolkits, lost: lostToolkits },
-      audience: ownerMemberId ? { kind: 'member', id: ownerMemberId } : { kind: 'admins' },
-      // Inbox only. An expired connection is a standing condition, not a question anyone is blocked on:
-      // it stays true until someone reconnects the app, and the card retires itself when they do. A DM
-      // for it is a notification about state, which is exactly the kind of chat noise that makes the
-      // approvals and questions people MUST answer harder to see.
-      quiet: true,
-    });
   }
 
   /**
-   * Close any expired-connection card whose premise has gone away.
-   *
-   * A card that outlives its condition is worse than no card: it sits in NEEDS YOU claiming an app is
-   * unavailable after the human has already dealt with it, and there is nothing they can do to make it
-   * go away — a review card carries no reject path, so "I fixed this" and "I am ignoring this" look
-   * identical. That happened the same afternoon this shipped: the expired connections were removed, the
-   * cache dropped to zero expired rows, and both cards stayed open.
-   *
-   * So the card is DERIVED state, reconciled on every refresh: it stands only while at least one of the
-   * toolkits it names still has an expired connection under that entity. Reconnected, deleted, or
-   * pruned all clear it — the card is about an expiry, and once no expiry remains there is nothing to
-   * report. Mirrors how an approval message derives its status from the approvals table at read time.
+   * Retire every `connection.expired` card still open for this entity. Nothing posts them any more,
+   * but tenants carry ones posted before v0.510.1, and a card that "clears itself once nothing is
+   * expired" would otherwise stand for as long as the app stays dead — which is the card the owner
+   * asked to get rid of.
    */
   private reconcileExpiredCards(userId: string): number {
-    const expired = new Set(
-      this.os.composioIdentities.forEntity(userId)
-        .filter((i) => i.status.toUpperCase() === 'EXPIRED')
-        .map((i) => i.toolkit),
-    );
     const open = this.db
       .prepare(`SELECT id, args FROM messages WHERE type = 'connection.expired' AND status = 'open'`)
       .all<{ id: string; args: string | null }>();
@@ -6961,13 +6920,9 @@ export class TerminalManager {
       let a: Record<string, unknown> = {};
       try { a = row.args ? JSON.parse(row.args) : {}; } catch { /* tolerate a corrupt payload */ }
       if (String(a.entity ?? '') !== userId) continue;
-      const named: string[] = Array.isArray(a.toolkits) ? (a.toolkits as unknown[]).map(String) : [];
-      // No toolkits recorded (a card from before this shape) → it can never be reconciled by name, so
-      // treat "nothing is expired on this shelf" as enough to retire it.
-      if (named.some((t) => expired.has(t))) continue;
       this.db.prepare(`UPDATE messages SET status = 'resolved' WHERE id = ?`).run(row.id);
       closed++;
-      this.audit('-', 'system', 'connector.expired.cleared', { entity: userId, toolkits: named });
+      this.audit('-', 'system', 'connector.expired.cleared', { entity: userId, toolkits: Array.isArray(a.toolkits) ? a.toolkits : [] });
     }
     return closed;
   }
