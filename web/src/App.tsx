@@ -16845,6 +16845,7 @@ function RetroFindingsCard({ agentId, onApplied }: { agentId: string; onApplied:
             </div>
             <div className="text-sm"><span className="text-muted-foreground">Why: </span>{f.reason}</div>
             {f.placement && <div className="text-xs"><span className="text-muted-foreground">Why in the prompt: </span>{f.placement}</div>}
+            {f.replaces && <div className="text-xs text-muted-foreground">Revises an earlier suggestion that hadn't been reviewed yet; that one is withdrawn.</div>}
             <div className="flex flex-wrap items-center gap-1 text-xs">
               <span className="text-muted-foreground">Evidence:</span>
               {f.evidence.map((id) => <a key={id} href={navHref('sessions', 'aos-' + id)} className="font-mono text-[11px] text-amber-800 underline">{id}</a>)}
@@ -16875,9 +16876,9 @@ function RetroFindingsCard({ agentId, onApplied }: { agentId: string; onApplied:
                   <div className="space-y-1">
                     {past.map((f) => (
                       <div key={f.id} className="flex flex-wrap items-center gap-1.5">
-                        <span className={f.status === 'applied' ? 'text-emerald-700' : f.status === 'conflict' ? 'text-amber-700' : 'text-muted-foreground'}>{f.status === 'applied' ? '✓' : f.status === 'conflict' ? '⚠' : '✗'}</span>
+                        <span className={f.status === 'applied' ? 'text-emerald-700' : f.status === 'conflict' ? 'text-amber-700' : 'text-muted-foreground'}>{f.status === 'applied' ? '✓' : f.status === 'conflict' ? '⚠' : f.status === 'superseded' ? '↻' : f.status === 'withdrawn' ? '–' : '✗'}</span>
                         <span>{f.title}</span>
-                        <span className="text-muted-foreground">· {f.day ?? ''} · {f.status}{f.decidedBy ? ` by ${f.decidedBy}` : ''}{f.rev ? ` (rev ${f.rev})` : ''}</span>
+                        <span className="text-muted-foreground">· {f.day ?? ''} · {f.status === 'superseded' ? 'revised by a later retro' : f.status === 'withdrawn' ? `withdrawn by a later retro${f.note ? `: ${f.note}` : ''}` : `${f.status}${f.decidedBy ? ` by ${f.decidedBy}` : ''}`}{f.rev ? ` (rev ${f.rev})` : ''}</span>
                         {recLabel(f)}
                       </div>
                     ))}

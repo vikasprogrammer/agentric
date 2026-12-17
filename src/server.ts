@@ -1248,6 +1248,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     return sendJson(res, 200, autos.retro.propose(session, agent, b));
   }
+  if (method === 'POST' && p === '/api/agent/retro/withdraw') {
+    const b = await readBody(req);
+    const session = String(b.session || '');
+    const agent = tm.sessionAgent(session);
+    if (!agent) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    return sendJson(res, 200, autos.retro.withdraw(session, agent, b));
+  }
   if (method === 'POST' && p === '/api/agent/agent/propose') {
     const b = await readBody(req);
     const session = String(b.session || '');

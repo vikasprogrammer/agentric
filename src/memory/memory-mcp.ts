@@ -217,7 +217,8 @@ const RETRO_PROPOSE_TOOL = {
     'NOTHING: a human reviews each finding and applies or rejects it. Read your prompt with agent_get first ' +
     'and express the change as an anchored patch: claudeMdEdits (exact, unique oldString -> newString; an empty ' +
     'newString deletes) and/or claudeMdAppend. A full rewrite is refused. `evidence` must list session ids ' +
-    'from your retro evidence that show the problem. At most 5 per retro; zero is a fine answer.',
+    'from your retro evidence that show the problem. At most 5 per retro; zero is a fine answer. To revise one ' +
+    'of your OPEN (unreviewed) suggestions, pass `replaces` with its id: the new finding takes its place.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
@@ -234,10 +235,37 @@ const RETRO_PROPOSE_TOOL = {
       },
       claudeMdAppend: { type: 'string', description: 'Text appended to the end of your CLAUDE.md (prefer an edit in the right section).' },
       baseHash: { type: 'string', description: 'The baseHash agent_get returned; the finding is refused if your prompt changed since.' },
+      replaces: { type: 'string', description: 'The id (rfd_…) of one of your open suggestions that this finding revises. It may also cite that suggestion\'s evidence.' },
     },
     required: ['title', 'reason', 'evidence', 'placement'],
   },
 };
+
+const RETRO_WITHDRAW_TOOL = {
+  name: 'retro_withdraw',
+  description:
+    'Withdraw one of your OPEN (not yet reviewed) retro suggestions, e.g. when today\'s evidence contradicts it ' +
+    'or your prompt changed so it no longer applies. It leaves the review card; your prompt is not touched.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', description: 'The suggestion\'s id (rfd_…), from the open suggestions in your retro evidence.' },
+      reason: { type: 'string', description: 'What makes it wrong or unnecessary now.' },
+    },
+    required: ['id', 'reason'],
+  },
+};
+
+async function retroWithdraw(args: Record<string, unknown>): Promise<string> {
+  const res = await fetch(AOS_URL + '/api/agent/retro/withdraw', {
+    method: 'POST',
+    headers: H({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ session: SESSION, ...args }),
+  });
+  const d = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+  return d.ok ? (d.message ?? 'Withdrawn.') : `Not withdrawn: ${d.error ?? 'unknown error'}`;
+}
 
 async function retroPropose(args: Record<string, unknown>): Promise<string> {
   const res = await fetch(AOS_URL + '/api/agent/retro/propose', {
@@ -4286,7 +4314,7 @@ async function handle(req: JsonRpc): Promise<void> {
       ...(TELEGRAM_REPLY ? [TELEGRAM_REPLY_TOOL] : []),
       ...(CLICKUP_REPLY ? [CLICKUP_REPLY_TOOL] : []),
       ...(ASK_ANSWER ? [ANSWER_TOOL] : []),
-      ...(RETRO ? [RETRO_PROPOSE_TOOL] : []),
+      ...(RETRO ? [RETRO_PROPOSE_TOOL, RETRO_WITHDRAW_TOOL] : []),
       ...(SLACK_EGRESS ? [SLACK_SEND_TOOL, SLACK_DM_TOOL] : []),
       ...(DISCORD_EGRESS ? [DISCORD_SEND_TOOL, DISCORD_DM_TOOL] : []),
       ...(IMAGE_GEN ? [IMAGE_GENERATE_TOOL, IMAGE_EDIT_TOOL] : []),
@@ -4325,6 +4353,7 @@ async function handle(req: JsonRpc): Promise<void> {
         : name === 'ask_agent' ? await askAgent(args)
         : name === 'answer' ? await answer(args)
         : name === 'retro_propose' ? await retroPropose(args)
+        : name === 'retro_withdraw' ? await retroWithdraw(args)
         : name === 'report' ? await report(args)
         : name === 'update' ? await update(args)
         : name === 'publish' ? await publish(args)

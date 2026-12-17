@@ -34,7 +34,7 @@ const cleanup = () => {
 let pass = 0, fail = 0;
 const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${name}`)) : (fail++, console.log(`  \x1b[31m✗ ${name}\x1b[0m${d !== undefined ? ' — ' + JSON.stringify(d).slice(0, 500) : ''}`));
 
-const { buildPack, skipReason, listFindings } = require(path.join(ROOT, 'dist/edge/retro.js'));
+const { buildPack, buildTask, skipReason, listFindings } = require(path.join(ROOT, 'dist/edge/retro.js'));
 
 const PROMPT = [
   '# Support drafter',
@@ -126,11 +126,21 @@ const PROMPT = [
   assert(db.prepare("SELECT status FROM retro_runs WHERE id = ?").get(skipped.retroId).status === 'skipped', 'the skip is recorded with its reason, so "why didn\'t it run" has an answer');
 
   console.log('\n\x1b[1m2) the retro run and retro_propose\x1b[0m');
+  // An org connector every normal run of this agent would get: the retro must not.
+  aos.connectors.add({ type: 'custom', label: 'crm', command: 'node', args: ['crm.js'] });
   const started = autos.retro.runFor(AGENT, { now, since: now - 24 * H });
   assert(started.spawned && started.sessionId, 'a day with failures spawns the agent\'s retro', started.reason);
   const prov = db.prepare('SELECT spawned_by, headless, title, task FROM term_sessions WHERE id = ?').get(started.sessionId);
   assert(prov.spawned_by === `retro:${started.retroId}` && prov.headless === 1, 'as the agent itself, headless, with retro: provenance', prov);
   assert(/session ids/.test(prov.task) && prov.task.includes(bad1) && /Consider at least one deletion/.test(prov.task), 'the task carries the method and the evidence, with citable ids');
+  // The retro reaches nothing outside the OS: only the agentos server, no egress flags, no connectors.
+  const mcpFile = path.join(HOME, 'connectors', `session-${started.sessionId}.mcp.json`);
+  for (let i = 0; i < 50 && !fs.existsSync(mcpFile); i++) await new Promise((r) => setTimeout(r, 100));
+  const mcp = fs.existsSync(mcpFile) ? JSON.parse(fs.readFileSync(mcpFile, 'utf8')) : null;
+  assert(mcp && Object.keys(mcp.mcpServers).join() === 'agentos', 'a retro run gets ONLY the OS tool server (no connectors, no Composio)', mcp && Object.keys(mcp.mcpServers));
+  const env = mcp?.mcpServers.agentos.env ?? {};
+  assert(env.RETRO === '1' && /retro_propose/.test(env.AOS_TOOLS || '') && !env.SLACK_EGRESS && !env.IMAGE_GEN, 'with retro_propose, the narrowed offer, and no egress tools', env.AOS_TOOLS);
+
   const again = autos.retro.runFor(AGENT, { now, force: true });
   assert(!again.spawned && /already running/.test(again.reason), 'never two retros for one agent at once', again);
 
@@ -159,13 +169,40 @@ const PROMPT = [
   r = await propose({ ...good, claudeMdAppend: 'x'.repeat(41_000), claudeMdEdits: undefined });
   assert(!r.ok && /budget|40,000|40000/.test(r.error), 'growth past the budget is refused', r);
 
-  const first = await propose(good);
+  let first = await propose(good);
   assert(first.ok && first.approval === 'human' && /NOTHING has changed/.test(first.message), 'a valid finding is filed, needs a human, and says so', first);
   assert(diskOf(AGENT) === PROMPT, 'and the prompt is untouched');
+  // An open finding no longer stops the next retro: that retro sees it in full instead.
   const waitPack = buildPack(aos, AGENT, now - 24 * H, now);
-  assert(/still awaits review/.test(skipReason(waitPack) || ''), 'backpressure: while a finding awaits review, the next retro is skipped', skipReason(waitPack));
+  assert(skipReason(waitPack) === null, 'an open finding does not skip the next retro (below the queue cap)', skipReason(waitPack));
+  assert(waitPack.open.length === 1 && waitPack.open[0].id === first.id && waitPack.open[0].applies && waitPack.open[0].patch.claudeMdEdits?.length === 1, 'the next pack carries the open finding in full', waitPack.open);
+  assert(!waitPack.prior.some((f) => f.id === first.id), 'and keeps it out of the decided history');
+  const brief = buildTask(waitPack, 'today');
+  assert(brief.includes('Your open suggestions') && brief.includes(first.id) && /Settle your open suggestions first/.test(brief), "the brief lists it by id and says to keep, revise or withdraw it");
   const dup = await propose(good);
-  assert(!dup.ok && /identical/.test(dup.error), 'an identical finding is refused');
+  assert(!dup.ok && /identical/.test(dup.error) && dup.error.includes(first.id), 'an identical finding is refused, naming the open one', dup);
+  const clash = await propose({ ...good, title: 'Same text, other words', claudeMdEdits: [{ oldString: 'Read the ticket, draft a reply, save it as a draft.', newString: 'Read the ticket and draft.' }] });
+  assert(!clash.ok && /touches the same text/.test(clash.error) && clash.error.includes(`replaces: "${first.id}"`), 'a new finding on the same text as an open one is refused with the replaces hint', clash);
+  const revised = await propose({ ...good, title: 'Check ticket status first (revised)', replaces: first.id, claudeMdEdits: [{ oldString: 'Read the ticket, draft a reply, save it as a draft.', newString: 'Read the ticket; if it is already closed, stop. Otherwise draft a reply and save it as a draft, never send.' }] });
+  assert(revised.ok && /^Revised "Check ticket status before drafting"/.test(revised.message), 'replaces: revises the open finding', revised);
+  const old = db.prepare('SELECT status, note FROM retro_findings WHERE id = ?').get(first.id);
+  assert(old.status === 'superseded' && old.note.includes(revised.id), 'which is marked superseded, pointing at its revision', old);
+  r = await propose({ ...good, title: 'again', replaces: first.id });
+  assert(!r.ok && /already superseded/.test(r.error), 'a superseded finding cannot be revised again', r);
+  first = revised;
+  const withdraw = (body) => fetch(base + '/api/agent/retro/withdraw', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-aos-secret': secret }, body: JSON.stringify({ session: started.sessionId, ...body }),
+  }).then((x) => x.json());
+  const extra = await propose({ ...good, title: 'Append a sign-off rule', claudeMdEdits: undefined, claudeMdAppend: '\nSign every draft as Support.\n' });
+  assert(extra.ok, 'an append can sit beside an open edit', extra);
+  r = await withdraw({ id: extra.id });
+  assert(!r.ok && /reason is required/.test(r.error), 'withdrawing needs a reason', r);
+  r = await withdraw({ id: extra.id, reason: 'The evidence never showed a missing sign-off.' });
+  const ex = db.prepare('SELECT status, note FROM retro_findings WHERE id = ?').get(extra.id);
+  assert(r.ok && ex.status === 'withdrawn' && /never showed/.test(ex.note), 'retro_withdraw drops an open finding, with its reason', { r, ex });
+  r = await withdraw({ id: extra.id, reason: 'again' });
+  assert(!r.ok && /already withdrawn/.test(r.error), 'and only an open one', r);
+  assert(db.prepare("SELECT COUNT(*) n FROM audit_events WHERE type IN ('retro.finding.superseded','retro.finding.withdrawn')").get().n === 2, 'both are audited');
 
   const prune = await propose({
     title: 'Cut the 502 incident story',
@@ -190,7 +227,7 @@ const PROMPT = [
   const owner = aos.team.listMembers().find((m) => m.role === 'owner');
   const cookie = `aos_sid=${aos.team.createSession(owner.id)}`;
   const list = await fetch(base + `/api/retro/findings?agent=${AGENT}`, { headers: { cookie } }).then((x) => x.json());
-  assert(list.findings.length === 2 && list.canApprove && list.runs[0].findings === 2, 'the agent page lists findings + runs', { n: list.findings?.length, runs: list.runs?.length });
+  assert(list.findings.filter((f) => f.status === 'proposed').length === 2 && list.canApprove && list.runs[0].findings === 2, 'the agent page lists findings + runs', { n: list.findings?.length, runs: list.runs?.length });
   // A human edits the prompt between the proposal and the approval, near (not on) the first anchor.
   fs.writeFileSync(path.join(aos.paths.userAgents, AGENT, 'CLAUDE.md'), diskOf(AGENT).replace('You draft replies to support tickets.', 'You draft replies to support tickets, politely.'));
   const ap = await fetch(base + `/api/retro/findings/${first.id}/approve`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
