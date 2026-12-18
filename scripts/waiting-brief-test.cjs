@@ -59,7 +59,7 @@ check('...and still owns the turn-boundary rule', /turn ends/i.test(String(UNATT
 // assert against the source that it is appended outside the `unattended ?` ternary.
 const fs = require('fs');
 const term = fs.readFileSync(path.resolve(__dirname, '..', 'src/terminal.ts'), 'utf8');
-const line = term.split('\n').find((l) => l.includes('preamble, learned, lane'));
+const line = term.split('\n').find((l) => l.includes('preamble, lane, WAITING_BRIEF'));
 check('appended to the composed prompt', !!line && line.includes('WAITING_BRIEF'));
 check('appended UNCONDITIONALLY (not inside the lane ternary)', !!line && !/unattended \?[^\n]*WAITING_BRIEF/.test(line));
 

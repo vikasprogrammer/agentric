@@ -1,14 +1,12 @@
 /**
  * Lever 4 — **consolidation** (the episodic→semantic bridge; the "memory gardener").
  *
- * Where the deterministic Dreaming pass (src/edge/dreaming.ts) only *counts* recent activity, this
- * spawns a governed **headless agent** that *reads* the recent episodes + lessons across the fleet and
+ * Spawns a governed **headless agent** that *reads* the recent episodes + lessons across the fleet and
  * abstracts the recurring, durable patterns into SHARED memories + KB pages via its own recall / kb_search
  * / remember(shared) / kb_write tools. It's the plan doc's "scheduled headless agent that synthesises
  * prose into the KB" — quality synthesis by Claude, reusing all governance/audit, no in-process LLM client.
  *
- * Manual ("Consolidate now") always works; an opt-in setting runs it after each auto dream pass. Each run
- * advances a watermark (the last `learning.consolidated` audit ts) so it only ever ingests NEW material.
+ * Run from Settings → Memory: a cadence in hours (the scheduler tick) or "Run now". Each run advances a watermark (the last `learning.consolidated` audit ts) so it only ever ingests NEW material.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';

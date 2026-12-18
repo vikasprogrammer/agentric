@@ -1,18 +1,10 @@
 /**
- * Owner **insights** — Dreaming as an analyst for the human, not just a self-tuning loop. Where the
- * reflect pass distils guidance for *agents* and the measurement loop answers "is it working?", this
- * answers the two questions an owner asks first:
- *
- *  - **Per-agent scorecard** — who's my MVP, who's struggling, and what does each work on. (last 30d)
- *  - **Friction map** — which capabilities keep getting rejected at approval (deny them outright or
- *    auto-allow?), and how many approvals are piling up on a human.
- *
- * Deterministic + pure over the DB — the always-on baseline (the LLM gardener can layer qualitative
- * root-cause on top later). Rendered on the Dreaming page. See docs/PILLARS.md §10.
+ * Fleet signals the proactive **alerts** read (`./alerts`): a per-agent scorecard (runs, failures,
+ * crashes, with a recent-window companion so an alert describes the present) and the friction map
+ * (capabilities rejected at approval, approvals piling up on a human). Deterministic + pure over the DB.
+ * It used to be rendered on the old Insights page too, retired in v0.514.0.
  */
 import type { AgentOS } from '../kernel';
-
-import { diagnosisSlug } from './diagnosis';
 
 type Db = AgentOS['db'];
 
@@ -33,7 +25,6 @@ export interface AgentScore {
   /** Work runs that have completed SINCE the most recent crash — the recovery signal (a healed agent
    *  piles these up). `Infinity`-free: no crash in the window ⇒ all of `runs`. */
   runsSinceCrash: number;
-  diagnosis?: { at: number; slug: string };
 }
 export interface RejectedCapability { capability: string; count: number }
 export interface FrictionMap { rejections: RejectedCapability[]; pendingApprovals: number; oldestPendingAgeMs: number | null }
@@ -110,8 +101,7 @@ export function buildInsights(os: AgentOS, now = Date.now()): Insights {
 
   const agents: AgentScore[] = [...tally.entries()]
     .map(([agent, t]) => {
-      const dx = os.kb.read(os.tenant, 'operations', diagnosisSlug(agent)); // existing root-cause diagnosis, if any
-      return { agent, runs: t.runs, success: t.success, failed: t.failed, stopped: t.stopped, crashed: t.crashed, chats: t.chats, crashedRecent: t.crashedRecent, runsSinceCrash: sinceCrash.get(agent) ?? 0, rate: t.runs ? Math.round((t.success / t.runs) * 100) : null, focus: focusFor(epByAgent.get(agent) ?? []), diagnosis: dx ? { at: dx.updatedAt, slug: dx.slug } : undefined };
+      return { agent, runs: t.runs, success: t.success, failed: t.failed, stopped: t.stopped, crashed: t.crashed, chats: t.chats, crashedRecent: t.crashedRecent, runsSinceCrash: sinceCrash.get(agent) ?? 0, rate: t.runs ? Math.round((t.success / t.runs) * 100) : null, focus: focusFor(epByAgent.get(agent) ?? []) };
     })
     // Rank by activity — work runs, then chats — so a chat-only agent still appears.
     .sort((a, b) => (b.runs + b.chats) - (a.runs + a.chats))

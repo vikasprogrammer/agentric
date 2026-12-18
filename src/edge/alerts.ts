@@ -52,8 +52,9 @@ export function detectAlerts(os: AgentOS, now = Date.now()): InsightAlert[] {
         key: `agent-low:${a.agent}`,
         severity: 'high',
         title: `${a.agent} is failing (${a.rate}% success)`,
-        body: `${a.agent} succeeded on only ${a.rate}% of ${a.runs} work runs in the last ${ins.windowDays} days (${a.failed} failed). Open Insights and "Diagnose" it to see the root cause.`,
-        route: 'insights',
+        body: `${a.agent} succeeded on only ${a.rate}% of ${a.runs} work runs in the last ${ins.windowDays} days (${a.failed} failed). Open its runs to see why; its nightly retro, if retros are on, suggests fixes to its prompt.`,
+        route: 'agent',
+        detail: a.agent,
       });
     }
     // Crashing = the process/pane keeps dying (infra: too heavy / OOM / timeout) — a different fix than
@@ -72,7 +73,8 @@ export function detectAlerts(os: AgentOS, now = Date.now()): InsightAlert[] {
         severity: 'high',
         title: `${a.agent}'s runs keep crashing`,
         body: `${a.crashedRecent} of ${a.agent}'s runs crashed in the last ${RECENT_DAYS} days — the process died mid-run (usually too-heavy work, OOM, or a timeout), not a task failure. Scope its tasks smaller, or give it more headroom.`,
-        route: 'insights',
+        route: 'agent',
+        detail: a.agent,
       });
     }
   }

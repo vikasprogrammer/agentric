@@ -159,8 +159,7 @@ recurrence is counted against.
   Bulk decisions run oldest first, so two edits to one prompt land in the order they were proposed; a
   finding whose anchor has moved is flagged *no longer applies* before anyone clicks, and becomes a
   conflict without stopping the rest. The agents list carries an amber marker with each agent's count
-  (`GET /api/retro/pending/counts`). The older fleet reflection (guidance, digest, recommendations) sits
-  collapsed under the list until it is retired.
+  (`GET /api/retro/pending/counts`). The older fleet reflection page was retired in v0.514.0.
 - Approving re-resolves the patch against the CURRENT prompt. A moved anchor is a `conflict` and is
   never guessed at. The change goes through `applyAgentEdit`, so it becomes a revision and can be
   reverted from the agent's History.

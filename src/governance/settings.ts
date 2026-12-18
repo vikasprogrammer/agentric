@@ -12,7 +12,7 @@
 import { TwoFactorPolicy, DEFAULT_TWO_FACTOR_POLICY, sanitizeTwoFactorPolicy } from './mfa';
 import { Db } from '../state/db';
 import { ChatContinuityConfig, sanitizeChatContinuity } from '../edge/chat-continuity';
-import { AgentProposalTrust, Branding, RetroConfig, sanitizeRetroConfig, EnrichPattern, GithubInstallationRecord, MemoryConfig, Recommendation, RouterConfig, RuntimeTuning, sanitizeAgentProposalTrust, sanitizeBranding, sanitizeGithubInstallation, sanitizeRuntimeTuning } from '../types';
+import { AgentProposalTrust, Branding, RetroConfig, sanitizeRetroConfig, EnrichPattern, GithubInstallationRecord, MemoryConfig, RouterConfig, RuntimeTuning, sanitizeAgentProposalTrust, sanitizeBranding, sanitizeGithubInstallation, sanitizeRuntimeTuning } from '../types';
 
 const COMPANY_KEY = 'company_md';
 const REVIEW_KEY = 'code_review_md'; // the fleet-wide code-review policy (how agents review a diff/PR)
@@ -53,7 +53,7 @@ const AGENT_PROPOSAL_TRUST_KEY = 'agent_proposal_trust'; // cross-agent edit tie
 export type SessionMetrics = 'cost' | 'tokens' | 'both';
 /** Settings → Runtime → attribution in agent-authored commits and PRs (see `commitAttribution()`). */
 export type CommitAttribution = 'session-link' | 'none';
-const DREAMING_KEY = 'dreaming_every_hours'; // self-learning cadence in hours; 0/unset = off
+const CONSOLIDATION_KEY = 'dreaming_every_hours'; // consolidation cadence in hours; 0/unset = off (historic key name)
 const UPDATE_WATCH_KEY = 'update_watch'; // JSON {mode, everyHours} — the self-update watcher
 const RUNTIME_WATCH_KEY = 'runtime_watch'; // JSON {mode, everyHours} — the agent-runtime CLI watcher
 const GATE_REVIEWED_KEY = 'gate_reviewed_runtime_version'; // claude CLI version the gate table was last OK'd against
@@ -66,10 +66,6 @@ const DIGEST_DISCORD_CHANNEL_KEY = 'digest_discord_channel'; // Discord channel 
 const DECISIONS_DIGEST_KEY = 'decisions_digest'; // per-person daily Decisions DM: 'off' disables (default on)
 const DECISIONS_DIGEST_HOUR_KEY = 'decisions_digest_hour'; // server-local hour (0–23); default 9
 const DIGEST_HOUR_KEY = 'digest_hour'; // server-local hour (0–23) the EOD digest fires at; default 18
-const DREAMING_STATE_KEY = 'dreaming_state'; // compounding self-learning state (cumulative totals/topics/recent)
-const LEARNED_GUIDANCE_KEY = 'learned_guidance'; // distilled imperatives injected into every agent's prompt
-const LEARNED_APPLY_KEY = 'learned_guidance_apply'; // 'off' to stop injecting (default on once guidance exists)
-const RECOMMENDATIONS_KEY = 'learned_recommendations'; // { open: Recommendation[], dismissed: string[] }
 const GOVERNANCE_KEY = 'governance_thresholds'; // numeric caps the never-tier policy rules read (JSON GovernanceThresholds)
 const HOST_GOV_KEY = 'host_governance_enabled'; // master switch for Phase 2b host-egress governance ('1'|'0')
 const DRIFT_MODE_KEY = 'drift_nudge_mode'; // off | observe | nudge — the rabbit-hole focus check (edge/drift.ts)
@@ -736,27 +732,16 @@ export class SettingsStore {
     return this.twoFactorPolicy();
   }
 
-  // ── self-learning (Dreaming) cadence ─────────────────────────────────────────────
-  // How often the periodic reflection pass runs, in hours. 0 / unset → off (manual "run now" only).
-  /** Hours between automatic self-learning passes; 0 when disabled. */
-  dreamingEveryHours(): number {
-    const n = Number(this.getRow(DREAMING_KEY)?.value);
+  // ── memory consolidation cadence ──────────────────────────────────────────────────
+  // How often the consolidation gardener runs, in hours. 0 / unset → off. Stored under the key the
+  // retired Dreaming pass used (it ran the gardener after each pass), so a tenant keeps its cadence.
+  /** Hours between automatic consolidation runs; 0 when disabled. */
+  consolidationEveryHours(): number {
+    const n = Number(this.getRow(CONSOLIDATION_KEY)?.value);
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
-  setDreamingEveryHours(hours: number, by?: string): void {
-    this.set(DREAMING_KEY, String(Number.isFinite(hours) && hours > 0 ? Math.floor(hours) : 0), by);
-  }
-
-  /** The compounding self-learning state (cumulative totals/topics/recent), or null on first run. The
-   *  dreamer reads it, folds the new window in, and writes it back — so the KB page is a pure render of
-   *  this state and even survives a page delete. */
-  dreamingState(): Record<string, unknown> | null {
-    const raw = this.getRow(DREAMING_STATE_KEY)?.value;
-    if (!raw) return null;
-    try { return JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
-  }
-  setDreamingState(state: Record<string, unknown>, by?: string): void {
-    this.set(DREAMING_STATE_KEY, JSON.stringify(state), by);
+  setConsolidationEveryHours(hours: number, by?: string): void {
+    this.set(CONSOLIDATION_KEY, String(Number.isFinite(hours) && hours > 0 ? Math.floor(hours) : 0), by);
   }
 
   // ── self-update watcher ──────────────────────────────────────────────────────────
@@ -927,26 +912,6 @@ export class SettingsStore {
     return { updatedAt: newest?.updated_at, updatedBy: newest?.updated_by ?? undefined };
   }
 
-  // ── learned guidance (the closed loop) ───────────────────────────────────────────
-  // The Dreamer distils its cumulative learnings into a few actionable imperatives, stored here and
-  // injected into every claude-code agent's system prompt at launch (so the fleet's experience shapes
-  // future behavior). Visible + toggleable — it's prompting, not auto-rewriting policy/budgets.
-
-  /** The distilled guidance block injected into every agent's prompt; '' when none yet. */
-  learnedGuidance(): string {
-    return this.getRow(LEARNED_GUIDANCE_KEY)?.value ?? '';
-  }
-  setLearnedGuidance(text: string, by?: string): void {
-    this.set(LEARNED_GUIDANCE_KEY, text, by);
-  }
-  /** Whether learned guidance is injected into agent prompts. Default true (off only if explicitly set). */
-  applyLearnings(): boolean {
-    return this.getRow(LEARNED_APPLY_KEY)?.value !== 'off';
-  }
-  setApplyLearnings(on: boolean, by?: string): void {
-    this.set(LEARNED_APPLY_KEY, on ? 'on' : 'off', by);
-  }
-
   /** Whether the active goals ride in every agent's prompt (the "direction" channel). Default true. */
   injectGoals(): boolean {
     return this.getRow(GOALS_INJECT_KEY)?.value !== 'off';
@@ -961,22 +926,6 @@ export class SettingsStore {
   }
   setAutoPlanGoals(on: boolean, by?: string): void {
     this.set(GOALS_AUTOPLAN_KEY, on ? 'on' : 'off', by);
-  }
-
-  /** Open config recommendations + dismissed ids. The dreamer regenerates `open` each pass (minus the
-   *  dismissed); a human Applies or Dismisses each — nothing auto-applies. */
-  recommendations(): { open: Recommendation[]; dismissed: string[] } {
-    const raw = this.getRow(RECOMMENDATIONS_KEY)?.value;
-    if (!raw) return { open: [], dismissed: [] };
-    try {
-      const v = JSON.parse(raw) as { open?: Recommendation[]; dismissed?: string[] };
-      return { open: v.open ?? [], dismissed: v.dismissed ?? [] };
-    } catch {
-      return { open: [], dismissed: [] };
-    }
-  }
-  setRecommendations(value: { open: Recommendation[]; dismissed: string[] }, by?: string): void {
-    this.set(RECOMMENDATIONS_KEY, JSON.stringify(value), by);
   }
 
   // ── governance thresholds ────────────────────────────────────────────────────────

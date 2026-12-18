@@ -93,11 +93,10 @@ agent** that reads them and writes the recurring, durable patterns into **shared
 - The `consolidator` agent is provisioned on first use into `<home>/agents/consolidator/` (isolated
   folder + `agent.json` + a `CLAUDE.md` that carries the method: check existing knowledge first, find
   recurring signal, be selective, report). It excludes its own prior runs to avoid recursion.
-- **Not a separate action.** Consolidation is the second half of one **"reflect"** pass: `POST
-  /api/dreaming/run` (the "Reflect now" button) and the scheduled tick both run the deterministic
-  Dreaming pass then this gardener over new material (it no-ops below `MIN_ITEMS`, so cheap when there's
-  little to do). There's no standalone "Consolidate" button or `consolidate_auto` toggle anymore — one
-  concept, whether manual or scheduled.
+- **Its own cadence.** Settings → Memory → Consolidation sets how often it runs (hours; 0 = off) and has
+  a Run now (`/api/memory/consolidation`, `…/run`). Until v0.514.0 it ran as the second half of the
+  Dreaming "reflect" pass; that pass was retired, and the gardener kept its cadence. It no-ops below
+  `MIN_ITEMS`, so it is cheap when there is little to do.
 - The watermark advances at kickoff so material isn't re-fed.
 
 ## Lever 5 — retrieval reinforcement (use it or lose it)

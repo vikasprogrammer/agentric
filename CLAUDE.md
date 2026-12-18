@@ -401,11 +401,11 @@ Key modules:
   embedder is set), `libsql-provider.ts` (native in-file vectors; opt-in `@libsql/client`),
   `automem-provider.ts` (REST to a FalkorDB+Qdrant automem deployment; opt-in — tag-isolated single
   collection, tenant-shared scope supported), shared `embedding.ts` (`Embedder` openai/ollama, cosine, RRF
-  `fuse`, `planConsolidation`, the `rerank` recency/importance nudge). **Decoupling note:** Dreaming,
-  the consolidation gardener, and the Memory-hub overview counts read the local `memories` **table**
+  `fuse`, `planConsolidation`, the `rerank` recency/importance nudge). **Decoupling note:** the
+  consolidation gardener and the Memory-hub overview counts read the local `memories` **table**
   directly (not via the provider), so an EXTERNAL backend (automem/libsql) is wrapped by
   `mirror.ts` (`MirroredMemoryProvider`) which copies every write into that table — recall goes to the
-  upgraded store, the self-learning loop keeps working. The `sqlite` backend IS the table (no wrap).
+  upgraded store, consolidation keeps working. The `sqlite` backend IS the table (no wrap).
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
   **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 75 always-on tools
   + 17 conditional (chat-reply / chat-react / egress / media / multi-org `github_token` / the retro-only `retro_propose`/`retro_withdraw`, each exposed only when its
@@ -615,11 +615,17 @@ Key modules:
   set from the goal room's Bets header; the cap cuts both ways, and a goal regressing in a lever with no
   free slot is held back by it, not protected), 60 assets, and re-lengthening a window re-stamps the judge
   date off the ORIGINAL start. See `docs/bets-plan.md`.
-- `src/edge/dreaming.ts` — the **self-learning ("Dreaming")** engine: a periodic deterministic pass that
-  reflects on recent episodes + outcomes + friction, **compounds** them into `settings: dreaming_state`,
-  emits a living KB page + a tenant-shared memory Insight, and **closes the loop** — distilled guidance is
-  injected into every agent's prompt (`buildCompanyMd`, toggleable) and config **recommendations** are
-  proposed for a human to Apply/Dismiss (`/api/dreaming*`). See `docs/self-learning-plan.md`.
+- **The old Insights page was retired in v0.514.0** (`docs/insights-revisit.md` Step 6). Gone: the
+  Dreaming pass (`src/edge/dreaming.ts`) and the "learned guidance" it injected into EVERY agent's prompt
+  unreviewed, config recommendations, the improvement tiles and their preview/apply tidies (memory, KB,
+  library, sessions, tasks), "Is it working?", the scorecard/friction cards, and the analyst/improver/
+  skill-scout agents those tiles spawned. None had been used by a human in 90 days on the two busiest
+  tenants; the guidance was a second, unreviewed writer of every prompt, which retros exist to prevent.
+  What it pushed unasked stays, in **Settings → Reports & alerts** (`/api/settings/reports`): the daily
+  digest, the decisions DM, the proactive alerts (`src/edge/alerts.ts` over `src/edge/insights.ts`;
+  `GET /api/alerts/effect` = `measurement.ts`, did anyone act on them). The automatic sweeps (task
+  reconcile, session auto-archive, memory maintenance) were never part of the page and keep running.
+  Old settings rows (`learned_guidance`, `dreaming_state`, `learned_recommendations`) are simply unread.
 - `src/edge/retro.ts` — **nightly retros** (`docs/retro-plan.md`), the first step of the Insights rebuild:
   each agent reviews its own day and proposes changes to ITS OWN CLAUDE.md, which a human approves. The
   server builds a deterministic evidence pack from OBSERVED outcomes (`outcome.ts`, gate denials, rejected
@@ -634,10 +640,9 @@ Key modules:
 - `src/edge/consolidation.ts` — the **consolidation gardener** (lever 4 of the learning loop): selects
   recent fleet **episodes + lessons** since a watermark (`learning.consolidated` audit) and spawns a
   governed **headless `consolidator` agent** (provisioned into `<home>/agents/consolidator`) that
-  abstracts the recurring, durable patterns into SHARED memories + KB pages via its own tools. Not a
-  separate action anymore — it's the second half of one **"reflect"** pass: `POST /api/dreaming/run`
-  (and the scheduled tick) runs the deterministic Dreaming pass then this gardener over new material
-  (no-ops below `MIN_ITEMS`). One button ("Reflect now"), one concept. The wider
+  abstracts the recurring, durable patterns into SHARED memories + KB pages via its own tools. Runs on
+  its own cadence from **Settings → Memory** (`/api/memory/consolidation`, `…/run`; the hours live under
+  the historic `dreaming_every_hours` key) and no-ops below `MIN_ITEMS`. The wider
   **episodic↔semantic learning loop** — graded episodes (`episodeSalience` in `terminal.ts`), deliberate
   `report` **lessons**, and **retrieval reinforcement** (`rerank` `weightByUsage` + last-use recency in
   `src/memory/embedding.ts`) — is documented in `docs/memory-encoding-and-consolidation.md`.
@@ -671,7 +676,7 @@ explicit `audience_kind`/`audience_id` to route a session-less card — e.g. a T
 member, else visibility falls back to its session's provenance), `questions`,
 `approvals`, `automations`, `slack_threads`, `discord_threads`, `artifacts`, `audit_events`,
 `settings` (key→value: company context,
-runtime defaults, memory config, **self-learning state/guidance/recommendations**, …), `memories`
+runtime defaults, memory config, retro config, …), `memories`
 (+ `memories_fts`; columns incl. `embedding`, `recall_count`, `last_recalled_at`, `scope`), and the
 KB: `kb_pages` (+ `kb_fts`) + `kb_revisions`.
 

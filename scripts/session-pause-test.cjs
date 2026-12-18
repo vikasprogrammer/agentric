@@ -180,9 +180,9 @@ console.log('\n\x1b[1m7) no roll-up scores a paused run\x1b[0m');
   // The maturity roll-up: paused counts as in-flight, never as a finished or a stopped run.
   const stats = fs.readFileSync(path.join(ROOT, 'src/state/agent-stats.ts'), 'utf8');
   assert(/r\.status === 'running' \|\| r\.status === 'paused'/.test(stats), 'agent-stats counts paused as in-flight');
-  // The stale-session tidy + the "ended recently" feed count both enumerate statuses, so paused is
+  // The session auto-archive enumerates statuses, so paused is
   // excluded by construction — pin it, because adding it there would archive a live conversation.
-  for (const [file, label] of [['src/edge/session-tidy.ts', 'the stale-session tidy'], ['src/edge/improvements.ts', 'the declutter tile']]) {
+  for (const [file, label] of [['src/edge/session-tidy.ts', 'the session auto-archive']]) {
     const s = fs.readFileSync(path.join(ROOT, file), 'utf8');
     assert(!/IN \('stopped','crashed','paused'\)/.test(s) && !/'paused'/.test(s), `${label} never archives a paused session`);
   }

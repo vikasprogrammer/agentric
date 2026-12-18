@@ -779,25 +779,6 @@ export interface EmbeddingsConfig {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Self-learning → configuration recommendations (the config loop — human-gated)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * A config change the self-learning pass PROPOSES from observed friction. Never auto-applied: a human
- * Applies it (a concrete, reversible settings change) or Dismisses it. `apply` present → directly
- * applyable (today: a workspace runtime-defaults patch); absent → advisory (review via `link`).
- */
-export interface Recommendation {
-  id: string;            // stable key, e.g. 'runtime.effort.high' (so it doesn't duplicate across passes)
-  kind: 'runtime' | 'policy' | 'budget';
-  title: string;
-  rationale: string;     // why, with the evidence numbers
-  apply?: { runtimeDefaults?: RuntimeTuning };
-  link?: string;         // advisory: where the human acts (a console hash route)
-  createdAt: number;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Knowledge Base — the shared, tenant-wide, LIVING wiki (vs. memory's private per-agent state)
 // ─────────────────────────────────────────────────────────────────────────────
 

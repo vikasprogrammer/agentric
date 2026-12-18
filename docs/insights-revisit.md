@@ -717,9 +717,24 @@ working KB habit — the migration needs somewhere to put the text and an agent 
 instawp (890 pages) and instapods (179) both qualify; a fresh tenant does not, and there the honest
 recommendation is "write fewer lessons into the prompt", not "move them".
 
-### Step 6 — retire what didn't earn its place
+### Step 6 — retire what didn't earn its place ✅ shipped v0.514.0
 
-Decided by evidence at this point, not now:
+**Done (2026-12-18).** The evidence, 90 days on the two busiest tenants (northwind, globex): zero
+`recommendation.applied`, zero human-triggered tidy/cleanup applies, zero diagnose/improve/skill-scout
+runs. What ran on its own and reached people did get used: the digest (89 posts), the decisions DM
+(10 / 98), the alerts (26 / 84), and the consolidator's shared memories (~4–5k recalls per tenant).
+The fleet guidance injected into every prompt had decayed into filler ("read the KB runbook" for topics
+like "weibo" and "trust").
+
+Removed: the Dreaming pass and its injected guidance, recommendations, the improvement tiles and their
+preview/apply tidies, "Is it working?", the scorecard and friction cards, and the analyst / improver /
+skill-scout spawns. Kept and moved: digest, decisions DM and alerts to Settings → Reports & alerts;
+consolidation to Settings → Memory with its own cadence. `measurement.ts` stays behind
+`GET /api/alerts/effect` as the instrument for whether alerts earn their place. The Insights page is now
+the retro review list (`docs/retro-plan.md`), so per-agent, evidence-backed, human-approved prompt
+changes replace fleet-wide guidance.
+
+The original Step 6 plan, for the record:
 
 - **Topic extractor** — delete; have the consolidator name workstreams in prose (§3.6).
 - **Recommendations engine v1** — superseded by cards, or deleted.
