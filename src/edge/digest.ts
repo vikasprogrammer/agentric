@@ -14,8 +14,6 @@
  *     today's episodes/sessions and rolls them up — no LLM, no new capture. The body thresholds on that
  *     salience score so a busy day of low-value test runs doesn't drown the real work (header keeps the
  *     full tally).
- *  2. **🧠 Learned** — the Dreaming pass's distilled `learnedGuidance` + open recommendations. Dreaming
- *     already produces these; the digest is the delivery they never had.
  *
  * Delivery, all sharing existing seams: a dated KB journal page (`operations/daily/<date>`, browsable +
  * revisioned) and one combined post to every configured chat platform (Slack and/or Discord) at end of
@@ -46,8 +44,6 @@ export interface DigestModel {
   incidents: Incident[];       // cross-agent threads (one ticket/PR/host worked by several agents)
   byAgent: { agent: string; lines: DigestLine[]; more: number }[];
   signals: { tasksCreated: number; tasksCompleted: number; approvals: number; rejected: number; errors: number; budgetStops: number; costUsd: number };
-  guidance: string[];          // a few distilled Dreaming imperatives
-  recommendations: string[];   // open recommendation titles
 }
 
 export interface DigestLine { title: string; outcome: string; importance: number; count?: number }
@@ -179,12 +175,7 @@ export function buildDigest(os: AgentOS, now = new Date()): DigestModel {
   }
   signals.costUsd = costUsd; // what the day actually burned (NULL cost_usd — still-running runs — reads 0)
 
-  // The Dreaming half — distilled imperatives + open recommendation titles (already persisted).
-  const guidance = os.settings.learnedGuidance()
-    .split('\n').map((l) => l.trim()).filter((l) => l.startsWith('- ')).map((l) => l.slice(2).trim()).slice(0, 3);
-  const recommendations = os.settings.recommendations().open.map((r) => r.title).slice(0, 3);
-
-  return { iso, label, total: rows.length, buckets, blocked, hidden: rows.length - included, needs, incidents, byAgent, signals, guidance, recommendations };
+  return { iso, label, total: rows.length, buckets, blocked, hidden: rows.length - included, needs, incidents, byAgent, signals };
 }
 
 /**
@@ -408,7 +399,7 @@ function threadBlock(m: DigestModel, b: (s: string) => string): string[] {
   return out;
 }
 
-/** Slack mrkdwn (`*bold*`, `_italic_`, `<url|text>` links). One combined message: 📋 Today + 🧠 Learned.
+/** Slack mrkdwn (`*bold*`, `_italic_`, `<url|text>` links). One combined message: 📋 Today.
  *  `origin` (the tenant's public console URL) turns agent names into links + adds a footer to the full
  *  report; omitted → plain text (still valid). */
 export function renderSlack(os: AgentOS, m: DigestModel, origin?: string): string {
@@ -427,13 +418,7 @@ export function renderSlack(os: AgentOS, m: DigestModel, origin?: string): strin
     if (a.more) out.push(`• _+${a.more} more_`);
     out.push(''); // breathing room between agents
   }
-  if (m.guidance.length || m.recommendations.length) {
-    out.push('*🧠 Learned*');
-    for (const g of m.guidance) out.push(`• ${g}`);
-    for (const r of m.recommendations) out.push(`⚠️ _Recommend:_ ${r}`);
-    out.push('');
-  }
-  out.push(`_${link('insights', 'Open the full report in Agentric →')}_`);
+  out.push(`_${link(`kb/${SECTION}/daily-${m.iso}`, 'Open the full report in Agentric →')}_`);
   return out.join('\n');
 }
 
@@ -464,11 +449,6 @@ export function renderMarkdown(os: AgentOS, m: DigestModel): string {
     for (const l of a.lines) out.push(`- ${MARK[l.outcome] ?? ''} ${l.title}${l.count ? ` (×${l.count})` : ''}`.replace('  ', ' '));
     if (a.more) out.push(`- _+${a.more} more_`);
   }
-  if (m.guidance.length || m.recommendations.length) {
-    out.push(``, `## Learned (Dreaming)`);
-    for (const g of m.guidance) out.push(`- ${g}`);
-    for (const r of m.recommendations) out.push(`- ⚠️ **Recommend:** ${r}`);
-  }
   return out.join('\n');
 }
 
@@ -490,13 +470,7 @@ export function renderDiscord(os: AgentOS, m: DigestModel, origin?: string): str
     if (a.more) out.push(`• _+${a.more} more_`);
     out.push('');
   }
-  if (m.guidance.length || m.recommendations.length) {
-    out.push('**🧠 Learned**');
-    for (const g of m.guidance) out.push(`• ${g}`);
-    for (const r of m.recommendations) out.push(`⚠️ **Recommend:** ${r}`);
-    out.push('');
-  }
-  out.push(link('insights', 'Open the full report in Agentric →'));
+  out.push(link(`kb/${SECTION}/daily-${m.iso}`, 'Open the full report in Agentric →'));
   const text = out.join('\n');
   if (text.length <= 2000) return text;
   return text.slice(0, 1900).replace(/\n[^\n]*$/, '') + `\n… ${link('kb', 'full digest in Knowledge')}`;

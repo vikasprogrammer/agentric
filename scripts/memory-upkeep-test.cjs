@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-/* Memory upkeep + learning-state round-trip test.
+/* Memory upkeep test.
  *
- * Two defects found by reading the live instapods + instawp stores on 2026-08-27, each pinned here:
+ * A defect found by reading the live instapods + instawp stores on 2026-08-27 (a second, about the retired
+ * Dreaming state, went with that pass in v0.514.0):
  *
  *  A. Upkeep on an EXTERNAL backend pruned only the local mirror. `MirroredMemoryProvider.maintain`
  *     assumed "the backend self-maintains (automem)" — it does not remove exact duplicates (one live
@@ -9,11 +10,6 @@
  *     — and it returned the BACKEND's counts, so the API reported `pruned: 0` while rows really did
  *     vanish from the mirror. Enabling upkeep therefore made the two stores diverge: agents kept
  *     recalling exactly what the console had been told was pruned.
- *
- *  B. `normalizeState` dropped `topicsVersion`, so dreaming's extractor-version check was true on every
- *     load and the CUMULATIVE topic map was wiped at the start of every pass (instapods reset on 29 of
- *     46 passes, instawp on 31 of 41; 666 and 1760 topic counts discarded). With MIN_TOPIC_COUNT = 3 the
- *     smaller tenant never once emitted its "the fleet frequently works on …" guidance line.
  *
  * Pure over an isolated home + a fake backend; no network, no tmux, no claude. */
 const fs = require('fs');
@@ -33,7 +29,6 @@ const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${
 const { loadAgentOS } = require(path.join(ROOT, 'dist/kernel.js'));
 const { SqliteMemoryProvider } = require(path.join(ROOT, 'dist/memory/sqlite-provider.js'));
 const { MirroredMemoryProvider } = require(path.join(ROOT, 'dist/memory/mirror.js'));
-const { normalizeState } = require(path.join(ROOT, 'dist/edge/dreaming.js'));
 
 const aos = loadAgentOS();
 
@@ -165,14 +160,6 @@ const setAge = (id, days) => aos.db.prepare('UPDATE memories SET created_at = ? 
   b4.rows.set('bk_orphan', { id: 'bk_orphan', tenant: aos.tenant, agentId: 'qa', content: 'only the backend knows this', tags: [], type: 'Insight', ts: Date.now(), scope: 'agent' });
   const got2 = await p4.recall({ tenant: aos.tenant, agentId: 'qa', query: 'orphan', limit: 5 });
   assert(got2.some((r) => r.id === 'bk_orphan' && r.content === 'only the backend knows this'), 'a record the mirror does not hold is passed through untouched');
-
-  // ── B. the learning state's extractor version survives a load ───────────────────────────────────
-  console.log('\ndreaming — the topic accumulator is not wiped on every load\n');
-  const roundTripped = normalizeState({ firstPass: 1, passes: 9, totals: {}, topics: { freescout: { count: 30, lastSeen: 2 } }, recent: [], watermark: 5, topicsVersion: 3 });
-  assert(roundTripped.topicsVersion === 3, 'topicsVersion survives normalizeState — the version check no longer fires every pass', `got ${roundTripped.topicsVersion}`);
-  assert(roundTripped.topics.freescout.count === 30, 'the cumulative topic counts come back intact');
-  const legacy = normalizeState({ firstPass: 1, passes: 2, totals: {}, topics: { old: { count: 4, lastSeen: 1 } }, recent: [] });
-  assert(legacy.topicsVersion === undefined, 'a state written before the field still reports no version, so its stale map IS retired once');
 
   console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m\n`);
   try { fs.rmSync(HOME, { recursive: true, force: true }); } catch {}

@@ -1,5 +1,10 @@
 # Agentric Self-Learning ("Dreaming") — Implementation Notes
 
+> **⚠ Retired in v0.514.0 (2026-12-18).** The Dreaming pass, its injected guidance and its
+> recommendations are gone; see `docs/insights-revisit.md` Step 6 for the evidence. The per-agent,
+> human-approved successor is nightly retros (`docs/retro-plan.md`). Consolidation survives on its own
+> cadence (Settings → Memory). This document is kept as history.
+
 > **Status (2026-06-23): shipped ✅.** Closes the long-standing gap "an eval signal is computed per run
 > but nothing consumes it" (Pillar 10). A periodic, deterministic pass reflects on what the fleet has
 > done, **compounds** it into durable knowledge, and **closes the loop** on both agent *behavior* and

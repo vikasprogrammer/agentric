@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type Recommendation, type DigestConfig, type DecisionsConfig, type DigestModel, type DreamingState, type Measurement, type Insights, type ImprovementTile, type MemoryCleanupPlan, type KbTidyPlan, type TaskReconcilePlan, type LibraryTidyPlan, type SessionTidyPlan, type StuckGoal, type TroubledAutomation, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
+import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
 import { type Branding, type PublicBranding, type NotificationPrefs, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
@@ -15815,7 +15815,7 @@ function KnowledgeBasePage({ me, permalink, nav }: { me: Member; permalink: stri
         <FolderNav paths={(pages ?? []).map((p) => p.section)} selected={folder} onSelect={setFolder} rootLabel="All pages" />
         <div className="space-y-3">
           {pages === null && <div className="text-xs text-muted-foreground">Loading…</div>}
-          {pages !== null && pages.length === 0 && <div className="text-xs text-muted-foreground">No pages yet. Agents and you write them; the self-learning pass also keeps an <code className="text-[10px]">operations/fleet-learnings</code> page.</div>}
+          {pages !== null && pages.length === 0 && <div className="text-xs text-muted-foreground">No pages yet. Agents and you write them, and the consolidation agent adds what keeps recurring across the fleet.</div>}
           {sections.filter((s) => folder === '' || s === folder || s.startsWith(folder + '/')).map((s) => (
             <div key={s}>
               <div className="mb-1 truncate text-[10px] uppercase tracking-wider text-muted-foreground" title={s}>{s}</div>
@@ -15908,9 +15908,8 @@ function KnowledgeBasePage({ me, permalink, nav }: { me: Member; permalink: stri
   )
 }
 
-/** The Memory hub — the store (Capture + Recall), with a slim stats strip for admins. The self-learning
- *  reflect loop (Distil + Apply) + the daily digest now live in their own top-level **Insights** nav
- *  (`DreamingSettings`), not a tab here. See docs/memory-model.md. */
+/** The Memory hub — the store (Capture + Recall), with a slim stats strip for admins. Consolidation is
+ *  configured in Settings → Memory. See docs/memory-model.md. */
 function MemoryPage({ agents, me }: { agents: AgentInfo[]; me: Member }) {
   const isAdmin = me.role === 'owner' || me.role === 'admin'
   return (
@@ -17203,7 +17202,7 @@ function SkillsPage() {
       {proposed.length > 0 && (
         <section className="space-y-2 rounded-lg border border-violet-200 bg-violet-50/40 p-3">
           <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-violet-700">
-            <Sparkles className="h-3.5 w-3.5" />Proposed by self-learning · {proposed.length}
+            <Sparkles className="h-3.5 w-3.5" />Proposed by agents · {proposed.length}
           </div>
           <p className="text-xs text-muted-foreground">
             An agent drafted these via <span className="font-mono">skill_propose</span>. They are <span className="font-medium text-foreground">not live</span> —
@@ -18107,7 +18106,7 @@ function SkillCard({ s, agents, onChanged }: { s: SkillSummary; agents: string[]
   )
 }
 
-// ── Insights (the intelligence / self-learning page) ───────────────────────────────────────────────
+// ── Insights (the retro review list) ───────────────────────────────────────────────
 /** Short "2h ago" / "3d ago" label for a past timestamp. */
 function agoLabel(ts: number): string {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000))
@@ -18116,34 +18115,16 @@ function agoLabel(ts: number): string {
   const h = Math.round(m / 60); if (h < 36) return `${h}h ago`
   return `${Math.round(h / 24)}d ago`
 }
-/** Short "in 5h" / "due" label for a future timestamp. */
-function untilLabel(ts: number): string {
-  const s = Math.round((ts - Date.now()) / 1000)
-  if (s <= 60) return 'due'
-  const m = Math.round(s / 60); if (m < 90) return `in ${m}m`
-  const h = Math.round(m / 60); if (h < 36) return `in ${h}h`
-  return `in ${Math.round(h / 24)}d`
-}
 
 /**
  * The **Insights** page: the review list for nightly retros (docs/retro-plan.md). Every agent's open
  * suggestions about its own prompt, one list, each with approve / reject, plus approve all / reject all
- * over what is showing. The older fleet-wide reflection (guidance, digest, recommendations) sits
- * collapsed below it until it is retired. `agentFilter` comes from the URL (`#/insights/<agent>`).
+ * over what is showing. `agentFilter` comes from the URL (`#/insights/<agent>`). The older fleet-wide
+ * reflection page was retired in v0.514.0; its digest, decisions and alerts settings moved to
+ * Settings → Reports and consolidation to Settings → Memory.
  */
 function InsightsPage({ me, agentFilter, nav }: { me: Member; agentFilter: string; nav: (r: Route, detail?: string) => void }) {
-  const [showLegacy, setShowLegacy] = useState(false)
-  return (
-    <div className="space-y-6">
-      <RetroReviewList me={me} agentFilter={agentFilter} onFilter={(a) => nav('insights', a)} />
-      <div className="space-y-3">
-        <button className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setShowLegacy((v) => !v)}>
-          <ChevronDown className={'h-3.5 w-3.5 transition ' + (showLegacy ? '' : '-rotate-90')} /> Fleet reflections, digest and recommendations (older)
-        </button>
-        {showLegacy && <DreamingSettings me={me} />}
-      </div>
-    </div>
-  )
+  return <RetroReviewList me={me} agentFilter={agentFilter} onFilter={(a) => nav('insights', a)} />
 }
 
 type PendingRetroFinding = RetroFinding & { applies: boolean; canApprove: boolean }
@@ -18260,57 +18241,27 @@ function RetroReviewList({ me, agentFilter, onFilter }: { me: Member; agentFilte
   )
 }
 
-/**
- * The **Insights** page (top-level nav) — plain-language, outcomes-first. The OS reviews what agents did
- * and gets smarter; this page leads with what it figured out (guidance steering agents) + things to
- * consider (config suggestions), then a review history, the daily digest, and how often it reviews.
- * Data from /api/dreaming (+ the live digest preview). Admin-only. Deliberately free of internal jargon
- * (reflect / gardener / episodes) — that vocabulary lives in the docs, not the user's face.
- */
-function DreamingSettings({ me, onChanged }: { me: Member; onChanged?: () => void }) {
-  const isAdmin = me.role === 'owner' || me.role === 'admin'
-  const [everyHours, setEveryHours] = useState('0')
-  const [last, setLast] = useState<number | undefined>(undefined)
-  const [stale, setStale] = useState(false)
-  const [apply, setApply] = useState(true)
-  const [guidance, setGuidance] = useState('')
-  const [recs, setRecs] = useState<Recommendation[]>([])
-  const [state, setState] = useState<DreamingState | null>(null)
-  const [measure, setMeasure] = useState<Measurement | null>(null)
-  const [insights, setInsights] = useState<Insights | null>(null)
-  const [improvements, setImprovements] = useState<ImprovementTile[]>([])
-  const [dxBusy, setDxBusy] = useState('')
-  const [dxHint, setDxHint] = useState('')
-  const [proposals, setProposals] = useState<string[]>([])
-  const [cleanup, setCleanup] = useState<MemoryCleanupPlan | null>(null)
-  const [cleanupBusy, setCleanupBusy] = useState(false)
-  const [kbTidy, setKbTidy] = useState<KbTidyPlan | null>(null)
-  const [taskRec, setTaskRec] = useState<TaskReconcilePlan | null>(null)
-  const [libTidy, setLibTidy] = useState<LibraryTidyPlan | null>(null)
-  const [sessTidy, setSessTidy] = useState<SessionTidyPlan | null>(null)
-  const [stuckGoals, setStuckGoals] = useState<StuckGoal[]>([])
-  const [goalsOpen, setGoalsOpen] = useState(false)
-  const [troubledAutos, setTroubledAutos] = useState<TroubledAutomation[]>([])
-  const [autosOpen, setAutosOpen] = useState(false)
-  const [alertsOn, setAlertsOn] = useState(true)
-  const toggleAlerts = async (on: boolean) => { setAlertsOn(on); await api.setInsightAlerts(on) }
+/** Settings → Reports — what the OS pushes to people without being asked: the end-of-day digest posted to
+ *  chat, each person's "decisions waiting on you" DM, and proactive Inbox alerts. These lived on the old
+ *  Insights page until v0.514.0. */
+function ReportsSettings() {
   const [busy, setBusy] = useState(false)
-  const [hint, setHint] = useState('')
-  const [result, setResult] = useState<string>('')
   const [digest, setDigest] = useState<DigestConfig>({ enabled: false, channel: '', hour: 18 })
   const [digestHint, setDigestHint] = useState('')
   const [decisions, setDecisions] = useState<DecisionsConfig>({ enabled: true, hour: 9 })
+  const [alertsOn, setAlertsOn] = useState(true)
+  const [preview, setPreview] = useState<DigestModel | null>(null)
+  const refresh = () => {
+    api.reportSettings().then((r) => { if (r.error) return; setDigest(r.digest); setDecisions(r.decisions); setAlertsOn(r.alertsEnabled !== false) }).catch(() => {})
+    api.digestToday().then((r) => { if (!r.error) setPreview(r) }).catch(() => {})
+  }
+  useEffect(() => { refresh() }, [])
+  const toggleAlerts = async (on: boolean) => { setAlertsOn(on); await api.setInsightAlerts(on) }
   const saveDecisions = async (patch: Partial<DecisionsConfig>) => {
     const next = { ...decisions, ...patch }; setDecisions(next); setDigestHint('')
     const r = await api.setDecisionsDigest(next)
     if (r.error) return setDigestHint('⚠ ' + r.error)
     if (r.decisions) setDecisions(r.decisions); setDigestHint('saved'); setTimeout(() => setDigestHint(''), 1500)
-  }
-  const [preview, setPreview] = useState<DigestModel | null>(null)
-
-  const refresh = () => {
-    api.dreaming().then((r) => { if (r.error) return; setEveryHours(String(r.everyHours ?? 0)); setLast(r.lastDreamedAt); setStale(r.stale === true); setApply(r.applyLearnings !== false); setGuidance(r.guidance ?? ''); setRecs(r.recommendations ?? []); setState(r.state ?? null); setMeasure(r.measurement ?? null); setInsights(r.insights ?? null); setImprovements(r.improvements ?? []); setProposals(r.proposals ?? []); setStuckGoals(r.stuckGoals ?? []); setTroubledAutos(r.troubledAutomations ?? []); setAlertsOn(r.alertsEnabled !== false); if (r.digest) setDigest(r.digest); if (r.decisions) setDecisions(r.decisions) }).catch(() => {})
-    api.digestToday().then((r) => { if (!r.error) setPreview(r) }).catch(() => {})
   }
   const saveDigest = async (patch: Partial<DigestConfig>) => {
     const next = { ...digest, ...patch }; setDigest(next); setDigestHint('')
@@ -18334,641 +18285,13 @@ function DreamingSettings({ me, onChanged }: { me: Member; onChanged?: () => voi
     setPreview(r); setDigestHint(`refreshed (${r.total} sessions) — regenerated from current data; the scheduled post will re-send`)
     setTimeout(() => setDigestHint(''), 4000); refresh()
   }
-  const diagnose = async (agent: string) => {
-    setDxBusy(agent); setDxHint('')
-    const r = await api.diagnose(agent); setDxBusy('')
-    setDxHint(r.error ? `⚠ ${r.error}` : r.spawned ? `Diagnosing ${agent}… the analyst will write it to Knowledge in a minute — refresh to see the link.` : (r.reason ?? 'nothing to diagnose'))
-    setTimeout(() => setDxHint(''), 6000)
-  }
-  const improve = async (agent: string) => {
-    setDxBusy(agent); setDxHint('')
-    const r = await api.improveAgent(agent); setDxBusy('')
-    setDxHint(r.error ? `⚠ ${r.error}` : r.spawned ? `Drafting a better CLAUDE.md for ${agent}… the improver will post a report + a proposal you can review — refresh in a minute.` : (r.reason ?? 'nothing to draft'))
-    setTimeout(() => setDxHint(''), 7000)
-  }
-  const applyProposal = async (agent: string) => {
-    setDxBusy(agent); const r = await api.applyProposal(agent); setDxBusy('')
-    setDxHint(r.error ? `⚠ ${r.error}` : `Applied — ${agent}'s CLAUDE.md updated (rev ${r.rev ?? '?'}), reversible in its history.`)
-    setTimeout(() => setDxHint(''), 6000); refresh()
-  }
-  const dismissProposal = async (agent: string) => {
-    setDxBusy(agent); await api.dismissProposal(agent); setDxBusy('')
-    setDxHint(`Dismissed the draft for ${agent}.`); setTimeout(() => setDxHint(''), 4000); refresh()
-  }
-  const disableAuto = async (id: string, name: string) => {
-    setDxBusy(id); const r = await api.updateAutomation(id, { enabled: false }); setDxBusy('')
-    setDxHint(r.error ? `⚠ ${r.error}` : `Disabled "${name}" — re-enable it any time on the Automations page.`)
-    setTimeout(() => setDxHint(''), 5000); refresh()
-  }
-  const runAuto = async (id: string, name: string) => {
-    setDxBusy(id); const r = await api.runAutomation(id); setDxBusy('')
-    setDxHint(r.error ? `⚠ ${r.error}` : r.ok ? `Ran "${name}" now — check its result on the Automations page.` : (r.reason ?? 'could not run'))
-    setTimeout(() => setDxHint(''), 6000)
-  }
-  const planStuckGoal = async (id: string, title: string) => {
-    setDxBusy(id); const r = await api.planGoal(id); setDxBusy('')
-    setDxHint(r.error ? `⚠ ${r.error}` : `Planning "${title}"… the strategist will file next tasks under the goal (review + dispatch them on the Goals page).`)
-    setTimeout(() => setDxHint(''), 7000)
-  }
-  const draftSkill = async () => {
-    setCleanupBusy(true); const r = await api.draftSkill(); setCleanupBusy(false)
-    setDxHint(r.error ? `⚠ ${r.error}` : r.spawned ? `Mining ${r.items ?? ''} recent runs for a reusable pattern… if the scout finds one it'll appear as a proposal on the Skills page to review & publish.` : (r.reason ?? 'no candidate'))
-    setTimeout(() => setDxHint(''), 8000)
-  }
-  const previewKbTidy = async () => {
-    setCleanupBusy(true); const r = await api.kbTidyPreview(); setCleanupBusy(false)
-    if (r.error || !r.plan) return setDxHint(`⚠ ${r.error ?? 'could not build a plan'}`)
-    setKbTidy(r.plan)
-  }
-  const applyKbTidy = async () => {
-    setCleanupBusy(true); const r = await api.kbTidyApply(); setCleanupBusy(false); setKbTidy(null)
-    setDxHint(r.error ? `⚠ ${r.error}` : `Archived ${r.archived ?? 0} dead page${r.archived === 1 ? '' : 's'} — recoverable from page history.`)
-    setTimeout(() => setDxHint(''), 6000); refresh()
-  }
-  const previewTaskReconcile = async () => {
-    setCleanupBusy(true); const r = await api.taskReconcilePreview(); setCleanupBusy(false)
-    if (r.error || !r.plan) return setDxHint(`⚠ ${r.error ?? 'could not build a plan'}`)
-    setTaskRec(r.plan)
-  }
-  const applyTaskReconcile = async () => {
-    setCleanupBusy(true); const r = await api.taskReconcileApply(); setCleanupBusy(false); setTaskRec(null)
-    setDxHint(r.error ? `⚠ ${r.error}` : `Closed ${r.closed ?? 0} finished task${r.closed === 1 ? '' : 's'} — reopen any from the board if needed.`)
-    setTimeout(() => setDxHint(''), 6000); refresh()
-  }
-  const previewLibraryTidy = async () => {
-    setCleanupBusy(true); const r = await api.libraryTidyPreview(); setCleanupBusy(false)
-    if (r.error || !r.plan) return setDxHint(`⚠ ${r.error ?? 'could not build a plan'}`)
-    setLibTidy(r.plan)
-  }
-  const applyLibraryTidy = async () => {
-    setCleanupBusy(true); const r = await api.libraryTidyApply(); setCleanupBusy(false); setLibTidy(null)
-    setDxHint(r.error ? `⚠ ${r.error}` : `Archived ${r.archived ?? 0} artifact${r.archived === 1 ? '' : 's'} — restore any from the Library.`)
-    setTimeout(() => setDxHint(''), 6000); refresh()
-  }
-  const previewSessionTidy = async () => {
-    setCleanupBusy(true); const r = await api.sessionTidyPreview(); setCleanupBusy(false)
-    if (r.error || !r.plan) return setDxHint(`⚠ ${r.error ?? 'could not build a plan'}`)
-    setSessTidy(r.plan)
-  }
-  const applySessionTidy = async () => {
-    setCleanupBusy(true); const r = await api.sessionTidyApply(); setCleanupBusy(false); setSessTidy(null)
-    setDxHint(r.error ? `⚠ ${r.error}` : `Archived ${r.archived ?? 0} session${r.archived === 1 ? '' : 's'} — restore any from Sessions.`)
-    setTimeout(() => setDxHint(''), 6000); refresh()
-  }
-  const previewCleanup = async () => {
-    setCleanupBusy(true); const r = await api.memoryCleanupPreview(); setCleanupBusy(false)
-    if (r.error || !r.plan) return setDxHint(`⚠ ${r.error ?? 'could not build a plan'}`)
-    setCleanup(r.plan)
-  }
-  const applyCleanup = async () => {
-    setCleanupBusy(true); const r = await api.memoryCleanupApply(); setCleanupBusy(false); setCleanup(null)
-    setDxHint(r.error ? `⚠ ${r.error}` : `Cleaned up memory — pruned ${r.pruned ?? 0}, merged ${r.merged ?? 0}.`)
-    setTimeout(() => setDxHint(''), 6000); refresh()
-  }
-  const applyRec = async (id: string) => { setBusy(true); const r = await api.applyRecommendation(id); setBusy(false); if (r.error) return setHint('⚠ ' + r.error); setHint('applied'); setTimeout(() => setHint(''), 1500); refresh() }
-  const dismissRec = async (id: string) => { setBusy(true); await api.dismissRecommendation(id); setBusy(false); refresh() }
-  useEffect(() => { refresh() /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [])
-  const toggleApply = async (on: boolean) => { setApply(on); await api.setApplyLearnings(on) }
-
-  const save = async () => {
-    setBusy(true); setHint('')
-    const r = await api.setDreaming(Number(everyHours) || 0)
-    setBusy(false)
-    if (r.error) return setHint('⚠ ' + r.error)
-    setEveryHours(String(r.everyHours)); setHint('saved'); setTimeout(() => setHint(''), 1500)
-  }
-  const runNow = async () => {
-    setBusy(true); setHint(''); setResult('')
-    const r = await api.dreamingRun()
-    setBusy(false)
-    if (r.error) return setHint('⚠ ' + r.error)
-    if (r.skipped) { setResult('No new activity since the last review — nothing new to learn.') }
-    else {
-      const deeper = r.consolidation?.spawned ? ' Also started a deeper review of the newest activity.' : ''
-      setResult(`Reviewed ${r.sessions ?? 0} run${r.sessions === 1 ? '' : 's'} → updated the lessons below.${deeper}`)
-    }
-    refresh(); onChanged?.()
-  }
-
-  if (!isAdmin) return <div className="text-sm text-muted-foreground">Owner or admin access required.</div>
-  const totals = state?.totals
-  const runs = totals?.sessions ?? 0
-  const rate = totals && totals.sessions ? Math.round((totals.success / totals.sessions) * 100) : null
-  const everyN = Number(everyHours) || 0
-  const nextAt = last && everyN > 0 ? last + everyN * 3_600_000 : undefined
-  const lessons = guidance.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('- ')).map((l) => l.slice(2).trim())
   return (
     <div className="space-y-4">
-      {/* Hero — one plain sentence + a live status line, outcomes up top. */}
-      <div className="space-y-2">
-        <p className="text-sm text-muted-foreground">The OS automatically reviews what your agents did and gets smarter — spotting what works, what’s going wrong, and steering every agent accordingly. Nothing to set up.</p>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span>{last ? <>Last review <strong className="text-foreground">{agoLabel(last)}</strong></> : 'No review yet'}</span>
-          {runs > 0 && <span><strong className="text-foreground">{runs}</strong> runs reviewed</span>}
-          {rate != null && <span><strong className="text-foreground">{rate}%</strong> success</span>}
-          <span>{everyN > 0 ? <>next {nextAt ? untilLabel(nextAt) : `every ${everyN}h`}</> : 'auto-review off'}</span>
-          <Button size="sm" variant="outline" onClick={runNow} disabled={busy} className="ml-auto"><Sparkles className="mr-1 h-3.5 w-3.5" />Review now</Button>
-        </div>
-        {result && <div className="rounded-md border bg-muted/40 p-2 text-xs">{result}</div>}
-        {stale && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>These insights are <strong>stale</strong>{last ? <> — last reviewed {agoLabel(last)}</> : ''}. {everyN > 0 ? 'Auto-review has fallen behind.' : 'Auto-review is off.'} Guidance is no longer being applied to agents until you refresh.</span>
-            <Button size="sm" variant="outline" onClick={runNow} disabled={busy} className="ml-auto h-7"><Sparkles className="mr-1 h-3.5 w-3.5" />Review now</Button>
-          </div>
-        )}
-      </div>
-
-      {/* Improvement tiles — one per OS domain, opportunities first. Full width above the masonry. */}
-      {improvements.length > 0 && (
-        <div>
-          <div className="mb-2 text-[11px] uppercase tracking-wider text-muted-foreground">Improvements</div>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-            {[...improvements].sort((a, b) => b.count - a.count).map((t) => {
-              const inner = (
-                <>
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground">{t.domain}</span>
-                    {t.count > 0 ? <span className="text-lg font-semibold tabular-nums">{t.count}</span> : <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
-                  </div>
-                  <div className="mt-0.5 text-sm font-medium leading-tight">{t.title}</div>
-                  <div className="mt-1 line-clamp-3 text-[11px] leading-snug text-muted-foreground">{t.detail}</div>
-                </>
-              )
-              const cls = `flex flex-col rounded-lg border p-3 text-left transition-colors hover:bg-muted/50 ${t.count > 0 ? '' : 'opacity-60'}`
-              // Memory tile is generative: preview the exact prune/merge plan in place rather than navigate.
-              if (t.domain === 'memory' && t.count > 0) return (
-                <button key={t.domain} onClick={previewCleanup} disabled={cleanupBusy} className={`${cls} disabled:opacity-50`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{cleanupBusy ? 'building preview…' : 'Preview cleanup →'}</div>
-                </button>
-              )
-              // KB tile is generative: preview which dead pages would be archived (soft, revertable).
-              if (t.domain === 'kb' && t.count > 0) return (
-                <button key={t.domain} onClick={previewKbTidy} disabled={cleanupBusy} className={`${cls} disabled:opacity-50`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{cleanupBusy ? 'building preview…' : 'Preview tidy →'}</div>
-                </button>
-              )
-              // Tasks tile is generative: preview drifted tasks; apply closes the finished-but-open ones.
-              if (t.domain === 'tasks' && t.count > 0) return (
-                <button key={t.domain} onClick={previewTaskReconcile} disabled={cleanupBusy} className={`${cls} disabled:opacity-50`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{cleanupBusy ? 'building preview…' : 'Preview reconcile →'}</div>
-                </button>
-              )
-              // Library tile is generative: preview orphaned artifacts; apply soft-archives them (restorable).
-              if (t.domain === 'library' && t.count > 0) return (
-                <button key={t.domain} onClick={previewLibraryTidy} disabled={cleanupBusy} className={`${cls} disabled:opacity-50`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{cleanupBusy ? 'building preview…' : 'Preview declutter →'}</div>
-                </button>
-              )
-              // Sessions tile is generative: preview old settled runs; apply soft-archives the done ones.
-              if (t.domain === 'sessions' && t.count > 0) return (
-                <button key={t.domain} onClick={previewSessionTidy} disabled={cleanupBusy} className={`${cls} disabled:opacity-50`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{cleanupBusy ? 'building preview…' : 'Preview archive →'}</div>
-                </button>
-              )
-              // Goals tile: expand the stuck goals in place, each with a "plan" that spawns the strategist.
-              if (t.domain === 'goals' && t.count > 0) return (
-                <button key={t.domain} onClick={() => setGoalsOpen((v) => !v)} className={`${cls}`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{goalsOpen ? 'Hide stuck goals' : 'Unstick →'}</div>
-                </button>
-              )
-              // Automations tile: expand the errored/idle ones in place, each with its cause + disable/run.
-              if (t.domain === 'automations' && t.count > 0) return (
-                <button key={t.domain} onClick={() => setAutosOpen((v) => !v)} className={`${cls}`}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{autosOpen ? 'Hide' : 'Triage →'}</div>
-                </button>
-              )
-              // Skills tile is generative too: mine fleet patterns for a NEW skill, and (if any) review the queue.
-              if (t.domain === 'skills') return (
-                <div key={t.domain} className={cls}>
-                  {inner}
-                  <div className="mt-2 flex items-center gap-3 text-[11px] font-medium">
-                    <button onClick={draftSkill} disabled={cleanupBusy} className="text-primary underline underline-offset-2 disabled:opacity-50">{cleanupBusy ? 'mining…' : 'Draft a skill'}</button>
-                    {t.count > 0 && <a href={t.href} className="text-emerald-600 underline underline-offset-2">Review {t.count} →</a>}
-                  </div>
-                </div>
-              )
-              return (
-                <a key={t.domain} href={t.href} className={cls}>
-                  {inner}
-                  <div className="mt-2 text-[11px] font-medium text-primary">{t.actionLabel} →</div>
-                </a>
-              )
-            })}
-          </div>
-          {cleanup && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="font-medium">Memory cleanup preview <span className="font-normal text-muted-foreground">— nothing is deleted until you apply</span></div>
-                <div className="flex items-center gap-2">
-                  <button onClick={applyCleanup} disabled={cleanupBusy || (cleanup.prune.total + cleanup.merge.drops === 0)} className="rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50">{cleanupBusy ? 'applying…' : `Apply — remove ${cleanup.prune.total + cleanup.merge.drops}`}</button>
-                  <button onClick={() => setCleanup(null)} className="text-[11px] text-muted-foreground underline underline-offset-2">Cancel</button>
-                </div>
-              </div>
-              <div className="text-[11px] text-muted-foreground">Policy: prune never-recalled memories older than <strong>{cleanup.opts.pruneAfterDays}d</strong> below importance <strong>{cleanup.opts.keepImportance}</strong>; merge duplicates{cleanup.opts.dedupeThreshold != null ? ` (cosine ≥ ${cleanup.opts.dedupeThreshold})` : ' (exact-content)'}.</div>
-              <div className="mt-2 grid gap-3 md:grid-cols-2">
-                <div>
-                  <div className="mb-1 font-medium">Prune — {cleanup.prune.total} never-recalled</div>
-                  {cleanup.prune.total === 0 ? <div className="text-muted-foreground">nothing to prune</div> : (
-                    <ul className="space-y-0.5">
-                      {cleanup.prune.sample.map((m) => <li key={m.id} className="truncate text-muted-foreground"><span className="text-foreground">{m.agent}</span> · {m.ageDays}d · {m.snippet}</li>)}
-                      {cleanup.prune.total > cleanup.prune.sample.length && <li className="text-muted-foreground">+{cleanup.prune.total - cleanup.prune.sample.length} more…</li>}
-                    </ul>
-                  )}
-                </div>
-                <div>
-                  <div className="mb-1 font-medium">Merge — {cleanup.merge.groups} group{cleanup.merge.groups === 1 ? '' : 's'}, {cleanup.merge.drops} removed</div>
-                  {cleanup.merge.groups === 0 ? <div className="text-muted-foreground">no duplicates</div> : (
-                    <ul className="space-y-0.5">
-                      {cleanup.merge.sample.map((g, i) => <li key={i} className="truncate text-muted-foreground"><span className="text-foreground">{g.agent}</span> · −{g.drop} dup · {g.keepSnippet}</li>)}
-                      {cleanup.merge.groups > cleanup.merge.sample.length && <li className="text-muted-foreground">+{cleanup.merge.groups - cleanup.merge.sample.length} more group{cleanup.merge.groups - cleanup.merge.sample.length === 1 ? '' : 's'}…</li>}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-          {kbTidy && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="font-medium">KB tidy preview <span className="font-normal text-muted-foreground">— archiving is soft (recoverable from page history)</span></div>
-                <div className="flex items-center gap-2">
-                  <button onClick={applyKbTidy} disabled={cleanupBusy || kbTidy.dead.total === 0} className="rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50">{cleanupBusy ? 'archiving…' : `Archive ${kbTidy.dead.total} dead`}</button>
-                  <button onClick={() => setKbTidy(null)} className="text-[11px] text-muted-foreground underline underline-offset-2">Cancel</button>
-                </div>
-              </div>
-              <div className="mt-2 grid gap-3 md:grid-cols-2">
-                <div>
-                  <div className="mb-1 font-medium">Archive — {kbTidy.dead.total} dead <span className="font-normal text-muted-foreground">(never read, {kbTidy.deadAfterDays}d+ old)</span></div>
-                  {kbTidy.dead.total === 0 ? <div className="text-muted-foreground">nothing dead to archive</div> : (
-                    <ul className="space-y-0.5">
-                      {kbTidy.dead.sample.map((pg) => <li key={pg.id} className="truncate text-muted-foreground"><span className="text-foreground">{pg.section}/{pg.slug}</span> · {pg.ageDays}d</li>)}
-                      {kbTidy.dead.total > kbTidy.dead.sample.length && <li className="text-muted-foreground">+{kbTidy.dead.total - kbTidy.dead.sample.length} more…</li>}
-                    </ul>
-                  )}
-                </div>
-                <div>
-                  <div className="mb-1 font-medium">Review — {kbTidy.stale.total} stale <span className="font-normal text-muted-foreground">(unread {kbTidy.staleAfterDays}d+)</span></div>
-                  {kbTidy.stale.total === 0 ? <div className="text-muted-foreground">nothing stale</div> : (
-                    <ul className="space-y-0.5">
-                      {kbTidy.stale.sample.map((pg) => <li key={pg.id} className="truncate text-muted-foreground"><a href="#/kb" className="text-foreground underline underline-offset-2">{pg.section}/{pg.slug}</a> · last read {pg.lastReadDays}d ago</li>)}
-                      {kbTidy.stale.total > kbTidy.stale.sample.length && <li className="text-muted-foreground">+{kbTidy.stale.total - kbTidy.stale.sample.length} more…</li>}
-                    </ul>
-                  )}
-                  <div className="mt-1 text-[10px] text-muted-foreground">Stale pages were useful once — refresh or archive them by hand in <a href="#/kb" className="underline">Knowledge</a>.</div>
-                </div>
-              </div>
-            </div>
-          )}
-          {taskRec && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="font-medium">Task reconcile preview <span className="font-normal text-muted-foreground">— closing is reversible (reopen from the board)</span></div>
-                <div className="flex items-center gap-2">
-                  <button onClick={applyTaskReconcile} disabled={cleanupBusy || taskRec.finished.total === 0} className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50">{cleanupBusy ? 'closing…' : `Close ${taskRec.finished.total} finished`}</button>
-                  <button onClick={() => setTaskRec(null)} className="text-[11px] text-muted-foreground underline underline-offset-2">Cancel</button>
-                </div>
-              </div>
-              <div className="mt-2 grid gap-3 md:grid-cols-2">
-                <div>
-                  <div className="mb-1 font-medium">Close — {taskRec.finished.total} finished <span className="font-normal text-muted-foreground">(run succeeded, left open)</span></div>
-                  {taskRec.finished.total === 0 ? <div className="text-muted-foreground">nothing to close</div> : (
-                    <ul className="space-y-0.5">
-                      {taskRec.finished.sample.map((t) => <li key={t.id} className="truncate text-muted-foreground"><a href="#/tasks" className="text-foreground underline underline-offset-2">{t.title}</a> · done {t.endedDaysAgo}d ago</li>)}
-                      {taskRec.finished.total > taskRec.finished.sample.length && <li className="text-muted-foreground">+{taskRec.finished.total - taskRec.finished.sample.length} more…</li>}
-                    </ul>
-                  )}
-                </div>
-                <div>
-                  <div className="mb-1 font-medium">Review — {taskRec.stalled.total} stalled <span className="font-normal text-muted-foreground">(run failed/died)</span></div>
-                  {taskRec.stalled.total === 0 ? <div className="text-muted-foreground">nothing stalled</div> : (
-                    <ul className="space-y-0.5">
-                      {taskRec.stalled.sample.map((t) => <li key={t.id} className="truncate text-muted-foreground"><a href="#/tasks" className="text-foreground underline underline-offset-2">{t.title}</a> · {t.outcome} {t.endedDaysAgo}d ago</li>)}
-                      {taskRec.stalled.total > taskRec.stalled.sample.length && <li className="text-muted-foreground">+{taskRec.stalled.total - taskRec.stalled.sample.length} more…</li>}
-                    </ul>
-                  )}
-                  <div className="mt-1 text-[10px] text-muted-foreground">Stalled tasks need a human call — re-dispatch, reassign, or block them in <a href="#/tasks" className="underline">Tasks</a>.</div>
-                </div>
-              </div>
-            </div>
-          )}
-          {libTidy && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="font-medium">Library declutter preview <span className="font-normal text-muted-foreground">— archiving is soft (restore from the Library)</span></div>
-                <div className="flex items-center gap-2">
-                  <button onClick={applyLibraryTidy} disabled={cleanupBusy || libTidy.dead.total === 0} className="rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50">{cleanupBusy ? 'archiving…' : `Archive ${libTidy.dead.total}${libTidy.dead.bytes ? ` · ${fmtBytes(libTidy.dead.bytes)}` : ''}`}</button>
-                  <button onClick={() => setLibTidy(null)} className="text-[11px] text-muted-foreground underline underline-offset-2">Cancel</button>
-                </div>
-              </div>
-              <div className="mt-2 grid gap-3 md:grid-cols-2">
-                <div>
-                  <div className="mb-1 font-medium">Archive — {libTidy.dead.total} orphaned <span className="font-normal text-muted-foreground">(run gone, never shared, {libTidy.deadAfterDays}d+ old)</span></div>
-                  {libTidy.dead.total === 0 ? <div className="text-muted-foreground">nothing orphaned to archive</div> : (
-                    <ul className="space-y-0.5">
-                      {libTidy.dead.sample.map((a) => <li key={a.id} className="truncate text-muted-foreground"><span className="text-foreground">{a.title}</span> · {a.kind} · {a.ageDays}d · {fmtBytes(a.bytes)}</li>)}
-                      {libTidy.dead.total > libTidy.dead.sample.length && <li className="text-muted-foreground">+{libTidy.dead.total - libTidy.dead.sample.length} more…</li>}
-                    </ul>
-                  )}
-                </div>
-                <div>
-                  <div className="mb-1 font-medium">Review — {libTidy.stale.total} old &amp; private <span className="font-normal text-muted-foreground">(unshared {libTidy.staleAfterDays}d+)</span></div>
-                  {libTidy.stale.total === 0 ? <div className="text-muted-foreground">nothing stale</div> : (
-                    <ul className="space-y-0.5">
-                      {libTidy.stale.sample.map((a) => <li key={a.id} className="truncate text-muted-foreground"><a href="#/artifacts" className="text-foreground underline underline-offset-2">{a.title}</a> · {a.ageDays}d</li>)}
-                      {libTidy.stale.total > libTidy.stale.sample.length && <li className="text-muted-foreground">+{libTidy.stale.total - libTidy.stale.sample.length} more…</li>}
-                    </ul>
-                  )}
-                  <div className="mt-1 text-[10px] text-muted-foreground">These still belong to a live run — keep, share, or delete them by hand in <a href="#/artifacts" className="underline">Library</a>.</div>
-                </div>
-              </div>
-            </div>
-          )}
-          {sessTidy && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="font-medium">Session archive preview <span className="font-normal text-muted-foreground">— archiving hides them (restore from Sessions)</span></div>
-                <div className="flex items-center gap-2">
-                  <button onClick={applySessionTidy} disabled={cleanupBusy || sessTidy.dead.total === 0} className="rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50">{cleanupBusy ? 'archiving…' : `Archive ${sessTidy.dead.total} done`}</button>
-                  <button onClick={() => setSessTidy(null)} className="text-[11px] text-muted-foreground underline underline-offset-2">Cancel</button>
-                </div>
-              </div>
-              <div className="mt-2 grid gap-3 md:grid-cols-2">
-                <div>
-                  <div className="mb-1 font-medium">Archive — {sessTidy.dead.total} done <span className="font-normal text-muted-foreground">(cleanly finished, {sessTidy.deadAfterDays}d+ old)</span></div>
-                  {sessTidy.dead.total === 0 ? <div className="text-muted-foreground">nothing to archive</div> : (
-                    <ul className="space-y-0.5">
-                      {sessTidy.dead.sample.map((s) => <li key={s.id} className="truncate text-muted-foreground"><span className="text-foreground">{s.title}</span> · {s.agent} · {s.ageDays}d</li>)}
-                      {sessTidy.dead.total > sessTidy.dead.sample.length && <li className="text-muted-foreground">+{sessTidy.dead.total - sessTidy.dead.sample.length} more…</li>}
-                    </ul>
-                  )}
-                </div>
-                <div>
-                  <div className="mb-1 font-medium">Review — {sessTidy.stale.total} stopped/crashed</div>
-                  {sessTidy.stale.total === 0 ? <div className="text-muted-foreground">nothing failed</div> : (
-                    <ul className="space-y-0.5">
-                      {sessTidy.stale.sample.map((s) => <li key={s.id} className="truncate text-muted-foreground"><span className="text-foreground">{s.title}</span> · <span className={s.status === 'crashed' ? 'text-red-600' : ''}>{s.status}</span> · {s.ageDays}d</li>)}
-                      {sessTidy.stale.total > sessTidy.stale.sample.length && <li className="text-muted-foreground">+{sessTidy.stale.total - sessTidy.stale.sample.length} more…</li>}
-                    </ul>
-                  )}
-                  <div className="mt-1 text-[10px] text-muted-foreground">A failed run may be worth a look — review in <a href="#/sessions" className="underline">Sessions</a> before hiding by hand.</div>
-                </div>
-              </div>
-            </div>
-          )}
-          {goalsOpen && stuckGoals.length > 0 && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 font-medium">Stuck goals <span className="font-normal text-muted-foreground">— plan spawns the strategist to file next tasks (you review + dispatch)</span></div>
-              <ul className="space-y-1">
-                {stuckGoals.map((g) => (
-                  <li key={g.id} className="flex items-baseline gap-2 border-b py-1 last:border-0">
-                    <a href={`#/goals/${g.id}`} className="flex-1 truncate font-medium underline-offset-2 hover:underline">{g.title}</a>
-                    <span className="shrink-0 text-muted-foreground">{g.days}d idle</span>
-                    <button onClick={() => planStuckGoal(g.id, g.title)} disabled={dxBusy === g.id} className="shrink-0 text-primary underline underline-offset-2 disabled:opacity-50">{dxBusy === g.id ? 'planning…' : 'plan'}</button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {autosOpen && troubledAutos.length > 0 && (
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-xs">
-              <div className="mb-2 font-medium">Automations needing attention <span className="font-normal text-muted-foreground">— see the cause, then re-run or disable</span></div>
-              <ul className="space-y-1.5">
-                {troubledAutos.map((a) => (
-                  <li key={a.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b py-1 last:border-0">
-                    <a href="#/automations" className="max-w-[12rem] truncate font-medium underline-offset-2 hover:underline">{a.name}</a>
-                    <span className={`shrink-0 rounded px-1 text-[10px] ${a.reason === 'errored' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>{a.reason}</span>
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={a.detail}>{a.detail}</span>
-                    {a.reason === 'idle' && <button onClick={() => runAuto(a.id, a.name)} disabled={dxBusy === a.id} className="shrink-0 text-primary underline underline-offset-2 disabled:opacity-50">{dxBusy === a.id ? '…' : 'run now'}</button>}
-                    <button onClick={() => disableAuto(a.id, a.name)} disabled={dxBusy === a.id} className="shrink-0 text-muted-foreground underline underline-offset-2 disabled:opacity-50">disable</button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Cards in a responsive 2-column masonry so more intelligence fits above the fold (single column on
-          narrow screens). break-inside-avoid keeps each card whole; mb-4 spaces them within a column. */}
-      <div className="columns-1 md:columns-2 2xl:columns-3 gap-4 [&>*]:mb-4 [&>*]:break-inside-avoid">
-
-      {/* Is it working? — the measurement loop: success-rate trend + did each applied change help. */}
-      {measure && (measure.recent.rate != null || measure.trend.some((b) => b.rate != null)) && (() => {
-        const maxRate = Math.max(1, ...measure.trend.map((b) => b.rate ?? 0))
-        const dv = measure.deltaPp
-        // `no-action` is the point of this block, not an error state: an alert nobody acted on is a
-        // failed alert, and it should read that way rather than hiding among the neutral verdicts.
-        const CV: Record<string, { label: string; cls: string }> = {
-          resolved: { label: 'stopped', cls: 'text-emerald-600' }, ongoing: { label: 'still happening', cls: 'text-red-600' },
-          'no-action': { label: 'nobody acted', cls: 'text-amber-600' }, 'too-early': { label: 'too early to tell', cls: 'text-muted-foreground' },
-        }
-        return (
-          <Card>
-            <CardContent className="space-y-3 p-4">
-              <div>
-                <div className="text-sm font-medium">Is it working?</div>
-                <p className="text-xs text-muted-foreground">Whether the fleet is actually getting better, and whether each change you applied moved the needle. This is a correlation over real runs, not a controlled test — the run counts are shown so a thin signal reads as thin.</p>
-              </div>
-              {measure.recent.rate != null && (
-                <div className="text-sm">
-                  Success rate <strong>{measure.recent.rate}%</strong> <span className="text-xs text-muted-foreground">last 7 days ({measure.recent.n} runs{measure.recent.unknownShare ? `, ${measure.recent.unknownShare}% undecidable` : ''})</span>
-                  {dv != null && <span className={`ml-1 text-xs ${dv > 0 ? 'text-emerald-600' : dv < 0 ? 'text-red-600' : 'text-muted-foreground'}`}>{dv > 0 ? '▲' : dv < 0 ? '▼' : '■'} {dv > 0 ? '+' : ''}{dv} pts vs the week before</span>}
-                </div>
-              )}
-              <div className="space-y-1">
-                {measure.trend.filter((b) => b.total > 0).map((b) => (
-                  <div key={b.start} className="flex items-center gap-2 text-[11px]">
-                    <span className="w-12 shrink-0 text-muted-foreground">{b.label}</span>
-                    <div className="h-3 flex-1 overflow-hidden rounded bg-muted">
-                      <div className="h-full rounded bg-emerald-500/70" style={{ width: `${Math.round(((b.rate ?? 0) / maxRate) * 100)}%` }} />
-                    </div>
-                    <span className="w-16 shrink-0 tabular-nums text-muted-foreground">{b.rate ?? 0}% · {b.total}</span>
-                  </div>
-                ))}
-              </div>
-              {measure.cards.length > 0 && (
-                <div className="space-y-1.5 border-t pt-2">
-                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Did the alerts lead anywhere?</div>
-                  {measure.cards.map((c) => (
-                    <div key={c.key} className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                      <span className="font-medium">{c.title}</span>
-                      <span className="text-muted-foreground">{new Date(c.postedAt).toLocaleDateString()}</span>
-                      <span className="text-muted-foreground">{c.before} before → {c.after} since{c.afterDays ? ` (${c.afterDays}d)` : ''}</span>
-                      <span className={`font-medium ${CV[c.verdict].cls}`}>{CV[c.verdict].label}</span>
-                    </div>
-                  ))}
-                  <p className="text-[10px] text-muted-foreground">Counts of the thing the alert was about, not a success rate — before it was raised, and since someone acted on it.</p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )
-      })()}
-
-      {/* Fleet scorecard — per-agent performance (owner intelligence). */}
-      {insights && insights.agents.length > 0 && (
-        <Card>
-          <CardContent className="space-y-2 p-4">
-            <div>
-              <div className="text-sm font-medium">Fleet scorecard <span className="text-[11px] font-normal text-muted-foreground">— per agent, last {insights.windowDays} days</span></div>
-              <p className="text-xs text-muted-foreground">Who’s carrying the load, who’s struggling, and what each agent actually spends its runs on.</p>
-            </div>
-            <div className="space-y-1">
-              {insights.agents.map((a) => {
-                const rateCls = a.rate == null ? 'text-muted-foreground' : a.rate >= 70 ? 'text-emerald-600' : a.rate >= 40 ? 'text-amber-600' : 'text-red-600'
-                const struggling = a.rate != null && a.rate < 50 && (a.failed + a.stopped + a.crashed) >= 2
-                return (
-                  <div key={a.agent} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b py-1.5 text-xs last:border-0">
-                    <a className="w-40 shrink-0 truncate font-medium underline-offset-2 hover:underline" href={`#/agents/${a.agent}`}>{a.agent}</a>
-                    <span className={`w-10 shrink-0 tabular-nums font-medium ${rateCls}`}>{a.rate == null ? '—' : `${a.rate}%`}</span>
-                    <span className="text-muted-foreground">{a.runs} run{a.runs === 1 ? '' : 's'}{a.failed ? ` · ${a.failed} failed` : ''}{a.crashed ? ` · ${a.crashed} crashed` : ''}{a.stopped ? ` · ${a.stopped} stopped` : ''}{a.chats ? ` · ${a.chats} chats` : ''}</span>
-                    {a.focus.length > 0 && <span className="text-muted-foreground">· {a.focus.join(', ')}</span>}
-                    <span className="ml-auto flex shrink-0 items-baseline gap-2">
-                      {proposals.includes(a.agent) ? (
-                        <>
-                          <a href={`#/kb`} className="text-emerald-600 underline underline-offset-2" title="Read the drafted CLAUDE.md in Knowledge">review draft →</a>
-                          <button onClick={() => applyProposal(a.agent)} disabled={dxBusy === a.agent} className="text-emerald-600 underline underline-offset-2 disabled:opacity-50">{dxBusy === a.agent ? '…' : 'apply'}</button>
-                          <button onClick={() => dismissProposal(a.agent)} disabled={dxBusy === a.agent} className="text-muted-foreground underline underline-offset-2 disabled:opacity-50">dismiss</button>
-                        </>
-                      ) : (
-                        <>
-                          {a.diagnosis
-                            ? <a href="#/kb" className="text-emerald-600 underline underline-offset-2" title={`updated ${new Date(a.diagnosis.at).toLocaleString()}`}>diagnosis →</a>
-                            : struggling && <button onClick={() => diagnose(a.agent)} disabled={dxBusy === a.agent} className="text-primary underline underline-offset-2 disabled:opacity-50">{dxBusy === a.agent ? 'diagnosing…' : 'diagnose'}</button>}
-                          {struggling && <button onClick={() => improve(a.agent)} disabled={dxBusy === a.agent} className="text-primary underline underline-offset-2 disabled:opacity-50">{dxBusy === a.agent ? '…' : 'draft fix'}</button>}
-                        </>
-                      )}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-            {dxHint && <div className="text-[11px] text-muted-foreground">{dxHint}</div>}
-            <p className="text-[11px] text-muted-foreground"><strong>Diagnose</strong> spawns the analyst to find WHY an agent struggles (→ <a className="underline" href="#/kb">Knowledge</a>); <strong>draft fix</strong> spawns the improver to rewrite its CLAUDE.md as a proposal you <strong>apply</strong> (reversible) or <strong>dismiss</strong>.</p>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Friction — what keeps getting rejected / waiting on a human (owner intelligence). */}
-      {insights && (insights.friction.rejections.length > 0 || insights.friction.pendingApprovals > 0) && (
-        <Card>
-          <CardContent className="space-y-2 p-4">
-            <div>
-              <div className="text-sm font-medium">Friction <span className="text-[11px] font-normal text-muted-foreground">— where the fleet keeps getting blocked</span></div>
-              <p className="text-xs text-muted-foreground">Capabilities that keep getting rejected at approval (decide once — deny outright, or auto-allow in <a className="underline" href="#/settings">Policy</a>), and approvals waiting on a person.</p>
-            </div>
-            {insights.friction.rejections.map((r) => (
-              <div key={r.capability} className="flex items-baseline gap-2 text-xs">
-                <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal text-red-600">rejected {r.count}×</Badge>
-                <span className="font-mono">{r.capability}</span>
-                <span className="text-muted-foreground">— always rejected; deny it or auto-allow so agents stop trying</span>
-              </div>
-            ))}
-            {insights.friction.pendingApprovals > 0 && (
-              <div className="text-xs text-amber-600">{insights.friction.pendingApprovals} approval{insights.friction.pendingApprovals === 1 ? '' : 's'} waiting on a human{insights.friction.oldestPendingAgeMs ? ` (oldest ${Math.round(insights.friction.oldestPendingAgeMs / 3_600_000)}h)` : ''} — see the <a className="underline" href="#/inbox">Inbox</a>.</div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Proactive alerts toggle — the OS pushes problems to the Inbox instead of waiting to be looked at. */}
-      {insights && (
-        <label className="flex items-start gap-2 px-1 text-xs text-muted-foreground">
-          <input type="checkbox" checked={alertsOn} onChange={(e) => toggleAlerts(e.target.checked)} className="mt-0.5" />
-          <span><strong className="text-foreground">Alert me in the Inbox</strong> when something needs attention — a struggling agent, a capability that keeps getting rejected, a drop in success rate. Throttled per issue (won’t re-nag), DM’d to admins too.</span>
-        </label>
-      )}
-
-      {/* 1. What it figured out — the payoff, first. */}
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div>
-            <div className="text-sm font-medium">What it figured out</div>
-            <p className="text-xs text-muted-foreground">Lessons the OS has drawn from your fleet’s recent work. With steering on, every agent gets these automatically before it starts — so the whole fleet benefits from what any one agent learned. Visible and reversible; it never rewrites your rules or budgets on its own.</p>
-          </div>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={apply} onChange={(e) => toggleApply(e.target.checked)} />
-            Steer agents with these lessons
-            <span className="text-[11px] text-muted-foreground">{apply ? '(on — applied to every agent)' : '(off — saved, not applied)'}</span>
-          </label>
-          {lessons.length
-            ? <ul className="space-y-1.5 rounded-md border bg-muted/40 p-3 text-xs leading-relaxed">{lessons.map((l, i) => <li key={i} className="flex gap-2"><span className="text-muted-foreground">•</span><span>{l}</span></li>)}</ul>
-            : <div className="text-xs text-muted-foreground">Nothing yet — once your agents have done some work and a review runs, the lessons show here.</div>}
-        </CardContent>
-      </Card>
-
-      {/* 2. Things to consider — the human-gated suggestions. */}
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div>
-            <div className="text-sm font-medium">Things to consider{recs.length ? ` (${recs.length})` : ''}</div>
-            <p className="text-xs text-muted-foreground">Changes the OS suggests from what it’s been seeing. Nothing happens until you decide — <strong>Apply</strong> makes the change (reversible), <strong>Dismiss</strong> hides it.</p>
-          </div>
-          {recs.length === 0
-            ? <div className="space-y-1 text-xs text-muted-foreground">
-                <div>Nothing to flag right now. Two conditions are watched, both from the recent window:</div>
-                <ul className="ml-4 list-disc space-y-0.5">
-                  <li><strong>3+ rejected approvals</strong> at a 20%+ rejection rate — a capability may belong on the deny list, or the gate may just be friction.</li>
-                  <li><strong>2+ budget stops</strong> — raise the caps, or tighten what agents are asked to do.</li>
-                </ul>
-                <div>An empty panel means neither has fired, not that nothing could be improved. Suggestions keyed to run <em>quality</em> are deliberately absent until an outcome derived from observable facts replaces the agent’s own grade of its own work.</div>
-              </div>
-            : recs.map((r) => (
-                <div key={r.id} className="rounded-md border p-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-sm font-medium"><Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">{r.kind}</Badge>{r.title}</div>
-                      <p className="mt-1 text-xs text-muted-foreground">{r.rationale}</p>
-                    </div>
-                    <div className="flex shrink-0 gap-1.5">
-                      {r.apply
-                        ? <Button size="sm" onClick={() => applyRec(r.id)} disabled={busy}><Check className="mr-1 h-3.5 w-3.5" />Apply</Button>
-                        : r.link && <Button render={<a href={r.link.startsWith('#') ? r.link : '#' + r.link} />} size="sm" variant="outline">Review</Button>}
-                      <Button size="sm" variant="ghost" onClick={() => dismissRec(r.id)} disabled={busy}>Dismiss</Button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-        </CardContent>
-      </Card>
-
-      {/* 3. Review history — what happened, at the review level (from the cumulative state). */}
-      <Card>
-        <CardContent className="space-y-2 p-4">
-          <div className="text-sm font-medium">Review history</div>
-          {!state?.recent || state.recent.length === 0
-            ? <div className="text-xs text-muted-foreground">No reviews yet.</div>
-            : <div className="divide-y text-xs">
-                {state.recent.map((rv, i) => {
-                  const friction = [rv.rejected && `${rv.rejected} rejected`, rv.budgetStops && `${rv.budgetStops} over budget`, rv.errors && `${rv.errors} errored`].filter(Boolean).join(' · ')
-                  return (
-                    <div key={i} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5">
-                      <span className="w-20 shrink-0 font-medium">{rv.day}</span>
-                      <span className="text-muted-foreground">{rv.sessions} run{rv.sessions === 1 ? '' : 's'} · {rv.success} ok{rv.failure ? ` · ${rv.failure} failed` : ''}{rv.stopped ? ` · ${rv.stopped} stopped` : ''}</span>
-                      {friction && <span className="text-amber-600">{friction}</span>}
-                      {rv.topics?.length ? <span className="text-muted-foreground">· {rv.topics.slice(0, 4).join(', ')}</span> : null}
-                    </div>
-                  )
-                })}
-              </div>}
-          <a className="inline-block text-[11px] text-muted-foreground underline" href="#/kb">Full learnings write-up in Knowledge →</a>
-        </CardContent>
-      </Card>
-
-      {/* 4. Daily digest — the end-of-day summary posted to chat. */}
       <Card>
         <CardContent className="space-y-3 p-4">
           <div>
             <div className="text-sm font-medium">Daily digest <span className="text-[11px] font-normal text-muted-foreground">— the end-of-day summary</span></div>
-            <p className="text-xs text-muted-foreground">A once-a-day <strong>“what got done today”</strong> summary of what each agent accomplished, plus the lessons above — posted to Slack and/or Discord. The preview below is live; <em>Review now</em> and <em>Post now</em> never surprise the channel — only the scheduled end-of-day post does.</p>
+            <p className="text-xs text-muted-foreground">A once-a-day <strong>“what got done today”</strong> summary of what each agent accomplished, posted to Slack and/or Discord. The preview below is live; <em>Clear &amp; refresh</em> never posts, and <em>Post now</em> posts only when you click it.</p>
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={digest.enabled} onChange={(e) => saveDigest({ enabled: e.target.checked })} />
@@ -19039,22 +18362,59 @@ function DreamingSettings({ me, onChanged }: { me: Member; onChanged?: () => voi
         </CardContent>
       </Card>
 
-      {/* Settings — pushed to the bottom; the page leads with outcomes, not knobs. */}
       <Card>
-        <CardContent className="space-y-3 p-4">
-          <div className="text-sm font-medium">Settings</div>
-          <div className="flex items-end gap-3">
-            <Field label="Review automatically every (hours)" help="0 = off (review only when you click “Review now”). 24 (daily) is a good default.">
-              <Input value={everyHours} onChange={(e) => setEveryHours(e.target.value)} className="w-28 font-mono text-xs" placeholder="0" />
-            </Field>
-            <Button onClick={save} disabled={busy}>Save</Button>
-            {hint && <span className="font-mono text-xs text-muted-foreground">{hint}</span>}
-          </div>
-          <p className="text-[11px] text-muted-foreground">{everyN > 0 ? `Automatic review every ${everyN}h.` : 'Automatic review is off — the OS only reviews when you click “Review now”.'} Each review is deterministic and free; a deeper write-up of shared knowledge runs only when there’s enough new activity to be worth it.</p>
+        <CardContent className="space-y-2 p-4">
+          <div className="text-sm font-medium">Proactive alerts</div>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={alertsOn} onChange={(e) => toggleAlerts(e.target.checked)} className="mt-1" />
+            <span>Post an Inbox card (and DM admins) when something needs attention: an agent whose runs keep crashing, a capability that keeps getting rejected, a stuck goal, a broken automation. Throttled per issue, so it won’t re-nag.</span>
+          </label>
         </CardContent>
       </Card>
-      </div>
     </div>
+  )
+}
+
+/** Settings → Memory → consolidation: a nightly headless agent reads the fleet's new episodes + lessons and
+ *  writes the durable patterns as shared memories and Knowledge pages. */
+function ConsolidationSettings() {
+  const [everyHours, setEveryHours] = useState('')
+  const [last, setLast] = useState<number | undefined>(undefined)
+  const [hint, setHint] = useState('')
+  const [busy, setBusy] = useState(false)
+  const load = () => api.consolidation().then((r) => { if (r.error) return; setEveryHours(String(r.everyHours ?? 0)); setLast(r.lastRunAt) }).catch(() => {})
+  useEffect(() => { load() }, [])
+  const save = async () => {
+    setBusy(true); setHint('')
+    const r = await api.setConsolidation(Number(everyHours) || 0); setBusy(false)
+    if (r.error) return setHint('⚠ ' + r.error)
+    setEveryHours(String(r.everyHours)); setHint('saved'); setTimeout(() => setHint(''), 1500)
+  }
+  const runNow = async () => {
+    setBusy(true); setHint('')
+    const r = await api.runConsolidation(); setBusy(false)
+    setHint(r.error ? '⚠ ' + r.error : r.spawned ? `started on ${r.items ?? 0} new items` : `not run: ${r.reason ?? 'nothing new'}`)
+    load()
+  }
+  const n = Number(everyHours) || 0
+  return (
+    <Card className="max-w-3xl">
+      <CardContent className="space-y-3 p-4">
+        <div>
+          <div className="text-sm font-medium">Consolidation</div>
+          <p className="text-xs text-muted-foreground">A headless agent reads what the fleet recorded since its last run (each session’s summary and every lesson an agent reported) and writes the patterns that keep recurring as shared memories and Knowledge pages. It skips a run when there is too little new material.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="Run every (hours)" help="0 = off. 24 (nightly) is a good default.">
+            <Input value={everyHours} onChange={(e) => setEveryHours(e.target.value)} className="w-28 font-mono text-xs" placeholder="24" />
+          </Field>
+          <Button onClick={save} disabled={busy}>Save</Button>
+          <Button variant="outline" onClick={runNow} disabled={busy}>Run now</Button>
+          {hint && <span className="font-mono text-xs text-muted-foreground">{hint}</span>}
+        </div>
+        <p className="text-[11px] text-muted-foreground">{n > 0 ? `Runs every ${n}h.` : 'Off.'} {last ? `Last run ${agoLabel(last)}.` : 'Has not run yet.'}</p>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -19300,8 +18660,8 @@ function AuditPage() {
   )
 }
 
-type SettingsTab = 'company' | 'runtime' | 'theme' | 'secrets' | 'memory' | 'policy' | 'governance' | 'system'
-const SETTINGS_TABS: SettingsTab[] = ['company', 'runtime', 'theme', 'secrets', 'memory', 'policy', 'governance', 'system']
+type SettingsTab = 'company' | 'runtime' | 'theme' | 'secrets' | 'memory' | 'reports' | 'policy' | 'governance' | 'system'
+const SETTINGS_TABS: SettingsTab[] = ['company', 'runtime', 'theme', 'secrets', 'memory', 'reports', 'policy', 'governance', 'system']
 
 // The active sub-tab is a URL detail (`#/settings/<tab>`) so a refresh / shared link lands on the same
 // tab. `tab` is the raw detail from the router; `onTab` writes it back into the hash.
@@ -19316,7 +18676,8 @@ function SettingsPage({ me, state, tab: tabParam, onTab, onStateChange }: { me: 
         <TabButton on={tab === 'runtime'} href={navHref('settings', 'runtime')} onClick={() => setTab('runtime')}>Runtime defaults</TabButton>
         <TabButton on={tab === 'theme'} href={navHref('settings', 'theme')} onClick={() => setTab('theme')}>Theme</TabButton>
         <TabButton on={tab === 'secrets'} href={navHref('settings', 'secrets')} onClick={() => setTab('secrets')}>Secrets</TabButton>
-        <TabButton on={tab === 'memory'} href={navHref('settings', 'memory')} onClick={() => setTab('memory')}>Memory backend</TabButton>
+        <TabButton on={tab === 'memory'} href={navHref('settings', 'memory')} onClick={() => setTab('memory')}>Memory</TabButton>
+        <TabButton on={tab === 'reports'} href={navHref('settings', 'reports')} onClick={() => setTab('reports')}>Reports &amp; alerts</TabButton>
         <TabButton on={tab === 'governance'} href={navHref('settings', 'governance')} onClick={() => setTab('governance')}>Governance</TabButton>
         <TabButton on={tab === 'policy'} href={navHref('settings', 'policy')} onClick={() => setTab('policy')}>Policy</TabButton>
         <TabButton on={tab === 'system'} href={navHref('settings', 'system')} onClick={() => setTab('system')}>System</TabButton>
@@ -19329,7 +18690,8 @@ function SettingsPage({ me, state, tab: tabParam, onTab, onStateChange }: { me: 
           : tab === 'runtime' ? <div className="space-y-4"><RuntimeDefaultsSettings me={me} /><ConcurrencySettings me={me} /><RuntimeInstallSettings me={me} /><RuntimeAccountsSettings me={me} /></div>
           : tab === 'theme' ? <ThemeSettings me={me} state={state} onStateChange={onStateChange} />
           : tab === 'secrets' ? <SecretsSettings me={me} agents={state?.agents ?? []} />
-          : tab === 'memory' ? <MemorySettings me={me} />
+          : tab === 'memory' ? <div className="space-y-4"><MemorySettings me={me} />{(me.role === 'owner' || me.role === 'admin') && <ConsolidationSettings />}</div>
+          : tab === 'reports' ? <ReportsSettings />
           : tab === 'governance' ? <GovernanceSettings me={me} />
           : tab === 'system' ? <SystemSettings state={state} me={me} />
           : <PolicyEditor me={me} />}
@@ -21845,7 +21207,7 @@ function MemorySettings({ me }: { me: Member }) {
     refreshView()
   }
   const doClear = async () => {
-    if (!confirm('Delete ALL local memory rows for this workspace? This resets the local ledger (and what the reflection loop can look back on). Cannot be undone.')) return
+    if (!confirm('Delete ALL local memory rows for this workspace? This resets the local ledger (and what consolidation can look back on). Cannot be undone.')) return
     setReconBusy(true); setReconMsg('')
     const r = await api.clearMemoryLedger()
     setReconBusy(false)

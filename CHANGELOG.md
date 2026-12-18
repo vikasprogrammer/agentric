@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.514.0] - 2026-12-18
+
+### Removed
+- **The old Insights page is retired; agents no longer get "learned guidance" in their prompt.** In 90 days on the two busiest tenants nobody applied a recommendation, ran a cleanup tile, or started a diagnose / improve / skill-scout run. The guidance the Dreaming pass added to every agent's prompt on every run, unreviewed, had decayed into filler (it told agents to read the KB runbook for "weibo" and "trust"), and it was a second writer of every prompt beside the retros. Removed: the Dreaming pass and its guidance, config recommendations, the improvement tiles and their preview/apply tidies (memory, KB, library, sessions, tasks), "Is it working?", the scorecard and friction cards, the analyst / improver / skill-scout spawns, the digest's "Learned" section, and `/api/dreaming*` + `/api/insights/*`. The automatic sweeps (task reconcile, session auto-archive, memory maintenance) were never part of the page and keep running. Agent alerts now open the agent's page instead of Insights; the digest's "full report" link opens that day's Knowledge page.
+  **For admins:** Insights is now only the retro review list, and agents no longer get the auto-written "learned operating guidance" in their prompts.
+
+### Changed
+- **What the OS pushes to people moved to Settings → Reports & alerts:** the daily digest (with its live preview, Post now and Clear & refresh), the per-person decisions DM, and proactive Inbox alerts (`GET/PUT /api/settings/reports`). **Consolidation moved to Settings → Memory** with its own cadence and a Run now (`/api/memory/consolidation`); a tenant keeps its current cadence. `GET /api/alerts/effect` keeps the card measurement (did anyone act on an alert, and did the problem stop).
+  **For admins:** The digest, decisions DM and alert settings are now under [Settings → Reports & alerts](#/settings/reports); consolidation is under [Settings → Memory](#/settings/memory).
+
 ## [0.513.0] - 2026-12-18
 
 ### Added

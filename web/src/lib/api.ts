@@ -682,51 +682,6 @@ export interface KbPage {
   readCount: number
   lastReadAt?: number
 }
-export interface Recommendation {
-  id: string
-  kind: 'runtime' | 'policy' | 'budget'
-  title: string
-  rationale: string
-  apply?: { runtimeDefaults?: { model?: string; effort?: string; permissionMode?: PermissionMode } }
-  link?: string
-  createdAt: number
-}
-export interface DreamingReview { day: string; ts: number; sessions: number; success: number; failure: number; stopped: number; rejected: number; budgetStops: number; errors: number; topics: string[] }
-export interface DreamingState {
-  firstPass?: number
-  passes?: number
-  totals?: { sessions: number; success: number; failure: number; partial: number; stopped: number; unknown: number; rejected: number; budgetStops: number; errors: number }
-  recent?: DreamingReview[]
-}
-export interface AgentScore { agent: string; runs: number; success: number; failed: number; stopped: number; crashed: number; chats: number; crashedRecent: number; runsSinceCrash: number; rate: number | null; focus: string[]; diagnosis?: { at: number; slug: string } }
-export interface RejectedCapability { capability: string; count: number }
-export interface FrictionMap { rejections: RejectedCapability[]; pendingApprovals: number; oldestPendingAgeMs: number | null }
-export interface Insights { windowDays: number; agents: AgentScore[]; friction: FrictionMap }
-export type ImprovementDomain = 'agents' | 'kb' | 'goals' | 'skills' | 'memory' | 'automations' | 'tasks' | 'library' | 'sessions' | 'idle-agents'
-export interface ImprovementTile { domain: ImprovementDomain; count: number; title: string; detail: string; actionLabel: string; href: string }
-export interface CleanupPruneItem { id: string; agent: string; snippet: string; ageDays: number; importance: number | null }
-export interface CleanupMergeGroup { agent: string; keepSnippet: string; drop: number }
-export interface MemoryCleanupPlan { opts: { pruneAfterDays: number; keepImportance: number; dedupeThreshold?: number }; prune: { total: number; sample: CleanupPruneItem[] }; merge: { groups: number; drops: number; sample: CleanupMergeGroup[] } }
-export interface KbTidyItem { id: string; section: string; slug: string; title: string; ageDays: number; lastReadDays: number | null }
-export interface KbTidyPlan { deadAfterDays: number; staleAfterDays: number; dead: { total: number; sample: KbTidyItem[] }; stale: { total: number; sample: KbTidyItem[] } }
-export interface TaskDriftItem { id: string; title: string; assignee: string | null; owner: string | null; sessionId: string; sessionStatus: string; outcome: string; endedDaysAgo: number }
-export interface TaskReconcilePlan { finished: { total: number; sample: TaskDriftItem[] }; stalled: { total: number; sample: TaskDriftItem[] } }
-export interface LibraryTidyItem { id: string; title: string; kind: string; agent: string; ageDays: number; bytes: number }
-export interface LibraryTidyPlan { deadAfterDays: number; staleAfterDays: number; dead: { total: number; bytes: number; sample: LibraryTidyItem[] }; stale: { total: number; sample: LibraryTidyItem[] } }
-export interface SessionTidyItem { id: string; title: string; agent: string; status: string; outcome: string | null; ageDays: number }
-export interface SessionTidyPlan { deadAfterDays: number; dead: { total: number; sample: SessionTidyItem[] }; stale: { total: number; sample: SessionTidyItem[] } }
-export interface StuckGoal { id: string; title: string; days: number }
-export interface TroubledAutomation { id: string; name: string; type: string; reason: 'errored' | 'idle'; detail: string }
-export interface MeasureTrendBucket { start: number; label: string; total: number; success: number; rate: number | null; unknownShare: number | null }
-/** A raised card and what happened next — counts of the signal, not rates (see src/edge/measurement.ts). */
-export interface CardEffect { key: string; title: string; postedAt: number; actedAt: number | null; action: string | null; before: number; after: number; afterDays: number; verdict: 'resolved' | 'ongoing' | 'no-action' | 'too-early' }
-export interface Measurement {
-  trend: MeasureTrendBucket[]
-  cards: CardEffect[]
-  recent: { n: number; rate: number | null; unknownShare: number | null }
-  prior: { n: number; rate: number | null; unknownShare: number | null }
-  deltaPp: number | null
-}
 export interface DigestConfig {
   enabled: boolean
   channel: string
@@ -2221,8 +2176,6 @@ export const api = {
   /** Conditional variant of `sessionsSummary` for the global poll — 304 on no change. */
   sessionsSummaryFeed: (etag: string | null) => callFeed<SessionsSummary>('/api/sessions/summary', etag),
   unarchiveSession: (id: string) => call<{ ok: boolean; error?: string }>('POST', `/api/sessions/${id}/unarchive`),
-  sessionTidyPreview: () => call<{ ok: boolean; plan?: SessionTidyPlan; error?: string }>('GET', '/api/insights/sessions/tidy'),
-  sessionTidyApply: () => call<{ ok: boolean; archived?: number; error?: string }>('POST', '/api/insights/sessions/tidy'),
   /** Inbox feed. `scope='all'` is the owner/admin oversight view (every session's cards); the default
    *  `mine` is the personal feed — only cards addressed to you, so overseers aren't flooded. */
   messages: (scope: 'mine' | 'all' = 'mine') => call<Msg[]>('GET', `/api/messages${scope === 'all' ? '?scope=all' : ''}`),
@@ -2526,37 +2479,19 @@ export const api = {
     call<{ ok: boolean; bet?: Bet; error?: string }>('PATCH', `/api/bets/${id}`, b),
   /** Force the arithmetic early on a `running` bet — the verdict, never the decision (owner/admin). */
   judgeBet: (id: string) => call<{ ok: boolean; bet?: Bet; verdict?: BetVerdict; note?: string; observedLift?: number; error?: string }>('POST', `/api/bets/${id}/judge`),
-  dreaming: () => call<{ everyHours: number; lastDreamedAt?: number; stale?: boolean; applyLearnings?: boolean; guidance?: string; recommendations?: Recommendation[]; digest?: DigestConfig; state?: DreamingState; measurement?: Measurement; insights?: Insights; improvements?: ImprovementTile[]; proposals?: string[]; stuckGoals?: StuckGoal[]; troubledAutomations?: TroubledAutomation[]; alertsEnabled?: boolean; decisions?: DecisionsConfig; error?: string }>('GET', '/api/dreaming'),
-  setDecisionsDigest: (decisions: Partial<DecisionsConfig>) => call<{ ok: boolean; decisions: DecisionsConfig; error?: string }>('PUT', '/api/dreaming', { decisions }),
-  applyRecommendation: (id: string) => call<{ ok: boolean; applied?: unknown; error?: string }>('POST', `/api/dreaming/recommendation/${id}/apply`),
-  dismissRecommendation: (id: string) => call<{ ok: boolean; error?: string }>('POST', `/api/dreaming/recommendation/${id}/dismiss`),
-  setDreaming: (everyHours: number) => call<{ ok: boolean; everyHours: number; error?: string }>('PUT', '/api/dreaming', { everyHours }),
-  setApplyLearnings: (applyLearnings: boolean) => call<{ ok: boolean; applyLearnings: boolean; error?: string }>('PUT', '/api/dreaming', { applyLearnings }),
-  setInsightAlerts: (alertsEnabled: boolean) => call<{ ok: boolean; error?: string }>('PUT', '/api/dreaming', { alertsEnabled }),
-  // One "reflect" pass: cheap deterministic tally + the memory-gardener over new material (nested `consolidation`).
-  dreamingRun: () => call<{ ok: boolean; skipped?: boolean; sessions?: number; episodes?: number; kbPageId?: string; insightId?: string; guidance?: string; consolidation?: { spawned?: boolean; reason?: string; sessionId?: string; items?: number }; error?: string }>('POST', '/api/dreaming/run'),
-  // Daily digest — the "what got done today" standup (rides the Dreaming pass; posts to Slack at EOD).
-  setDigest: (digest: { enabled?: boolean; channel?: string; discordChannel?: string; hour?: number }) => call<{ ok: boolean; digest: DigestConfig; error?: string }>('PUT', '/api/dreaming', { digest }),
+  // Settings → Reports: what the OS pushes to people unasked (daily digest, decisions DM, Inbox alerts).
+  reportSettings: () => call<{ alertsEnabled: boolean; digest: DigestConfig; decisions: DecisionsConfig; error?: string }>('GET', '/api/settings/reports'),
+  setDecisionsDigest: (decisions: Partial<DecisionsConfig>) => call<{ ok: boolean; decisions: DecisionsConfig; error?: string }>('PUT', '/api/settings/reports', { decisions }),
+  setInsightAlerts: (alertsEnabled: boolean) => call<{ ok: boolean; error?: string }>('PUT', '/api/settings/reports', { alertsEnabled }),
+  setDigest: (digest: { enabled?: boolean; channel?: string; discordChannel?: string; hour?: number }) => call<{ ok: boolean; digest: DigestConfig; error?: string }>('PUT', '/api/settings/reports', { digest }),
   digestToday: () => call<DigestModel & { error?: string }>('GET', '/api/digest/today'),
   digestPost: () => call<{ ok: boolean; posted: boolean; reason?: string; total: number; iso: string; error?: string; platforms?: { platform: 'slack' | 'discord'; posted: boolean; channel: string; error?: string }[] }>('POST', '/api/digest/post'),
   // Clear & refresh today's digest — re-render the KB page + reset the once-per-day post guard.
   digestRefresh: () => call<DigestModel & { ok: boolean; error?: string }>('POST', '/api/digest/refresh'),
-  // Spawn the analyst to diagnose why a struggling agent keeps failing (writes a KB page).
-  diagnose: (agent: string) => call<{ ok: boolean; spawned: boolean; reason?: string; sessionId?: string; items?: number; slug?: string; error?: string }>('POST', '/api/insights/diagnose', { agent }),
-  // Spawn the improver to DRAFT a better CLAUDE.md (lands as a review-gated proposal), then apply/dismiss it.
-  improveAgent: (agent: string) => call<{ ok: boolean; spawned: boolean; reason?: string; sessionId?: string; items?: number; slug?: string; error?: string }>('POST', '/api/insights/improve', { agent }),
-  applyProposal: (agent: string) => call<{ ok: boolean; rev?: number; error?: string }>('POST', `/api/insights/proposal/${encodeURIComponent(agent)}/apply`),
-  dismissProposal: (agent: string) => call<{ ok: boolean; error?: string }>('POST', `/api/insights/proposal/${encodeURIComponent(agent)}/dismiss`),
-  // Memory domain: preview exactly what a cleanup would prune + merge (no mutation), then apply the same plan.
-  memoryCleanupPreview: () => call<{ ok: boolean; plan?: MemoryCleanupPlan; error?: string }>('GET', '/api/insights/memory/cleanup'),
-  memoryCleanupApply: () => call<{ ok: boolean; pruned?: number; merged?: number; error?: string }>('POST', '/api/insights/memory/cleanup'),
-  // Skills domain: spawn the scout to mine fleet runs for a recurring pattern and draft a skill (proposal-gated).
-  draftSkill: () => call<{ ok: boolean; spawned: boolean; reason?: string; sessionId?: string; items?: number; error?: string }>('POST', '/api/insights/skills/draft'),
-  // KB domain: preview which dead pages would be archived (no mutation), then apply (soft remove, revertable).
-  kbTidyPreview: () => call<{ ok: boolean; plan?: KbTidyPlan; error?: string }>('GET', '/api/insights/kb/tidy'),
-  kbTidyApply: () => call<{ ok: boolean; archived?: number; error?: string }>('POST', '/api/insights/kb/tidy'),
-  taskReconcilePreview: () => call<{ ok: boolean; plan?: TaskReconcilePlan; error?: string }>('GET', '/api/insights/tasks/reconcile'),
-  taskReconcileApply: () => call<{ ok: boolean; closed?: number; error?: string }>('POST', '/api/insights/tasks/reconcile'),
+  // Settings → Memory: the consolidation gardener (fleet episodes + lessons → shared memories + KB pages).
+  consolidation: () => call<{ everyHours: number; lastRunAt?: number; error?: string }>('GET', '/api/memory/consolidation'),
+  setConsolidation: (everyHours: number) => call<{ ok: boolean; everyHours: number; error?: string }>('PUT', '/api/memory/consolidation', { everyHours }),
+  runConsolidation: () => call<{ ok: boolean; spawned?: boolean; reason?: string; sessionId?: string; items?: number; error?: string }>('POST', '/api/memory/consolidation/run'),
 
   createAgent: (input: { id: string; description: string; category?: string; claudeMd: string; examplePrompts?: string[]; shellSecrets?: string[]; skills?: string[]; tools?: string[]; icon?: string; runtime?: string } & RuntimeTuning) => call<{ ok: boolean; id?: string; error?: string }>('POST', '/api/agents', input),
   deleteAgent: (id: string) => call<{ ok: boolean; error?: string }>('DELETE', `/api/agents/${encodeURIComponent(id)}`),
@@ -2766,8 +2701,6 @@ export const api = {
   artifacts: (archived?: boolean) => call<{ artifacts: Artifact[]; enabled: boolean }>('GET', '/api/artifacts' + (archived ? '?archived=1' : '')),
   deleteArtifact: (id: string) => call<{ ok: boolean; error?: string }>('DELETE', '/api/artifacts/' + id),
   unarchiveArtifact: (id: string) => call<{ ok: boolean; error?: string }>('POST', `/api/artifacts/${id}/unarchive`),
-  libraryTidyPreview: () => call<{ ok: boolean; plan?: LibraryTidyPlan; error?: string }>('GET', '/api/insights/library/tidy'),
-  libraryTidyApply: () => call<{ ok: boolean; archived?: number; error?: string }>('POST', '/api/insights/library/tidy'),
   moveArtifact: (id: string, folder: string) => call<{ ok: boolean; artifact?: Artifact; error?: string }>('PATCH', '/api/artifacts/' + id, { folder }),
   /** Share an artifact with the tenant (`team`) and/or mint/revoke its public link (`public`). */
   shareArtifact: (id: string, body: { team?: boolean; public?: boolean }) => call<{ ok: boolean; artifact?: Artifact; error?: string }>('POST', `/api/artifacts/${id}/share`, body),

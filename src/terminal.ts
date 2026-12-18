@@ -177,7 +177,6 @@ export interface DmRef {
 import { LauncherClient } from './edge/launcher';
 import { parseSecretRef } from './edge/secrets';
 import { materializeSubagents, AGY_SUBAGENT_TOOLS } from './edge/subagents';
-import { guidanceStale } from './edge/dreaming';
 import { GithubIdentity } from './edge/github-identity';
 import { credentialDirHasLogin, credentialReadiness, preflightCredential, readConfigDirToken, configDirCanRefresh, checkClaudeToken } from './edge/runtime-account-check';
 
@@ -6337,17 +6336,6 @@ export class TerminalManager {
           ctx;
       }
     }
-    // Close the self-learning loop: the Dreamer's distilled guidance rides in every agent's prompt, so
-    // the fleet's accumulated experience shapes each new session. Toggleable in Settings → Self-learning.
-    // Guarded by freshness: if the reflect loop has stalled (or is off) and the last pass is stale, we
-    // STOP injecting the frozen snapshot — better no guidance than 2-week-old "recent" guidance presented
-    // as current on every run (the Insights page banners the same staleness via `guidanceStale`).
-    const lastPassTs = this.os.settings.applyLearnings()
-      ? this.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type = 'learning.dreamed'").get<{ t: number | null }>()?.t ?? undefined
-      : undefined;
-    const learned = this.os.settings.applyLearnings() && !guidanceStale(lastPassTs, this.os.settings.dreamingEveryHours())
-      ? this.os.settings.learnedGuidance().trim()
-      : '';
     // The fleet roster — WHO this agent can delegate to. Injected so "hand off to the right agent" is
     // answerable straight from the prompt without a discovery round-trip. But `list_agents` is the live
     // equivalent, so we don't pay to embed an unbounded roster on every launch: cap the list, clip each
@@ -6540,7 +6528,7 @@ export class TerminalManager {
     // are about acting as the right identity rather than the first tool that matches.
     const composio = this.composioContext(actingMember, selfAgent ?? '');
     const attribution = commitAttributionBrief(this.os.settings.commitAttribution());
-    return [company, memberCtx, AGENT_OS_OPERATING_NOTES, attribution, messaging, composio, github, codeReview, goalsSection, fleet, team, preamble, learned, lane, WAITING_BRIEF]
+    return [company, memberCtx, AGENT_OS_OPERATING_NOTES, attribution, messaging, composio, github, codeReview, goalsSection, fleet, team, preamble, lane, WAITING_BRIEF]
       .filter(Boolean)
       .join('\n\n');
   }

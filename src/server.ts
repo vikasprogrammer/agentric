@@ -87,25 +87,14 @@ import { TelegramSocket, telegramTokenFor } from './edge/telegram-socket';
 import { AppSupervisor } from './edge/app-supervisor';
 import { markdownToPdf, isMarkdownArtifact } from './edge/md-pdf';
 import { buildSetupStatus, skipSetupStep, dismissSetup, SETUP_STEP_IDS, type SetupStepId } from './edge/setup';
-import { DreamingEngine, recommendationResolved, guidanceStale } from './edge/dreaming';
 import { Consolidation, CONSOLIDATOR_ID } from './edge/consolidation';
 import { Digest } from './edge/digest';
 import { decisionsFor, decisionStats, teamLines, maybeSendDecisions } from './edge/decisions';
 import { parseWaitSpec, type WaitSpec } from './edge/waits';
 import { measureLearning } from './edge/measurement';
-import { buildInsights } from './edge/insights';
 import { BUILTIN_OUTPUT_STYLES, outputStyleAdoption, outputStyleWarning, starterOutputStyle, validOutputStyleName } from './edge/output-styles';
-import { buildImprovements } from './edge/improvements';
-import { Diagnosis, ANALYST_ID } from './edge/diagnosis';
-import { Improver, proposalSlug, IMPROVER_ID } from './edge/improver';
-import { planMemoryCleanup, applyMemoryCleanup, cleanupOpts } from './edge/memory-cleanup';
-import { SkillScout, SCOUT_ID } from './edge/skill-scout';
-import { planKbTidy, applyKbTidy } from './edge/kb-tidy';
 import { planKbWrite, readKbSourceFile } from './state/kb-edit';
-import { planTaskReconcile, applyTaskReconcile } from './edge/task-reconcile';
 import { planTaskHygiene, applyTaskHygiene } from './edge/task-hygiene';
-import { planLibraryTidy, applyLibraryTidy } from './edge/library-tidy';
-import { planSessionTidy, applySessionTidy } from './edge/session-tidy';
 import { Strategist, STRATEGIST_ID } from './edge/strategist';
 import { DirectMessages, chatBus, type InboundFile, type PostTo } from './edge/direct-messages';
 import { chatUpgrade } from './edge/chat-socket';
@@ -200,27 +189,30 @@ const LANDING_HTML = path.resolve(__dirname, '../public/landing.html');
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
 
 /** The agents Agentric ships with: the boot-seeded fleet (department generalists + agent-author) plus
- *  the code-provisioned System machinery spawned by the edge loops (consolidator, skill-scout,
- *  strategist, improver, analyst). We flag these by id rather than by disk location because they
+ *  the code-provisioned System machinery spawned by the edge loops (consolidator, strategist; and the
+ *  retired skill-scout, improver, analyst). We flag these by id rather than by disk location because they
  *  materialise UNDER the user's agents home, so the `deletable` path check can't tell them apart from a
  *  hand-authored agent — and homes provisioned before this flag existed carry no marker in their on-disk
  *  manifests. The flag drives the console "built-in" badge + delete protection (a System agent is OS
  *  infrastructure a loop depends on, not a user teammate). */
 const BUILT_IN_AGENT_IDS = new Set<string>([
   ...BUILTIN_SEED_IDS, CONSOLIDATOR_ID,
-  SCOUT_ID, STRATEGIST_ID, IMPROVER_ID, ANALYST_ID,
+  STRATEGIST_ID,
+  // Retired in v0.514.0 with the old Insights page; tenants provisioned before that still carry their
+  // folders, which must keep reading as System machinery rather than as user teammates.
+  'skill-scout', 'improver', 'analyst',
 ]);
 
 
-/** Agent ids that currently have an improver-drafted CLAUDE.md proposal awaiting review (Apply/Dismiss).
- *  Derived from the KB proposal pages — no extra table. NB: the KB store normSeg's a slug's `/` to `-`, so
- *  `proposalSlug()`'s `proposed/<agent>` is stored as `proposed-<agent>`; match that normalized form (the
- *  read-based apply/dismiss are unaffected — they normalize the same way). */
-function pendingProposals(os: AgentOS): string[] {
-  return os.kb.list(os.tenant, 'operations')
-    .filter((pg) => pg.slug.startsWith('proposed-'))
-    .map((pg) => pg.slug.slice('proposed-'.length))
-    .filter((id) => !!os.agents.get(id));
+/** The settings behind what the OS pushes to people unasked: the daily digest, the decisions DM and the
+ *  proactive alerts (Settings → Reports). */
+function reportSettings(os: AgentOS) {
+  const lastPosted = os.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type = 'digest.posted'").get<{ t: number | null }>();
+  return {
+    alertsEnabled: os.settings.insightsAlertsEnabled(),
+    digest: { enabled: os.settings.digestEnabled(), channel: os.settings.digestChannel(), discordChannel: os.settings.digestDiscordChannel(), hour: os.settings.digestHour(), slackConfigured: os.settings.slackConfigured(), discordConfigured: os.settings.discordConfigured(), lastPostedAt: lastPosted?.t ?? undefined },
+    decisions: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() },
+  };
 }
 
 /** Read a goal METRIC off a request body. Returns `undefined` (leave alone), `null` (clear it), or the
@@ -267,50 +259,6 @@ function readReadingAt(raw: unknown): number | undefined | 'bad' | 'future' | 'a
   if (ms < now - READING_BACKFILL_YEARS * 365 * 86_400_000) return 'ancient';
   return ms;
 }
-
-/** Active goals with no progress (no goal_event) in 7+ days — the Insights Goals tile's "plan"-able list.
- *  Matches the tile's stuck-count query; each can be nudged with the existing strategist plan route. */
-function stuckGoals(os: AgentOS, now = Date.now()): Array<{ id: string; title: string; days: number }> {
-  const cutoff = now - 7 * 86_400_000;
-  return os.db
-    // A goal whose filed work is ALL DONE is excluded: it isn't stuck, it's finished and waiting on a
-    // human to close it (the Goals page flags that separately). Offering to re-plan it would file fresh
-    // work for a completed goal.
-    .prepare(`SELECT g.id, g.title, COALESCE((SELECT MAX(created_at) FROM goal_events e WHERE e.goal_id = g.id), g.created_at) AS last
-                FROM goals g WHERE g.tenant = ? AND g.status = 'active'
-                 AND COALESCE((SELECT MAX(created_at) FROM goal_events e WHERE e.goal_id = g.id), g.created_at) < ?
-                 AND NOT (EXISTS (SELECT 1 FROM tasks t WHERE t.goal_id = g.id AND t.status != 'cancelled'
-                                   AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id))
-                      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.goal_id = g.id AND t.status NOT IN ('done','cancelled')
-                                   AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id)))
-               ORDER BY last`)
-    .all<{ id: string; title: string; last: number }>(os.tenant, cutoff)
-    .map((g) => ({ id: g.id, title: g.title, days: Math.floor((now - g.last) / 86_400_000) }));
-}
-
-/** Enabled automations that need attention — last run ERRORED (with the error text) or a cron gone IDLE
- *  (14+ days quiet). Matches the tile's failing+idle count; each can be disabled with the existing
- *  updateAutomation route. The fix here is deterministic: see WHY, then retire it — no spawned agent. */
-function troubledAutomations(os: AgentOS, now = Date.now()): Array<{ id: string; name: string; type: string; reason: 'errored' | 'idle'; detail: string }> {
-  const out: Array<{ id: string; name: string; type: string; reason: 'errored' | 'idle'; detail: string }> = [];
-  const errored = os.db
-    .prepare("SELECT a.id, a.name, a.type, (SELECT e.data FROM audit_events e WHERE e.run_id = a.last_session_id AND e.type = 'session.error' ORDER BY e.ts DESC LIMIT 1) AS err FROM automations a WHERE a.enabled = 1 AND a.last_session_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_events e WHERE e.run_id = a.last_session_id AND e.type = 'session.error')")
-    .all<{ id: string; name: string; type: string; err: string | null }>();
-  for (const a of errored) {
-    let msg = 'last run errored';
-    try { const d = JSON.parse(a.err || '{}') as { error?: unknown }; if (d.error) msg = String(d.error); } catch { /* keep default */ }
-    out.push({ id: a.id, name: a.name, type: a.type, reason: 'errored', detail: msg.replace(/\s+/g, ' ').slice(0, 160) });
-  }
-  const idle = os.db
-    .prepare("SELECT id, name, type, last_fired_at FROM automations WHERE enabled = 1 AND type = 'cron' AND (last_fired_at IS NULL OR last_fired_at < ?)")
-    .all<{ id: string; name: string; type: string; last_fired_at: number | null }>(now - 14 * 86_400_000);
-  for (const a of idle) {
-    const detail = a.last_fired_at ? `no run in ${Math.floor((now - a.last_fired_at) / 86_400_000)} days` : 'never fired';
-    out.push({ id: a.id, name: a.name, type: a.type, reason: 'idle', detail });
-  }
-  return out;
-}
-
 
 /** Re-apply a full snapshot to disk (agent.json + CLAUDE.md) and re-register — the shared revert primitive. */
 function applyAgentSnapshot(os: AgentOS, live: AgentManifest, snap: AgentConfigSnapshot): AgentManifest {
@@ -641,9 +589,9 @@ export function startServer(port = Number(process.env.PORT) || 3010): http.Serve
   }, 15 * 60_000);
   runtimeWatchTimer.unref?.();
 
-  // Memory upkeep + self-learning: hourly check per tenant; each is a no-op unless that tenant opted in.
+  // Memory upkeep + consolidation: hourly check per tenant; each is a no-op unless that tenant opted in.
   const lastMaint = new Map<string, number>();
-  const lastDream = new Map<string, number>();
+  const lastConsolidate = new Map<string, number>();
   const upkeep = setInterval(() => registry.forEach((rt) => {
     const { os } = rt;
     // Audit MIRROR retention. The JSONL sink keeps every event forever; this bounds the queryable copy so
@@ -665,24 +613,18 @@ export function startServer(port = Number(process.env.PORT) || 3010): http.Serve
         void os.runMemoryMaintenance('scheduler').catch(() => { /* never let upkeep crash the server */ });
       }
     }
-    const everyHours = os.settings.dreamingEveryHours();
+    const everyHours = os.settings.consolidationEveryHours();
     if (everyHours) {
-      // H1: DURABLE cadence. `lastDream` is in-memory, so before this fix a restart (frequent on this box
-      // — every build/deploy) emptied it and the next tick fired a pass immediately, turning "reflect
-      // every 24h" into "reflect on every restart" — each pass spawns a BILLED consolidator agent. Seed
-      // the clock once per process from the last real pass (the `learning.dreamed` audit ts) so cadence
-      // survives restarts. (Mirrors how the digest gates on its durable `digest.posted` audit.)
-      if (!lastDream.has(os.tenant)) {
-        const last = os.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type = 'learning.dreamed'").get<{ t: number | null }>();
-        lastDream.set(os.tenant, last?.t ?? 0);
+      // DURABLE cadence: `lastConsolidate` is in-memory, so a restart (every deploy) would empty it and fire
+      // a BILLED consolidator run immediately. Seed it once per process from the last real run.
+      if (!lastConsolidate.has(os.tenant)) {
+        const last = os.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type IN ('learning.consolidated', 'learning.dreamed')").get<{ t: number | null }>();
+        lastConsolidate.set(os.tenant, last?.t ?? 0);
       }
-      if (Date.now() - (lastDream.get(os.tenant) || 0) >= everyHours * 3_600_000) {
-        lastDream.set(os.tenant, Date.now());
-        // One "reflect" concept, whether manual or scheduled: the cheap deterministic pass, then the
-        // memory-gardener over new material (it no-ops when there's too little to be worth an agent run).
-        void new DreamingEngine(os).dream('scheduler')
-          .then(() => new Consolidation(os, rt.tm).run('automation:consolidation'))
-          .catch(() => { /* never let the scheduler crash the server */ });
+      if (Date.now() - (lastConsolidate.get(os.tenant) || 0) >= everyHours * 3_600_000) {
+        lastConsolidate.set(os.tenant, Date.now());
+        // The memory gardener over new episodes + lessons; no-ops when there is too little to be worth a run.
+        void new Consolidation(os, rt.tm).run('automation:consolidation').catch(() => { /* never let the scheduler crash the server */ });
       }
     }
     // Daily digest — the "what got done today" standup. Rides this same hourly tick but gates its own
@@ -5811,182 +5753,17 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     return sendJson(res, ok ? 200 : 404, { ok });
   }
 
-  // ── self-learning (Dreaming): reflect on recent runs → a KB page + a shared memory Insight ──
-  if (method === 'GET' && p === '/api/dreaming') {
+  // ── Reports: what the OS pushes to people on its own (Settings → Reports) ──────────────────────────
+  // The daily digest, the per-person decisions DM and the proactive Inbox alerts. These were settings on
+  // the old Insights page, which v0.514.0 retired (docs/insights-revisit.md); the page is now the retro
+  // review list.
+  if (method === 'GET' && p === '/api/settings/reports') {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    const last = os.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type = 'learning.dreamed'").get<{ t: number | null }>();
-    const lastPosted = os.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type = 'digest.posted'").get<{ t: number | null }>();
-    // The cumulative self-learning state powers the "reviewed N runs / X% success" header + the review
-    // history on the Dreaming page. Topics are omitted (large); pass the compact bits the UI renders.
-    const raw = os.settings.dreamingState() as { firstPass?: number; passes?: number; totals?: Record<string, number>; recent?: unknown[] } | null;
-    const state = raw ? { firstPass: raw.firstPass, passes: raw.passes, totals: raw.totals, recent: raw.recent } : undefined;
-    // Drop any open recommendation whose condition is already resolved (e.g. effort set to "high" in
-    // Settings after the pass proposed it) — recs regenerate only on a full pass, so this prevents a stale
-    // card lingering between passes. Persist the cleanup so it's actually cleared, not just hidden.
-    const recsStored = os.settings.recommendations();
-    const effort = os.settings.runtimeDefaults().effort;
-    const openRecs = recsStored.open.filter((r) => !recommendationResolved(r, effort));
-    if (openRecs.length !== recsStored.open.length) os.settings.setRecommendations({ open: openRecs, dismissed: recsStored.dismissed }, 'system');
-    const dreamInsights = buildInsights(os);
-    return sendJson(res, 200, {
-      everyHours: os.settings.dreamingEveryHours(), lastDreamedAt: last?.t ?? undefined,
-      // `stale` = the last pass is too old for the cadence (or the loop is off), so the guidance below is
-      // no longer being injected into agents and the UI should flag it as needing a fresh Reflect (G-stale).
-      stale: guidanceStale(last?.t ?? undefined, os.settings.dreamingEveryHours()),
-      applyLearnings: os.settings.applyLearnings(), guidance: os.settings.learnedGuidance(), recommendations: openRecs, state, alertsEnabled: os.settings.insightsAlertsEnabled(),
-      measurement: measureLearning(os), // "Is it working?" — success-rate trend + per-intervention before/after (G1)
-      insights: dreamInsights, improvements: buildImprovements(os, dreamInsights), // scorecard + friction + improvement tiles
-      proposals: pendingProposals(os), // agents with a drafted-CLAUDE.md proposal awaiting Apply/Dismiss
-      stuckGoals: stuckGoals(os), // active goals with no progress in 7+ days — plan-able from the Goals tile
-      troubledAutomations: troubledAutomations(os), // errored/idle automations — triage from the Automations tile
-      digest: { enabled: os.settings.digestEnabled(), channel: os.settings.digestChannel(), discordChannel: os.settings.digestDiscordChannel(), hour: os.settings.digestHour(), slackConfigured: os.settings.slackConfigured(), discordConfigured: os.settings.discordConfigured(), lastPostedAt: lastPosted?.t ?? undefined },
-      decisions: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() },
-    });
+    return sendJson(res, 200, reportSettings(os));
   }
-  // The OS intelligence layer, standalone — per-agent scorecard + friction map + improvement tiles + the
-  // "is it working?" measurement, decoupled from the Dreaming page so an owner dashboard can consume it.
-  if (method === 'GET' && p === '/api/insights') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    const ins = buildInsights(os);
-    return sendJson(res, 200, { insights: ins, improvements: buildImprovements(os, ins), measurement: measureLearning(os), proposals: pendingProposals(os), stuckGoals: stuckGoals(os), troubledAutomations: troubledAutomations(os) });
-  }
-  // Root-cause diagnosis: spawn the analyst to work out WHY a struggling agent keeps failing, into a KB page.
-  if (method === 'POST' && p === '/api/insights/diagnose') {
+  if (method === 'PUT' && p === '/api/settings/reports') {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     const b = await readBody(req);
-    const agent = String(b.agent || '').trim();
-    if (!agent) return sendJson(res, 400, { error: 'agent required' });
-    try {
-      const r = await new Diagnosis(os, tm).run(agent, me.email);
-      return sendJson(res, r.spawned ? 200 : 400, { ok: r.spawned, ...r });
-    } catch (e) {
-      return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-  // Generate-the-fix: spawn the improver to DRAFT a better CLAUDE.md for an underperforming agent. The
-  // draft lands as a review-gated KB proposal (`operations/proposed/<agent>`) — nothing changes live until
-  // an owner Applies it below. The counterpart to Diagnose ("why") — this is "here's the fix, your call".
-  if (method === 'POST' && p === '/api/insights/improve') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    const b = await readBody(req);
-    const agent = String(b.agent || '').trim();
-    if (!agent) return sendJson(res, 400, { error: 'agent required' });
-    try {
-      const r = await new Improver(os, tm).improveAgent(agent, me.email);
-      return sendJson(res, r.spawned ? 200 : 400, { ok: r.spawned, ...r });
-    } catch (e) {
-      return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-  // Apply / dismiss the improver's drafted CLAUDE.md proposal for an agent (owner/admin — nothing
-  // auto-applies). Apply commits the KB draft as a new agent revision (reversible in the agent's history);
-  // both actions discard the proposal page.
-  const propMatch = p.match(/^\/api\/insights\/proposal\/([\w.-]+)\/(apply|dismiss)$/);
-  if (propMatch && method === 'POST') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    const [, agentId, action] = propMatch;
-    const page = os.kb.read(os.tenant, 'operations', proposalSlug(agentId));
-    if (!page) return sendJson(res, 404, { error: 'no pending proposal for this agent' });
-    if (action === 'dismiss') {
-      os.kb.remove(page.id);
-      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'insights.improve.dismissed', data: { agent: agentId } });
-      return sendJson(res, 200, { ok: true });
-    }
-    // apply — write the proposed body as the agent's CLAUDE.md, snapshot a revision, drop the draft page.
-    if (!os.paths) return sendJson(res, 200, { ok: false, error: 'editing agents requires a data home' });
-    const ag = os.agents.get(agentId);
-    if (!ag?.dir) return sendJson(res, 404, { error: `unknown agent "${agentId}"` });
-    const proposed = page.body;
-    if (!proposed.trim()) return sendJson(res, 400, { error: 'proposal is empty' });
-    const before = readAgentSnapshot(ag);
-    const next = applyAgentSnapshot(os, ag, { ...before, claudeMd: proposed });
-    const rev = os.agentRevisions.commit(os.tenant, agentId, before, manifestToSnapshot(next, proposed), `applied improver proposal (by ${me.email})`, me.email);
-    tm.refreshAgentSkills?.(agentId); // if it has a live resident session, no-op otherwise
-    os.kb.remove(page.id);
-    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'insights.improve.applied', data: { agent: agentId, rev, chars: proposed.length } });
-    return sendJson(res, 200, { ok: true, agent: agentId, rev });
-  }
-  // Memory domain "generate the fix": PREVIEW exactly what a cleanup would prune + merge (deterministic,
-  // no mutation) so the owner reviews before deleting; POST applies the same plan. The review-gated
-  // counterpart to the blind scheduled maintain in Settings → Memory.
-  if (p === '/api/insights/memory/cleanup' && (method === 'GET' || method === 'POST')) {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    if (method === 'GET') return sendJson(res, 200, { ok: true, plan: planMemoryCleanup(os) });
-    const r = applyMemoryCleanup(os, cleanupOpts(os), me.email);
-    return sendJson(res, 200, { ok: true, ...r });
-  }
-  // KB domain "generate the fix": PREVIEW which dead (never-read, aged) pages would be archived (no
-  // mutation), then POST archives them — soft remove, history survives + revertable. Review-gated tidy.
-  if (p === '/api/insights/kb/tidy' && (method === 'GET' || method === 'POST')) {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    if (method === 'GET') return sendJson(res, 200, { ok: true, plan: planKbTidy(os) });
-    const r = applyKbTidy(os, me.email);
-    return sendJson(res, 200, { ok: true, ...r });
-  }
-  // Tasks domain "reconcile against reality": preview drifted tasks (finished-but-open + stalled), then
-  // apply CLOSES only the finished set (run succeeded, agent never closed it) — reversible, audited.
-  if (p === '/api/insights/tasks/reconcile' && (method === 'GET' || method === 'POST')) {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    if (method === 'GET') return sendJson(res, 200, { ok: true, plan: planTaskReconcile(os) });
-    const r = applyTaskReconcile(os, me.email);
-    return sendJson(res, 200, { ok: true, ...r });
-  }
-  // Library domain "declutter": preview orphaned/never-shared artifacts, then apply SOFT-ARCHIVES the
-  // dead set (hidden from the gallery, files retained — restore from Library). Reversible, audited.
-  if (p === '/api/insights/library/tidy' && (method === 'GET' || method === 'POST')) {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    if (method === 'GET') return sendJson(res, 200, { ok: true, plan: planLibraryTidy(os) });
-    const r = applyLibraryTidy(os, me.email);
-    return sendJson(res, 200, { ok: true, ...r });
-  }
-  // Sessions domain "declutter": preview old settled sessions, then apply SOFT-ARCHIVES the cleanly-done
-  // ones (hidden from the list, transcript retained — restore from Sessions). Reversible, audited.
-  if (p === '/api/insights/sessions/tidy' && (method === 'GET' || method === 'POST')) {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    if (method === 'GET') return sendJson(res, 200, { ok: true, plan: planSessionTidy(os) });
-    const r = applySessionTidy(os, tm, me.email);
-    return sendJson(res, 200, { ok: true, ...r });
-  }
-  // Skills domain "generate the fix": spawn the skill-scout to mine recent successful fleet runs for a
-  // recurring procedure and draft it as a skill via skill_propose — lands on the existing proposed-skill
-  // review queue (published from the Skills page); no new apply surface.
-  if (method === 'POST' && p === '/api/insights/skills/draft') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    try {
-      const r = await new SkillScout(os, tm).draft(me.email);
-      return sendJson(res, r.spawned ? 200 : 400, { ok: r.spawned, ...r });
-    } catch (e) {
-      return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-  // Apply / dismiss a config recommendation (human-gated — nothing auto-applies).
-  const recMatch = p.match(/^\/api\/dreaming\/recommendation\/([\w.-]+)\/(apply|dismiss)$/);
-  if (recMatch && method === 'POST') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    const [, recId, action] = recMatch;
-    const recs = os.settings.recommendations();
-    const rec = recs.open.find((r) => r.id === recId);
-    if (!rec) return sendJson(res, 404, { error: 'recommendation not found' });
-    if (action === 'dismiss') {
-      os.settings.setRecommendations({ open: recs.open.filter((r) => r.id !== recId), dismissed: [...new Set([...recs.dismissed, recId])] }, me.email);
-      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'recommendation.dismissed', data: { id: recId } });
-      return sendJson(res, 200, { ok: true });
-    }
-    // apply
-    if (!rec.apply?.runtimeDefaults) return sendJson(res, 400, { error: 'this recommendation is advisory — review it manually' });
-    const merged = { ...os.settings.runtimeDefaults(), ...rec.apply.runtimeDefaults };
-    const { tuning, error } = sanitizeRuntimeTuning(merged);
-    if (error) return sendJson(res, 400, { error });
-    os.settings.setRuntimeDefaults(tuning, me.email);
-    os.settings.setRecommendations({ open: recs.open.filter((r) => r.id !== recId), dismissed: recs.dismissed }, me.email);
-    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'recommendation.applied', data: { id: recId, runtimeDefaults: rec.apply.runtimeDefaults } });
-    return sendJson(res, 200, { ok: true, applied: rec.apply.runtimeDefaults });
-  }
-  if (method === 'PUT' && p === '/api/dreaming') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    const b = await readBody(req);
-    if (b.everyHours !== undefined) os.settings.setDreamingEveryHours(Number(b.everyHours) || 0, me.email);
-    if (typeof b.applyLearnings === 'boolean') os.settings.setApplyLearnings(b.applyLearnings, me.email);
     if (typeof b.alertsEnabled === 'boolean') os.settings.setInsightsAlertsEnabled(b.alertsEnabled, me.email);
     if (b.digest && typeof b.digest === 'object') {
       const d = b.digest as { enabled?: boolean; channel?: string; discordChannel?: string; hour?: number };
@@ -6000,7 +5777,34 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       if (typeof d.enabled === 'boolean') os.settings.setDecisionsDigestEnabled(d.enabled, me.email);
       if (d.hour !== undefined) os.settings.setDecisionsDigestHour(Number(d.hour), me.email);
     }
-    return sendJson(res, 200, { ok: true, everyHours: os.settings.dreamingEveryHours(), applyLearnings: os.settings.applyLearnings(), digest: { enabled: os.settings.digestEnabled(), channel: os.settings.digestChannel(), discordChannel: os.settings.digestDiscordChannel(), hour: os.settings.digestHour() }, decisions: { enabled: os.settings.decisionsDigestEnabled(), hour: os.settings.decisionsDigestHour() } });
+    return sendJson(res, 200, { ok: true, ...reportSettings(os) });
+  }
+  // Did anyone act on the proactive alerts, and did the problem stop? Read-only; kept as the instrument
+  // for deciding whether alerts earn their place (src/edge/measurement.ts).
+  if (method === 'GET' && p === '/api/alerts/effect') {
+    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
+    return sendJson(res, 200, measureLearning(os));
+  }
+  // Memory consolidation (Settings → Memory): the gardener that turns the fleet's episodes + lessons into
+  // shared memories + KB pages. Cadence in hours (0 = off) and a run-now.
+  if (method === 'GET' && p === '/api/memory/consolidation') {
+    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
+    const last = os.db.prepare("SELECT MAX(ts) AS t FROM audit_events WHERE type = 'learning.consolidated'").get<{ t: number | null }>();
+    return sendJson(res, 200, { everyHours: os.settings.consolidationEveryHours(), lastRunAt: last?.t ?? undefined });
+  }
+  if (method === 'PUT' && p === '/api/memory/consolidation') {
+    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
+    const b = await readBody(req);
+    if (b.everyHours !== undefined) os.settings.setConsolidationEveryHours(Number(b.everyHours) || 0, me.email);
+    return sendJson(res, 200, { ok: true, everyHours: os.settings.consolidationEveryHours() });
+  }
+  if (method === 'POST' && p === '/api/memory/consolidation/run') {
+    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
+    try {
+      return sendJson(res, 200, { ok: true, ...(await new Consolidation(os, tm).run('automation:consolidation')) });
+    } catch (e) {
+      return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+    }
   }
   // The Decisions digest, on demand: what is waiting on ME (oldest first) + my time-to-decide; owner/admin
   // also get the per-teammate lines. Read-only — the DM itself is the scheduler's (src/edge/decisions.ts).
@@ -6034,27 +5838,6 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     return sendJson(res, 200, { ok: true, ...new Digest(os).clearAndRefresh(me.email) });
   }
-  // One "reflect" action: the cheap deterministic pass, then the memory-gardener over new material
-  // (spawns a headless agent that grows shared memories + KB; no-ops when there's too little).
-  if (method === 'POST' && p === '/api/dreaming/run') {
-    if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
-    try {
-      const dream = await new DreamingEngine(os).dream(me.email);
-      let consolidation;
-      try {
-        consolidation = await new Consolidation(os, tm).run('automation:consolidation');
-      } catch (e) {
-        consolidation = { spawned: false, reason: e instanceof Error ? e.message : String(e) };
-      }
-      // Refresh today's digest KB page off the freshly-updated guidance — but never post to Slack from a
-      // manual reflect (the channel is pinged only by the scheduled EOD trigger).
-      try { new Digest(os).refresh(me.email); } catch { /* best-effort */ }
-      return sendJson(res, 200, { ok: true, ...dream, consolidation });
-    } catch (e) {
-      return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-
   // ── create a new claude-code agent: a folder under the data home with agent.json + CLAUDE.md ──
   if (method === 'POST' && p === '/api/agents') {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });

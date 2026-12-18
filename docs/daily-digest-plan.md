@@ -1,5 +1,9 @@
 # Daily Digest ("Today") — plan
 
+> **v0.514.0:** the Dreaming pass this plan rides on is retired. The digest itself is unchanged except
+> that its "🧠 Learned" section is gone; its settings, preview, Post now and Clear & refresh live in
+> Settings → Reports & alerts (`/api/settings/reports`). References to `/api/dreaming*` below are history.
+
 A tenant-wide daily standup: **what the fleet did today**, browsable as a dashboard and posted to
 Slack at end of day. One line or two per session, rolled up.
 
