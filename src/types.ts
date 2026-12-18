@@ -1913,6 +1913,12 @@ export interface AppManifest {
    *  (public). Only a published app's domains are live. DNS + TLS are external (point a record at the
    *  box). Owner/admin only. See docs/apps-plan.md §9. */
   domains?: string[];
+  /** A capability WIDENING an agent asked for on a published app, waiting for an owner/admin. The app
+   *  keeps running on {@link capabilities} (the approved grant) until it's approved; code edits go live
+   *  regardless. Absent ⇒ nothing pending. See docs/apps-plan.md §6. */
+  pendingCapabilities?: AppCapabilities;
+  /** Who asked for {@link pendingCapabilities} (e.g. `agent:app-builder`). Display/audit only. */
+  pendingCapabilitiesBy?: string;
   /** Bumped per saved revision (the rollback backbone). */
   version?: number;
   /** Absolute folder the manifest was loaded from. Set at load; never persisted. */
@@ -1954,6 +1960,24 @@ export function sanitizeAppCapabilities(input: unknown): AppCapabilities {
   }
   if (raw.dependencies === 'vendored' || raw.dependencies === 'npm') out.dependencies = raw.dependencies;
   else out.dependencies = 'stdlib';
+  return out;
+}
+
+/** What `next` grants that `cur` doesn't, as short human-readable phrases (empty ⇒ not a widening).
+ *  Narrowing or reshuffling is never a widening. This is the line between an agent edit that goes live
+ *  at once and one that waits for an owner: an app's capabilities are its governed boundary, so an agent
+ *  may change the CODE inside that boundary freely but may not move the boundary out by itself. */
+export function appCapabilityWidening(cur: AppCapabilities, next: AppCapabilities): string[] {
+  const out: string[] = [];
+  const had = new Set(cur.dispatchAgents ?? []);
+  const newAgents = (next.dispatchAgents ?? []).filter((a) => !had.has(a));
+  if (newAgents.length) out.push(`dispatch ${newAgents.join(', ')}`);
+  const hadKeys = new Set(cur.secrets ?? []);
+  const newKeys = (next.secrets ?? []).filter((k) => !hadKeys.has(k));
+  if (newKeys.length) out.push(`read secret${newKeys.length > 1 ? 's' : ''} ${newKeys.join(', ')}`);
+  if (next.egress && !cur.egress) out.push('outbound network');
+  const rank = { stdlib: 0, vendored: 1, npm: 2 } as const;
+  if (rank[next.dependencies ?? 'stdlib'] > rank[cur.dependencies ?? 'stdlib']) out.push(`${next.dependencies} dependencies`);
   return out;
 }
 

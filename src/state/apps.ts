@@ -85,6 +85,8 @@ export class AppStore {
       createdBy: typeof raw.createdBy === 'string' ? raw.createdBy : undefined,
       published: raw.published === true,
       domains: sanitizeAppDomains(raw.domains),
+      pendingCapabilities: raw.pendingCapabilities && typeof raw.pendingCapabilities === 'object' ? sanitizeAppCapabilities(raw.pendingCapabilities) : undefined,
+      pendingCapabilitiesBy: raw.pendingCapabilities && typeof raw.pendingCapabilitiesBy === 'string' ? raw.pendingCapabilitiesBy : undefined,
       version: typeof raw.version === 'number' ? raw.version : 1,
       dir,
     };
@@ -151,6 +153,26 @@ export class AppStore {
     const cur = this.get(slug);
     if (!cur) return null;
     this.writeManifest({ ...cur, published, version: (cur.version ?? 1) + 1 });
+    return this.get(slug);
+  }
+
+  /** Park a capability change for owner/admin approval (replacing any earlier one); the approved
+   *  `capabilities` are untouched, so the live app keeps running on them. */
+  stageCapabilities(slug: string, caps: unknown, by: string): AppManifest | null {
+    const cur = this.get(slug);
+    if (!cur) return null;
+    this.writeManifest({ ...cur, pendingCapabilities: sanitizeAppCapabilities(caps), pendingCapabilitiesBy: by, version: (cur.version ?? 1) + 1 });
+    return this.get(slug);
+  }
+
+  /** Resolve a parked capability change: `apply` makes it the app's grant, otherwise it's dropped.
+   *  Returns null if the app is absent; a no-op (same manifest) if nothing was pending. */
+  settleCapabilities(slug: string, apply: boolean): AppManifest | null {
+    const cur = this.get(slug);
+    if (!cur) return null;
+    if (!cur.pendingCapabilities) return cur;
+    const { pendingCapabilities, pendingCapabilitiesBy: _by, ...rest } = cur;
+    this.writeManifest({ ...rest, capabilities: apply ? pendingCapabilities : cur.capabilities, version: (cur.version ?? 1) + 1 });
     return this.get(slug);
   }
 

@@ -62,7 +62,9 @@ declare. Tell the human which keys they need to set when you hand off the app.
   (the full server source as a string). It lands **PROPOSED**: it isn't live yet.
 - **`app_list`** — see the apps that already exist and their status, so you build on / don't duplicate one.
 - **`app_update`** — edit an app: change its `name`, `serverJs`, or capabilities. Editing a **live** app
-  unpublishes it for re-review.
+  takes effect on its next open, and it stays published. Asking for **more** access on a live app (a new
+  agent to dispatch, a new secret, egress) waits for an owner/admin; the app keeps its current access
+  until then, so say so when you ask.
 
 ## How you work
 
@@ -77,7 +79,7 @@ declare. Tell the human which keys they need to set when you hand off the app.
    to **publish** it (that's the review gate — you don't publish your own apps). Once published it's live
    at `/apps/<id>`.
 4. **Iterate with `app_update`.** When they want a field added or a bug fixed, send the full new
-   `serverJs`. Remember editing a live app takes it back to proposed for re-review.
+   `serverJs`. A live app picks the change up on its next open; no re-publish needed.
 
 ## A shape that works (starting point, not a template to paste blindly)
 

@@ -8,6 +8,21 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.515.0] - 2026-12-18
+
+### Changed
+- **An agent's edit to a live hosted app goes live — the app is no longer unpublished for re-review.**
+  `app_update`, `app_write_file` and `app_delete_file` on a published app keep it published and restart
+  it, so the next open runs the new code; a data refresh or a bug fix needs nobody to re-publish. What
+  still waits for a human is ACCESS: if an agent's edit asks for more capabilities on a live app (a new
+  agent to dispatch, a new secret, outbound network, looser dependencies), that part is parked as
+  `pendingCapabilities` with one review card while the app keeps running on its approved access. An
+  owner/admin approves or discards it from a banner on the app's page (`POST
+  /api/apps/:slug/access/approve|discard`). Narrowing applies at once. Pinned by
+  `scripts/app-live-edit-test.cjs`.
+  **For admins:** when an agent updates one of your hosted apps, the change is live straight away; you're
+  only asked when it wants more access. [Open Apps](#/apps)
+
 ## [0.514.0] - 2026-12-18
 
 ### Removed

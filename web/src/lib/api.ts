@@ -631,6 +631,11 @@ export interface AppInfo {
   published: boolean
   domains?: string[]
   version?: number
+  /** An agent's capability widening on a live app, waiting for an owner/admin (the app keeps running on `capabilities`). */
+  pendingCapabilities?: AppCapabilities
+  pendingCapabilitiesBy?: string
+  /** `pendingCapabilities` as short phrases ("dispatch coder", "outbound network"). */
+  pendingAccess?: string[]
   status: 'cold' | 'starting' | 'ready' | 'crashed'
   uptimeMs?: number
   lastError?: string
@@ -2729,6 +2734,7 @@ export const api = {
   clearAppSecret: (slug: string, key: string) => call<{ ok?: boolean; error?: string }>('DELETE', `/api/apps/${slug}/secret?key=${encodeURIComponent(key)}`),
   publishApp: (slug: string) => call<{ ok?: boolean; app?: AppInfo; error?: string }>('POST', `/api/apps/${slug}/publish`),
   unpublishApp: (slug: string) => call<{ ok?: boolean; app?: AppInfo; error?: string }>('POST', `/api/apps/${slug}/unpublish`),
+  settleAppAccess: (slug: string, approve: boolean) => call<{ ok?: boolean; app?: AppInfo; error?: string }>('POST', `/api/apps/${slug}/access/${approve ? 'approve' : 'discard'}`),
   stopApp: (slug: string) => call<{ ok?: boolean }>('POST', `/api/apps/${slug}/stop`),
   deleteApp: (slug: string) => call<{ ok: boolean; error?: string }>('DELETE', '/api/apps/' + slug),
   /** The apps this member can open, for the sidebar's app shortcuts (any member; see NavApp). */
