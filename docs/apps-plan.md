@@ -16,7 +16,8 @@
 > - **v0.197.0 — authoring** (§6): the human console **Apps page** (create · manifest + capability
 >   editor · source editor · publish/unpublish · open · stop · delete, owner/admin, `/api/apps/*`) and
 >   the agent tools **`app_create` / `app_list` / `app_update`** (single-file `server.js` for v1, lands
->   proposed, posts an `app.proposed` review card; editing a live app unpublishes it for re-review).
+>   proposed, posts an `app.proposed` review card; editing a live app unpublished it for re-review until
+  v0.515.0, see below).
 > - **v0.198.0 — the `app-builder` agent** (§6): a bundled library agent (`config/agents/app-builder/`)
 >   whose CLAUDE.md teaches the single-file Node contract + the `app_*` tools + the proposed→publish
 >   flow, so "build me a mini-CRM / internal tool" has a purpose-built teammate. Install-on-demand from
@@ -52,6 +53,18 @@
 >   in the console at `#/app/<slug>`. That frame keeps the app's origin (`allow-same-origin`) because apps
 >   call their own API with the login cookie, so it is as privileged as open-in-new-tab, not the sandboxed
 >   Preview. The §9 separate-origin item covers both.
+>
+> - **v0.515.0 — agent edits to a live app go live**: `app_update` / `app_write_file` / `app_delete_file`
+>   on a published app keep it published and bounce the process, so the next open runs the new code. The
+>   old rule unpublished the app on every edit, which took a live tool away from every member each time an
+>   agent refreshed its data. The governed line moved to the CAPABILITIES: an agent's capability
+>   WIDENING (`appCapabilityWidening`: a new dispatch agent, a new secret, egress, a looser dependency
+>   posture) on a live app is parked as `pendingCapabilities` while the app keeps running on its approved
+>   grant, with one access card; an owner/admin approves or discards it (`POST
+>   /api/apps/:slug/access/approve|discard`, audited `app.capabilities.approved|discarded`). A narrowing
+>   applies at once and withdraws a parked request. Code is not reviewed per edit any more, which is the
+>   point; what bounds it is the default-deny capability set it runs inside. Pinned by
+>   `scripts/app-live-edit-test.cjs`.
 >
 > **Still to build:** Linux uid-isolation (§3.3), `app_history`/`app_revert` revisions,
 > `secret_request`/admin-assignment for apps, `/api/app/notify`. **Separate-origin isolation** is now
@@ -297,7 +310,8 @@ landing the same `<home>/apps/<slug>/` bundle:
 - `app_propose({ slug, dir })` — like `skill_propose`: lands a **NOT-YET-PUBLISHED** app +
   a `app.proposed` inbox card for an owner/admin to review the code + capabilities and publish. An app
   that can `dispatchAgents` or `egress` should not self-activate.
-- `app_update` / `app_history` / `app_revert` — **self-only**, snapshotting each change to the
+- `app_update` / `app_history` / `app_revert` — edits to a live app go live (v0.515.0); only a
+  capability widening waits for a human. `app_history`/`app_revert` are still to build — snapshotting each change to the
   existing revisions backbone (`agent-revisions.ts` style / a `app_revisions` table), so a bad edit
   rolls back. No app edits another app.
 

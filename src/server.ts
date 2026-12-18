@@ -116,7 +116,7 @@ import { briefFor, describeBrief } from './governance/briefer';
 import { PRESET_SOURCES, browseRepo, fetchSkill, searchSkillsh } from './governance/skill-registry';
 import { extractSkillsFromZip } from './governance/skill-zip';
 import { parseBundle } from './governance/bundle-import';
-import { isCodingRuntime, runtimeSupports, CODING_RUNTIMES, CodingRuntimeId, RuntimeId, AgentManifest, AppManifest, ApprovalRequest, Branding, EmbeddingsConfig, ENV_NAME, IDENTITY_PROVIDERS, IdentityProvider, isValidAppSlug, Member, MemoryConfig, MemoryMaintenance, MemoryPreload, MemoryRanking, MemoryType, Role, Run, sanitizeAgentProposalTrust, sanitizeAppDomains, sanitizeBranding, sanitizeCategory, sanitizeExamplePrompts, sanitizeIcon, runtimeTuningPatch, sanitizeRuntimeTuning, sanitizeShellSecrets, sanitizeAgentSkills, sanitizeAgentTools, sanitizeUsableSubagents, Task, TaskStatus, TaskBlockedOn, TASK_BLOCKED_ON, TaskRunState, isDraftTask, GoalStatus, GoalMetric, BetState, BET_STATES, riskClassForLevel } from './types';
+import { isCodingRuntime, runtimeSupports, CODING_RUNTIMES, CodingRuntimeId, RuntimeId, AgentManifest, AppManifest, ApprovalRequest, Branding, EmbeddingsConfig, ENV_NAME, IDENTITY_PROVIDERS, IdentityProvider, isValidAppSlug, appCapabilityWidening, sanitizeAppCapabilities, Member, MemoryConfig, MemoryMaintenance, MemoryPreload, MemoryRanking, MemoryType, Role, Run, sanitizeAgentProposalTrust, sanitizeAppDomains, sanitizeBranding, sanitizeCategory, sanitizeExamplePrompts, sanitizeIcon, runtimeTuningPatch, sanitizeRuntimeTuning, sanitizeShellSecrets, sanitizeAgentSkills, sanitizeAgentTools, sanitizeUsableSubagents, Task, TaskStatus, TaskBlockedOn, TASK_BLOCKED_ON, TaskRunState, isDraftTask, GoalStatus, GoalMetric, BetState, BET_STATES, riskClassForLevel } from './types';
 import { MAX_LIVE_BETS, MAX_LIVE_BETS_CEILING, resolveLiveBetCap } from './state/bets';
 import { AgentConfigSnapshot } from './state/agent-revisions';
 import { FeedFilter } from './state/feed';
@@ -3118,8 +3118,13 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const appList = os.apps.list().map((a) => ({ id: a.id, name: a.name, published: !!a.published, createdBy: a.createdBy, status: appSup?.statusOf(a.id).status ?? 'cold' }));
     return sendJson(res, 200, { ok: true, apps: appList });
   }
-  // An agent edits an app's manifest/source. Edits to a PUBLISHED app flip it back to proposed and post
-  // a re-review card — an agent can't push code into a live app without a human re-publishing it.
+  // An agent edits an app's manifest/source. On a PUBLISHED app the edit goes LIVE: the app is bounced so
+  // the next open runs the new code, and stays published. (It used to be unpublished for re-review on
+  // every edit, which took a live tool away from everyone each time an agent refreshed its data — v0.515.0.)
+  // What an agent can't do alone is move the app's governed boundary out: a capability WIDENING (a new
+  // agent to dispatch, a new secret, egress, a looser dependency posture) is parked as
+  // `pendingCapabilities` for an owner/admin while the app keeps running on its approved grant. A
+  // proposed app takes capabilities directly — its first publish reviews them.
   if (method === 'POST' && p === '/api/apps/update') {
     const b = await readBody(req);
     const session = String(b.session || '');
@@ -3132,14 +3137,23 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const patch: Record<string, unknown> = {};
     for (const k of ['name', 'icon', 'lifecycle'] as const) if (b[k] !== undefined) patch[k] = b[k];
     if (b.idleTimeoutSec !== undefined) patch.idleTimeoutSec = Number(b.idleTimeoutSec);
-    if (b.capabilities !== undefined) patch.capabilities = b.capabilities;
-    const saved = os.apps.save(id, patch);
+    const live = !!cur.published;
+    let widening: string[] = [];
+    if (b.capabilities !== undefined) {
+      const next = sanitizeAppCapabilities(b.capabilities);
+      widening = live ? appCapabilityWidening(cur.capabilities, next) : [];
+      if (!widening.length) patch.capabilities = next;
+    }
+    let saved = os.apps.save(id, patch);
+    // A non-widening capability edit supersedes an earlier parked request; a widening one replaces it.
+    if (b.capabilities !== undefined) saved = widening.length ? os.apps.stageCapabilities(id, b.capabilities, `agent:${agent}`) : os.apps.settleCapabilities(id, false);
+    // Either way an earlier request's card is now stale (superseded or withdrawn) — close it.
+    if (b.capabilities !== undefined && cur.pendingCapabilities) tm.resolveAppCards(id, 'rejected');
     if (typeof b.serverJs === 'string') fs.writeFileSync(path.join(cur.dir!, cur.entry), String(b.serverJs));
-    const wasPublished = !!cur.published;
-    if (wasPublished) { os.apps.setPublished(id, false); appSup?.kill(id, 'edited — needs re-publish'); }
-    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'app.updated', data: { app: id, by: `agent:${agent}`, unpublished: wasPublished } });
-    if (wasPublished) tm.postAppCard({ slug: id, agent, title: `App edited — ${cur.name}`, body: `${agent} changed the live app "${cur.name}" (\`${id}\`); it was unpublished for review. Re-publish to make the change live.` });
-    return sendJson(res, 200, { ok: true, id, rev: saved?.version, unpublished: wasPublished });
+    if (live) appSup?.kill(id, `edited by ${agent} — live`);
+    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'app.updated', data: { app: id, by: `agent:${agent}`, live, ...(widening.length ? { pendingCapabilities: widening } : {}) } });
+    if (widening.length) tm.postAppCard({ slug: id, agent, title: `App wants more access — ${cur.name}`, body: `${agent} asked for the live app "${cur.name}" (\`${id}\`) to ${widening.join('; ')}. It keeps running on its current access until you approve this on its Apps page.` });
+    return sendJson(res, 200, { ok: true, id, rev: saved?.version, live, pendingCapabilities: widening });
   }
   // Multi-file authoring (agent loopback): an agent lists / reads / writes / deletes an app's source
   // files, so it can build a structured app (routes/, lib/, templates/) not just a single server.js.
@@ -3168,11 +3182,10 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!cur) return sendJson(res, 200, { ok: false, error: `unknown app "${id}"` });
     const rel = String(b.path || '');
     if (!os.apps.writeFile(id, rel, typeof b.content === 'string' ? b.content : '')) return sendJson(res, 200, { ok: false, error: 'invalid or protected path' });
-    const wasPublished = !!cur.published;
-    if (wasPublished) { os.apps.setPublished(id, false); appSup?.kill(id, 'edited — needs re-publish'); }
-    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'app.file.written', data: { app: id, path: rel, by: `agent:${agent}`, unpublished: wasPublished } });
-    if (wasPublished) tm.postAppCard({ slug: id, agent, title: `App edited — ${cur.name}`, body: `${agent} edited \`${rel}\` in the live app "${cur.name}" (\`${id}\`); it was unpublished for review. Re-publish to make the change live.` });
-    return sendJson(res, 200, { ok: true, id, path: rel, unpublished: wasPublished });
+    const live = !!cur.published;
+    if (live) appSup?.kill(id, `edited by ${agent} — live`); // bounce so the next open runs the new file
+    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'app.file.written', data: { app: id, path: rel, by: `agent:${agent}`, live } });
+    return sendJson(res, 200, { ok: true, id, path: rel, live });
   }
   if (method === 'POST' && p === '/api/apps/file/delete') {
     const b = await readBody(req);
@@ -3185,9 +3198,9 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!cur) return sendJson(res, 200, { ok: false, error: `unknown app "${id}"` });
     const rel = String(b.path || '');
     if (!os.apps.deleteFile(id, rel)) return sendJson(res, 200, { ok: false, error: 'cannot delete (missing, protected, or the entry file)' });
-    if (cur.published) { os.apps.setPublished(id, false); appSup?.kill(id, 'edited — needs re-publish'); }
-    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'app.file.deleted', data: { app: id, path: rel, by: `agent:${agent}` } });
-    return sendJson(res, 200, { ok: true, id, path: rel });
+    if (cur.published) appSup?.kill(id, `edited by ${agent} — live`);
+    os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'app.file.deleted', data: { app: id, path: rel, by: `agent:${agent}`, live: !!cur.published } });
+    return sendJson(res, 200, { ok: true, id, path: rel, live: !!cur.published });
   }
 
   // ── App runtime callbacks (`/api/app/*`) ─────────────────────────────────────
@@ -7950,19 +7963,32 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       return sendJson(res, 200, { ok: true });
     }
   }
-  const appPub = p.match(/^\/api\/apps\/([a-z0-9-]+)\/(publish|unpublish|stop)$/);
+  const appPub = p.match(/^\/api\/apps\/([a-z0-9-]+)\/(publish|unpublish|stop|access\/approve|access\/discard)$/);
   if (method === 'POST' && appPub) {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     const [, slug, action] = appPub;
-    if (!os.apps.get(slug)) return sendJson(res, 404, { error: 'no such app' });
+    const cur = os.apps.get(slug);
+    if (!cur) return sendJson(res, 404, { error: 'no such app' });
     if (action === 'stop') { appSup?.kill(slug, 'stopped via console'); return sendJson(res, 200, { ok: true }); }
+    // An agent's parked capability widening (see /api/apps/update): approve applies it and bounces the
+    // app so its next launch carries the new grant; discard drops it. Either way the request card closes.
+    if (action === 'access/approve' || action === 'access/discard') {
+      if (!cur.pendingCapabilities) return sendJson(res, 400, { error: 'no access change is waiting' });
+      const approve = action === 'access/approve';
+      os.apps.settleCapabilities(slug, approve);
+      if (approve && cur.published) appSup?.kill(slug, 'access approved');
+      tm.resolveAppCards(slug, approve ? 'approved' : 'rejected');
+      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: approve ? 'app.capabilities.approved' : 'app.capabilities.discarded', data: { app: slug, by: me.email, requestedBy: cur.pendingCapabilitiesBy, capabilities: cur.pendingCapabilities } });
+      return sendJson(res, 200, { ok: true, app: appView(os.apps.get(slug)!, appSup) });
+    }
     const published = action === 'publish';
+    // Publishing reviews the whole app, so a parked access request rides along with it.
+    if (published && cur.pendingCapabilities) os.apps.settleCapabilities(slug, true);
     os.apps.setPublished(slug, published);
     if (!published) appSup?.kill(slug, 'unpublished');
     // Publishing IS the card's ask ("review its code + capabilities and publish it"), so close the review
     // card here — the console acts on the app, never on the card, and without this it sits in Needs you
-    // forever. Unpublishing deliberately does NOT close one: an agent's edit to a live app unpublishes it
-    // and raises a re-review card, and that card is still waiting.
+    // forever. Unpublishing deliberately does NOT close one: nothing about the app has been reviewed.
     if (published) tm.resolveAppCards(slug, 'approved');
     // Publish state gates which domains are live (only published apps route by Host) → refresh the index.
     if ((os.apps.get(slug)?.domains ?? []).length) currentRegistry?.invalidateAppDomains();
@@ -9008,6 +9034,8 @@ function appView(a: AppManifest, appSup?: AppSupervisor) {
     id: a.id, name: a.name, icon: a.icon, entry: a.entry, lifecycle: a.lifecycle,
     idleTimeoutSec: a.idleTimeoutSec, capabilities: a.capabilities, owner: a.owner,
     createdBy: a.createdBy, published: !!a.published, domains: a.domains ?? [], version: a.version,
+    pendingCapabilities: a.pendingCapabilities, pendingCapabilitiesBy: a.pendingCapabilitiesBy,
+    pendingAccess: a.pendingCapabilities ? appCapabilityWidening(a.capabilities, a.pendingCapabilities) : undefined,
     status: st.status, uptimeMs: st.uptimeMs, lastError: st.lastError,
   };
 }

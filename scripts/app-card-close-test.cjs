@@ -6,8 +6,8 @@
  * of them on one live tenant, the oldest two months old. Pins the three ways out:
  *   1. publishing the app closes its card (publishing IS what the card asks for);
  *   2. deleting the app closes it too — it can never be acted on again;
- *   3. UNPUBLISHING does not: an agent's edit to a live app unpublishes it and raises a re-review card,
- *      and that card is still waiting for a human;
+ *   3. UNPUBLISHING does not: nothing about the app has been reviewed, so a card that is still asking
+ *      for something stays open;
  *   4. the boot sweep heals cards left open by the old routes, and leaves a genuinely pending one alone.
  */
 const fs = require('fs');

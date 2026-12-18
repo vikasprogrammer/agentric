@@ -8756,7 +8756,7 @@ function AppsPage({ permalink, nav, pinnedApps, onTogglePin, onAppsChanged }: { 
     if (r.error) return flash(`⚠ ${r.error}`)
     if (r.files) setFiles(r.files)
     setDirty(false); await load(); refreshPreview()
-    flash('✓ Saved ' + openPath + (detail.app.published ? ' — unpublished for re-review' : ''))
+    flash('✓ Saved ' + openPath + (detail.app.published ? ' — live on its next open' : ''))
   }
   const addFile = async () => {
     const p = prompt('New file path (relative to the app folder), e.g. app/lib/db.js')
@@ -8807,6 +8807,15 @@ function AppsPage({ permalink, nav, pinnedApps, onTogglePin, onAppsChanged }: { 
     await load(); if (r.app) setDetail((d) => (d ? { ...d, app: r.app! } : d)); refreshPreview()
     flash(detail.app.published ? '✓ Unpublished' : '✓ Published — live at /apps/' + detail.app.id)
   }
+  const settleAccess = async (approve: boolean) => {
+    if (!detail) return
+    setBusy('access')
+    const r = await api.settleAppAccess(detail.app.id, approve)
+    setBusy('')
+    if (r.error) return flash(`⚠ ${r.error}`)
+    await load(); if (r.app) setDetail((d) => (d ? { ...d, app: r.app! } : d)); refreshPreview()
+    flash(approve ? '✓ Access approved — the app picks it up on its next open' : '✓ Access request discarded')
+  }
   const removeApp = async () => {
     if (!detail || !confirm(`Delete app "${detail.app.id}" and all its data? This cannot be undone.`)) return
     const r = await api.deleteApp(detail.app.id)
@@ -8833,7 +8842,7 @@ function AppsPage({ permalink, nav, pinnedApps, onTogglePin, onAppsChanged }: { 
           <button key={app.id} onClick={() => select(app.id)} className={`w-full rounded-lg border p-2.5 text-left transition ${sel === app.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'}`}>
             <div className="flex items-center justify-between gap-2">
               <span className="truncate text-sm font-medium">{app.name}</span>
-              {app.published ? <AppStatusBadge s={app.status} /> : <Badge variant="secondary" className="text-[10px]">proposed</Badge>}
+              {app.pendingCapabilities ? <Badge variant="secondary" className="bg-amber-100 text-[10px] text-amber-800">access?</Badge> : app.published ? <AppStatusBadge s={app.status} /> : <Badge variant="secondary" className="text-[10px]">proposed</Badge>}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">/apps/{app.id}</div>
           </button>
@@ -8871,6 +8880,15 @@ function AppsPage({ permalink, nav, pinnedApps, onTogglePin, onAppsChanged }: { 
               </div>
             </div>
             {a.lastError && a.status === 'crashed' && <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700">Crashed: {a.lastError}</div>}
+            {a.pendingCapabilities && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <span className="min-w-0 flex-1">
+                  <b>{a.pendingCapabilitiesBy?.replace(/^agent:/, '') || 'An agent'}</b> asked for more access: {(a.pendingAccess?.length ? a.pendingAccess : ['a capability change']).join('; ')}. The app keeps running on its current access until you approve.
+                </span>
+                <Button size="sm" disabled={busy === 'access'} onClick={() => settleAccess(true)}>Approve</Button>
+                <Button size="sm" variant="outline" disabled={busy === 'access'} onClick={() => settleAccess(false)}>Discard</Button>
+              </div>
+            )}
             {!a.published && <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">Proposed — visible only to owners/admins on the Preview tab. Publish to make it live at <code>/apps/{a.id}</code>.</div>}
 
             {/* tab strip — Source / Preview / Settings */}

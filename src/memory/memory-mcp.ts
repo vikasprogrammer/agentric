@@ -2014,8 +2014,10 @@ const TOOLS = [
     description:
       'Edit a hosted app you (or a teammate) built — change its name, icon, capabilities, or replace the ' +
       'server.js source. Pass only what you want to change (id is required). Editing a LIVE (published) app ' +
-      'unpublishes it for re-review — a human re-publishes to push the change live, so app code never goes ' +
-      'live without human sign-off.',
+      'takes effect straight away — it stays published and restarts on its next open, so a data refresh or ' +
+      'a fix needs no re-review. The one exception is access: asking for MORE capabilities on a live app ' +
+      '(a new agent to dispatch, a new secret, egress) waits for an owner/admin, and the app keeps running ' +
+      'on its current access meanwhile.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -2060,7 +2062,7 @@ const TOOLS = [
       'Create or overwrite ONE source file inside a hosted app — this is how you build a MULTI-FILE app ' +
       '(e.g. app/server.js that require()s ./routes/contacts.js, ./lib/db.js, ./templates/list.html). Node ' +
       'runs the app from its folder, so relative requires + reads just work. Send the full file content. ' +
-      'Editing a LIVE app unpublishes it for re-review. (For a single-file app, app_create/app_update is ' +
+      'Editing a LIVE app takes effect on its next open — it stays published. (For a single-file app, app_create/app_update is ' +
       'simpler.) You cannot write app.json (the manifest — use app_update) or data.db (runtime state).',
     inputSchema: {
       type: 'object',
@@ -3863,9 +3865,12 @@ async function appUpdate(args: Record<string, unknown>): Promise<string> {
     headers: H({ 'content-type': 'application/json' }),
     body: JSON.stringify(body),
   });
-  const d = (await res.json()) as { ok?: boolean; id?: string; unpublished?: boolean; error?: string };
+  const d = (await res.json()) as { ok?: boolean; id?: string; live?: boolean; pendingCapabilities?: string[]; error?: string };
   if (!d.ok) return `Could not update the app: ${d.error ?? 'unknown error'}`;
-  return `Updated app "${id}".${d.unpublished ? ' It was LIVE, so it was unpublished for re-review — an owner/admin re-publishes to push the change live.' : ''}`;
+  const pending = d.pendingCapabilities?.length
+    ? ` The extra access you asked for (${d.pendingCapabilities.join('; ')}) is waiting for an owner/admin; until then the app runs on its current access.`
+    : '';
+  return `Updated app "${id}".${d.live ? ' It is live — the change takes effect on its next open.' : ''}${pending}`;
 }
 
 async function appFiles(args: Record<string, unknown>): Promise<string> {
@@ -3890,9 +3895,9 @@ async function appWriteFile(args: Record<string, unknown>): Promise<string> {
     headers: H({ 'content-type': 'application/json' }),
     body: JSON.stringify({ session: SESSION, id, path: filePath, content: args.content != null ? String(args.content) : '' }),
   });
-  const d = (await res.json()) as { ok?: boolean; unpublished?: boolean; error?: string };
+  const d = (await res.json()) as { ok?: boolean; live?: boolean; error?: string };
   if (!d.ok) return `Could not write ${filePath}: ${d.error ?? 'unknown error'}`;
-  return `Wrote ${filePath} in "${id}".${d.unpublished ? ' The app was LIVE, so it was unpublished for re-review.' : ''}`;
+  return `Wrote ${filePath} in "${id}".${d.live ? ' The app is live — the change takes effect on its next open.' : ''}`;
 }
 
 async function appDeleteFile(args: Record<string, unknown>): Promise<string> {
