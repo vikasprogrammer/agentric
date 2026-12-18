@@ -147,6 +147,18 @@ function harness(rows, liveSockets = []) {
   assert.deepStrictEqual(agy.map((x) => [x.pid, x.kind, x.session]), [[310, 'claude', 'ses_agy'], [312, 'claude', 'ses_agy2']], 'agy with a session log is a pane-less-agent candidate; a hand-run agy is not');
   assert.strictEqual(agy[0].connectors, CONN);
 
+  // Codex outlives its pane too (northwind, 2026-12-18). Its launcher leads with -c sqlite_home="<connectors>/session-<id>.codex".
+  const cx = parseProcessTable(table(
+    row(320, 77, `/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex -c sqlite_home="${CONN}/session-ses_cx.codex" resume 01a288d0 --dangerously-bypass-hook-trust -C /x`),
+    row(321, 77, `node /opt/homebrew/bin/codex -c sqlite_home="${CONN}/session-ses_cx2.codex" --dangerously-bypass-hook-trust -C /x do it`),
+    row(322, 77, 'codex resume 01a288d0 --dangerously-bypass-hook-trust -C /x'),            // pre-fix launcher / hand-run: no session
+    row(323, 77, 'codex -c model="gpt-5" exec hi'),                                        // the owner's own codex
+    row(324, 77, `/usr/local/bin/codex -c sqlite_home=${CONN}/session-ses_cx3.codex mcp list`), // unquoted value still parses
+  ), UID, SELF);
+  assert.deepStrictEqual(cx.map((x) => [x.pid, x.kind, x.session, x.connectors]),
+    [[320, 'claude', 'ses_cx', CONN], [321, 'claude', 'ses_cx2', CONN], [324, 'claude', 'ses_cx3', CONN]],
+    'a codex naming its session home is a pane-less-agent candidate; a codex that names none is never one');
+
   const answers = { ses_dead: false, ses_live: true, ses_unknown: null };
   const asked = [];
   const sent = [];
@@ -176,4 +188,4 @@ function harness(rows, liveSockets = []) {
   finally { process.kill = realKill; }
 }
 
-console.log('✓ process janitor: orphaned agent shells + pane-less claude reaped; live tenants, other uids and in-flight tool calls untouched');
+console.log('✓ process janitor: orphaned agent shells + pane-less claude/agy/codex reaped; live tenants, other uids and in-flight tool calls untouched');

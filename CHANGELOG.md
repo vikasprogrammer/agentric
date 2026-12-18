@@ -8,6 +8,23 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.515.4] - 2026-12-18
+
+### Fixed
+- **A Codex process that outlives its pane is now reaped.** Killing a Codex session's pane could leave
+  `codex` running, unreachable, and still holding the conversation, so a later resume ran a second one
+  on the same transcript. `codex-launch.sh` now leads every invocation with
+  `-c sqlite_home="<connectors>/session-<id>.codex"` (a real key restating its default), which puts the
+  session id in argv; the process janitor matches it and kills the process once the owning tenant says
+  the pane is dead, the same rule as `claude` and `agy`.
+- **Every launcher's holding loop exits when its pane is gone** instead of looping on a dead tty forever
+  (`read` returns EOF on a dead pane; a detached pane blocks, verified).
+
+### Added
+- `docs/adding-a-runtime.md`: the playbook and checklist for adding a coding runtime or upgrading a CLI,
+  with every harness lesson so far (gate shapes, switching off every CLI approval layer, prompts that
+  hang unattended, revive, process lifecycle) and an incident log to extend.
+
 ## [0.515.3] - 2026-12-18
 
 ### Fixed

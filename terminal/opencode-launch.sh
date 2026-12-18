@@ -80,7 +80,7 @@ park() {
   while true; do
     dim "Press [q] to close this tab."
     key=""
-    IFS= read -rsn1 key || { sleep 5; continue; }
+    IFS= read -rsn1 key || { [ $? -eq 1 ] && exit 0; sleep 5; continue; }   # 1 = EOF = the pane is gone (a detached pane blocks); exit, or this shell outlives it
     case "$key" in q|Q) exit 1 ;; *) : ;; esac
   done
 }

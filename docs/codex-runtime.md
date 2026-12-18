@@ -1,5 +1,7 @@
 # The Codex runtime
 
+> Adding a runtime or upgrading this CLI: start with [`adding-a-runtime.md`](adding-a-runtime.md), the shared playbook and checklist.
+
 Agentric can drive **OpenAI Codex** as well as Claude Code. An agent picks its runtime in its manifest:
 
 ```json

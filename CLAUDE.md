@@ -197,6 +197,9 @@ Key modules:
   disables the global gate, so every `.agents/`/`~/.gemini` write is refused (adapter + engine, all
   runtimes); and agy OUTLIVES its pane, so the launcher runs it as a waited child and passes a leading
   `--log-file …/session-<id>.agy.log` for the process janitor. See `docs/antigravity-runtime.md`.
+  **Adding a runtime, or upgrading a CLI? Start at `docs/adding-a-runtime.md`** — the playbook and checklist
+  every harness lesson lands in (gate shapes, EVERY CLI approval layer off, prompts that hang unattended,
+  revive via `attach.sh`, session id in argv for the janitor). Add each new lesson there in the same PR.
   Only claude-code auto-loads `CLAUDE.md`: codex, opencode and antigravity all get the
   agent's persona + Company context composed into **`AGENTS.md`** by their launcher. At launch it resolves each claude-code agent's
   **runtime tuning** (`resolveRuntimeTuning` in `src/types.ts`: agent manifest → workspace default → CLI

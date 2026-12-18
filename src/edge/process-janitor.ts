@@ -72,7 +72,8 @@ export interface OrphanSweepResult {
   tmux: number;
   /** Orphaned agent shells (claude-code Bash-tool shells reparented to init) killed this sweep. */
   shell: number;
-  /** `claude` processes whose session pane is gone, killed this sweep. */
+  /** Agent CLIs (`claude`, Antigravity's `agy`, `codex`) whose session pane is gone, killed this sweep.
+   *  Keyed `claude` for audit-history continuity: `orphan.reaped` has carried this field since v0.471.0. */
   claude: number;
   /** Candidates seen missing but not yet killed (first strike, or inside the age grace). */
   pending: number;
@@ -204,8 +205,13 @@ export function parseProcessTable(stdout: string, uid: number, self: number): Ca
     // Antigravity's `agy` is the same class (it outlives its pane too — verified on 1.5.19) and carries no MCP
     // config flag, so its launcher passes `--log-file <connectors>/session-<id>.agy.log` FIRST in argv: a
     // real flag that names the session and survives `ps` argv truncation of the long `-i <task>` after it.
+    // Codex is the third (northwind, 2026-12-18: a stopped session's codex kept running pane-less and then
+    // collided with the resume). Its launcher leads with `-c sqlite_home="<connectors>/session-<id>.codex"`,
+    // a real key restating the default ($CODEX_HOME), for the same reason. Matches the npm `codex` wrapper and
+    // the vendored binary alike (both end in `/codex`) — both are the same unreachable run.
     const agent = args.match(/(?:^|\/)claude\s.*--mcp-config\s+(\S+)\/session-([A-Za-z0-9_-]+)\.mcp\.json(?:\s|$)/)
-      ?? args.match(/(?:^|\/)agy\s+--log-file\s+(\S+)\/session-([A-Za-z0-9_-]+)\.agy\.log(?:\s|$)/);
+      ?? args.match(/(?:^|\/)agy\s+--log-file\s+(\S+)\/session-([A-Za-z0-9_-]+)\.agy\.log(?:\s|$)/)
+      ?? args.match(/(?:^|\/)codex\s+-c\s+sqlite_home="?(\S+?)\/session-([A-Za-z0-9_-]+)\.codex"?(?:\s|$)/);
     if (agent) {
       out.push({ pid, kind: 'claude', socket: '', session: agent[2], connectors: agent[1], ageMs });
       continue;

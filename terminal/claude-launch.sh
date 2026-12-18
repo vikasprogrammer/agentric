@@ -604,7 +604,7 @@ echo
 while true; do
   dim "claude session ended — press [r] to resume, [q] to close the tab."
   key=""
-  IFS= read -rsn1 key || { sleep 2; continue; }   # blocked read is fine; EOF/detached → idle, no spin
+  IFS= read -rsn1 key || { [ $? -eq 1 ] && exit 0; sleep 2; continue; }   # 1 = EOF = the pane is gone (a detached pane blocks); exit, or this shell outlives it
   case "$key" in
     r|R)
       # Same preparation as a fresh resume: [r] reopens the conversation under whatever dir we hold, and
