@@ -26,7 +26,7 @@ invariant is unchanged; only the mechanism differs.
 | Shell | PreToolUse hook → `/api/gate` | **same hook, same gate** (`Bash`) |
 | File writes | PreToolUse hook | **same hook** (`apply_patch`) + OS sandbox as defence in depth |
 | MCP / connectors | PreToolUse hook | **same hook** (`mcp__<server>__<tool>`) |
-| The CLI's own prompts | `--dangerously-skip-permissions` | `approval_policy = "never"` |
+| The CLI's own prompts | `--dangerously-skip-permissions` | `approval_policy = "never"` **+** `default_tools_approval_mode = "approve"` on every `[mcp_servers.*]` (see note below) |
 
 **Codex reports Claude's exact tool names.** Verified against 0.145: PreToolUse hands the hook
 `Bash`, `apply_patch` and `mcp__<server>__<tool>` — *not* the `shell` / `local_shell` names its internal
@@ -340,3 +340,15 @@ against an *empty* command — no destructive pattern could match and the gate a
 Fixed by `commandText()` in `src/governance/enricher.ts`, which normalises both shapes; the briefer uses
 it too, so approval cards don't render an empty command. Any future runtime that sends argv arrays is
 covered.
+
+## Codex's own MCP approval layer (v0.515.1)
+
+Newer Codex CLIs (verified on 0.177.4) gate MCP tool calls separately from `approval_policy`: each
+`[mcp_servers.<name>]` has `default_tools_approval_mode` (`auto` | `prompt` | `writes` | `approve`), and
+the default `auto` asks before any tool NOT annotated `readOnlyHint`. Under `approval_policy = "never"`
+there is nobody to ask, so the call fails with **"MCP tool call requires approval, but approval policy is
+never"** — every agentos write (`task_update`, `report`, `publish`, `remember`, `kb_edit`, `schedule`, …)
+and every connector write died, while reads went through. The launcher now writes `"approve"` on every
+server. That removes only Codex's prompt: the PreToolUse hook still receives `mcp__<server>__<tool>`
+(verified with `codex exec` against a stub server), and agentos tools are governed server-side. The
+launcher probes the generated config with `codex mcp list` and drops the key on a CLI that can't parse it.
