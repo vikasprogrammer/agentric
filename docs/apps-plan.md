@@ -47,6 +47,12 @@
 >   path** — a domain-served app is cross-origin, so its JS can't reach the console cookie/API. DNS + TLS
 >   are external (point a record at the box, terminate TLS in front).
 >
+> - **v0.513.0 — sidebar shortcuts**: any member can pin a published app to their sidebar (`app:<slug>` in
+>   navPins; unpinned ones are listed under Manage → Apps via `GET /api/nav/apps`), and it opens full-pane
+>   in the console at `#/app/<slug>`. That frame keeps the app's origin (`allow-same-origin`) because apps
+>   call their own API with the login cookie, so it is as privileged as open-in-new-tab, not the sandboxed
+>   Preview. The §9 separate-origin item covers both.
+>
 > **Still to build:** Linux uid-isolation (§3.3), `app_history`/`app_revert` revisions,
 > `secret_request`/admin-assignment for apps, `/api/app/notify`. **Separate-origin isolation** is now
 > solved for **custom domains**; the default **`/apps/<slug>`** path is still same-origin as the console

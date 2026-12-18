@@ -107,7 +107,8 @@ export function sanitizeNavPins(input: unknown): string[] | null {
   for (const v of input) {
     if (typeof v !== 'string') continue;
     const s = v.trim();
-    if (s && s.length <= 32 && !out.includes(s)) out.push(s);
+    // 40, not 32: an app shortcut pins as `app:<slug>` and a slug is up to 32 chars.
+    if (s && s.length <= 40 && !out.includes(s)) out.push(s);
     if (out.length >= 40) break;
   }
   return out;

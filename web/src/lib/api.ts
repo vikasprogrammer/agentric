@@ -615,6 +615,9 @@ export interface AppCapabilities {
   dependencies?: 'stdlib' | 'vendored' | 'npm'
 }
 export interface AppFile { path: string; bytes: number }
+/** A hosted app as the sidebar sees it — enough to render a shortcut. `published:false` only ever reaches
+ *  an owner/admin (they can preview a proposed app); members are sent published apps alone. */
+export interface NavApp { id: string; name: string; icon?: string; published: boolean }
 export interface AppInfo {
   id: string
   name: string
@@ -2795,6 +2798,8 @@ export const api = {
   unpublishApp: (slug: string) => call<{ ok?: boolean; app?: AppInfo; error?: string }>('POST', `/api/apps/${slug}/unpublish`),
   stopApp: (slug: string) => call<{ ok?: boolean }>('POST', `/api/apps/${slug}/stop`),
   deleteApp: (slug: string) => call<{ ok: boolean; error?: string }>('DELETE', '/api/apps/' + slug),
+  /** The apps this member can open, for the sidebar's app shortcuts (any member; see NavApp). */
+  navApps: () => call<{ apps: NavApp[] }>('GET', '/api/nav/apps'),
   /** The mounted URL a published app is served at (open in a new tab). */
   appUrl: (slug: string) => `/apps/${slug}/`,
 

@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.513.0] - 2026-12-18
+
+### Added
+- **Hosted apps can be pinned to the sidebar and open inside the console.** An app pins as `app:<slug>` in the member's existing nav pins and opens full-pane at `#/app/<slug>`, with reload, open-in-new-tab, unpin and (owner/admin) manage controls in the header. Published apps that aren't pinned sit under a new **Apps** group in the Manage flyout, which is how a member finds them: members can't read the admin Apps page. They have always been able to open a published app at `/apps/<slug>`, though. New `GET /api/nav/apps` (any member) returns id/name/icon/published only. Members get published apps; owner/admin also get proposed ones, which the app proxy already lets them preview. The Apps page gains **Pin to sidebar** and an in-console **Open**. The pane keeps the app's origin (`allow-same-origin`), unlike the null-origin Preview. Real apps fetch their own `/apps/<slug>/api/…`, and a null-origin frame sends that without the login cookie, so every call 401s. This gives the pane the same privilege as the existing open-in-new-tab. The nav-pin sanitizer now allows 40-character entries, up from 32, so a maximum-length slug fits. Pinned in `scripts/app-shortcuts-test.cjs`.
+  **For users:** Pin an app to your sidebar from **Manage → Apps**, and it opens right inside the console instead of a new tab.
+
 ## [0.512.0] - 2026-12-18
 
 ### Added
