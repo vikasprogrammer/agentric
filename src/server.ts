@@ -8016,6 +8016,18 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   //    Owner/admin only: an App runs server-side code, so who can create/edit/publish/delete one is a
   //    privileged action (the publish step is the code-review gate). Reads include live runtime status
   //    from the supervisor. See docs/apps-plan.md.
+  // The sidebar's app shortcuts (any member). A member can't read `/api/apps` — it carries status, owners
+  // and capabilities for the management page — but any logged-in member can already OPEN a published app
+  // at /apps/<slug>, so naming the published ones is no new exposure. Owner/admin also get the proposed
+  // ones (flagged), since the app proxy lets them preview those. Pinning one is a per-member nav pref
+  // (`app:<slug>` in navPins); it grants nothing.
+  if (method === 'GET' && p === '/api/nav/apps') {
+    const admin = isAdmin(me);
+    const apps = os.apps.list()
+      .filter((a) => a.published || admin)
+      .map((a) => ({ id: a.id, name: a.name, icon: a.icon, published: !!a.published }));
+    return sendJson(res, 200, { apps });
+  }
   if (method === 'GET' && p === '/api/apps') {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     const apps = os.apps.list().map((a) => appView(a, appSup));

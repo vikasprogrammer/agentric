@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type Recommendation, type DigestConfig, type DecisionsConfig, type DigestModel, type DreamingState, type Measurement, type Insights, type ImprovementTile, type MemoryCleanupPlan, type KbTidyPlan, type TaskReconcilePlan, type LibraryTidyPlan, type SessionTidyPlan, type StuckGoal, type TroubledAutomation, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
+import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type Recommendation, type DigestConfig, type DecisionsConfig, type DigestModel, type DreamingState, type Measurement, type Insights, type ImprovementTile, type MemoryCleanupPlan, type KbTidyPlan, type TaskReconcilePlan, type LibraryTidyPlan, type SessionTidyPlan, type StuckGoal, type TroubledAutomation, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
 import { type Branding, type PublicBranding, type NotificationPrefs, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
@@ -29,16 +29,16 @@ import { MessagesPage, ChatNotifier } from './messages'
 // Terminal font-size bounds (shared by TerminalFrame's state and the ImageDropZone stepper).
 const TERM_FONT_MIN = 8, TERM_FONT_MAX = 40
 
-type Route = 'setup' | 'overview' | 'feed' | 'inbox' | 'dm' | 'cockpit' | 'chat' | 'sessions' | 'agents' | 'new-agent' | 'connectors' | 'team' | 'automations' | 'goals' | 'tasks' | 'memory' | 'insights' | 'kb' | 'skills' | 'apps' | 'files' | 'artifacts' | 'settings' | 'audit' | 'agent' | 'docs' | 'profile'
+type Route = 'setup' | 'overview' | 'feed' | 'inbox' | 'dm' | 'cockpit' | 'chat' | 'sessions' | 'agents' | 'new-agent' | 'connectors' | 'team' | 'automations' | 'goals' | 'tasks' | 'memory' | 'insights' | 'kb' | 'skills' | 'apps' | 'app' | 'files' | 'artifacts' | 'settings' | 'audit' | 'agent' | 'docs' | 'profile'
 // The full set of pages, used by the hash router to validate the URL on load. Keep in sync with Route.
-const ROUTES: Route[] = ['setup', 'overview', 'feed', 'inbox', 'dm', 'cockpit', 'chat', 'sessions', 'agents', 'new-agent', 'connectors', 'team', 'automations', 'goals', 'tasks', 'memory', 'insights', 'kb', 'skills', 'apps', 'files', 'artifacts', 'settings', 'audit', 'agent', 'docs', 'profile']
+const ROUTES: Route[] = ['setup', 'overview', 'feed', 'inbox', 'dm', 'cockpit', 'chat', 'sessions', 'agents', 'new-agent', 'connectors', 'team', 'automations', 'goals', 'tasks', 'memory', 'insights', 'kb', 'skills', 'apps', 'app', 'files', 'artifacts', 'settings', 'audit', 'agent', 'docs', 'profile']
 // The single source of truth for a page's human name — used for the header <h1> AND the browser-tab
 // title, so both always agree. The `agent` detail page appends the agent id at the call site.
 const ROUTE_TITLES: Record<Route, string> = {
   setup: 'Set up', overview: 'Overview', feed: 'Feed', inbox: 'Inbox', dm: 'Chat', cockpit: 'Cockpit', chat: 'Chat', sessions: 'Sessions', agents: 'Agents',
   'new-agent': 'New agent', agent: 'Agent', connectors: 'Connections', team: 'Team',
   automations: 'Automations', goals: 'Goals', tasks: 'Tasks', memory: 'Memory', insights: 'Insights',
-  kb: 'Knowledge Base', skills: 'Skills', apps: 'Apps', files: 'Files', artifacts: 'Library', audit: 'Audit log',
+  kb: 'Knowledge Base', skills: 'Skills', apps: 'Apps', app: 'App', files: 'Files', artifacts: 'Library', audit: 'Audit log',
   settings: 'Company settings', docs: 'Docs', profile: 'Profile',
 }
 type Selected = { tmux: string; title: string } | null
@@ -1485,7 +1485,17 @@ function UpdateNotice({ compact = false }: { compact?: boolean } = {}) {
  *  state; `adminOnly` hides the item entirely from members who can't view that page (so they can't pin
  *  what they can't see). Order here is the canonical order items render in, whether in Main or Manage. */
 type NavKey = 'feed' | 'cockpit' | 'chat' | 'goals' | 'tasks' | 'artifacts' | 'automations' | 'kb' | 'memory' | 'insights' | 'skills' | 'apps' | 'connectors' | 'team' | 'files' | 'audit' | 'settings' | 'docs'
-interface NavMeta { key: NavKey; route: Route; label: string; icon: ReactNode; adminOnly?: boolean; beta?: boolean }
+interface NavMeta { key: NavKey | `app:${string}`; route: Route; label: string; icon: ReactNode; adminOnly?: boolean; beta?: boolean; detail?: string; group?: 'apps' }
+/** Whether a nav item is the page you're on. A plain page matches on route; an app shortcut (route `app`)
+ *  also has to match the open app, or every pinned app would light up together. */
+const navActive = (n: NavMeta, route: Route, detail: string): boolean => route === n.route && (n.detail === undefined || n.detail === detail)
+/** A hosted app's glyph. App manifests name a lucide icon (`Handshake`, `Calculator`…); the console only
+ *  bundles the agent icon set, so anything outside it falls back to the Apps glyph rather than pulling
+ *  every lucide icon into the bundle. */
+function AppGlyph({ icon, className = 'h-4 w-4' }: { icon?: string; className?: string }) {
+  const Cmp = (icon && AGENT_ICONS[icon]) || Blocks
+  return <Cmp className={className} />
+}
 const PINNABLE_NAV: NavMeta[] = [
   { key: 'feed',        route: 'feed',        label: 'Feed',        icon: <Activity className="h-4 w-4" />, beta: true },
   { key: 'cockpit',     route: 'cockpit',     label: 'Cockpit',     icon: <Gauge className="h-4 w-4" />, beta: true },
@@ -1600,8 +1610,26 @@ function Console({ me }: { me: Member }) {
     setPinned(next)
     api.saveNavPins([...next]).catch(() => { /* keep the optimistic value */ })
   }
-  const pinnedNav = visibleNav.filter((n) => pinned.has(n.key))
-  const manageNav = visibleNav.filter((n) => !pinned.has(n.key))
+  // Hosted apps as sidebar shortcuts. Each app is a nav item keyed `app:<slug>` in the SAME navPins list,
+  // so pinning one rides the existing per-member pref; it opens full-pane at `#/app/<slug>`. Unpinned
+  // published apps sit under an "Apps" group in the Manage flyout, which is how a member (who can't see
+  // the admin Apps page) finds them. Refreshed on entering the Apps/app pages, where publish state moves.
+  const [navApps, setNavApps] = useState<NavApp[]>([])
+  const [navAppsLoaded, setNavAppsLoaded] = useState(false)
+  const reloadNavApps = useCallback(() => { api.navApps().then((r) => { if (Array.isArray(r.apps)) { setNavApps(r.apps); setNavAppsLoaded(true) } }).catch(() => {}) }, [])
+  useEffect(() => { reloadNavApps() }, [reloadNavApps])
+  useEffect(() => { if (route === 'apps' || route === 'app') reloadNavApps() }, [route, reloadNavApps])
+  const appNav: NavMeta[] = navApps.map((a) => ({ key: `app:${a.id}`, route: 'app', detail: a.id, label: a.name, icon: <AppGlyph icon={a.icon} />, group: 'apps' }))
+  // Pinned apps follow the order they were pinned in (pins are stored in click order); pages keep the
+  // canonical PINNABLE_NAV order.
+  const pinSeq = [...pinned]
+  const pinnedApps = appNav.filter((n) => pinned.has(n.key)).sort((a, b) => pinSeq.indexOf(a.key) - pinSeq.indexOf(b.key))
+  const pinnedNav = [...visibleNav.filter((n) => pinned.has(n.key)), ...pinnedApps]
+  // A proposed app only ever reaches an owner/admin; it is pinnable from the Apps page but isn't offered
+  // in the flyout, which lists what's actually live.
+  const manageNav = [...visibleNav.filter((n) => !pinned.has(n.key)), ...appNav.filter((n) => !pinned.has(n.key) && navApps.find((a) => `app:${a.id}` === n.key)?.published)]
+  const openApp = route === 'app' ? navApps.find((a) => a.id === detail) : undefined
+  const [appReload, setAppReload] = useState(0)
 
   // The unpinned secondary nav now lives in a floating "Manage" flyout (ManageFlyout), which owns its
   // own open/close state — the old inline footer expander outgrew the fixed footer once the nav hit
@@ -1725,10 +1753,10 @@ function Console({ me }: { me: Member }) {
   useEffect(() => {
     const brand = `${state?.tenantName || state?.tenant ? `${state.tenantName || state.tenant} · ` : ''}Agentric`
     // Lead with the current page (or the open session/agent) so the tab says "<page> · <tenant> · Agentric".
-    const page = selected ? selected.title : route === 'agent' && editAgent ? `Agent · ${editAgent}` : ROUTE_TITLES[route]
+    const page = selected ? selected.title : route === 'agent' && editAgent ? `Agent · ${editAgent}` : route === 'app' ? openApp?.name || detail || 'App' : ROUTE_TITLES[route]
     const base = page ? `${page} · ${brand}` : brand
     document.title = notifyUnread > 0 ? `🔔 (${notifyUnread}) ${base}` : base
-  }, [notifyUnread, state?.tenantName, state?.tenant, route, editAgent, selected])
+  }, [notifyUnread, state?.tenantName, state?.tenant, route, editAgent, selected, openApp?.name, detail])
 
   // Toast pop-ins: watch the unread notification set and surface a toast for any item that's newly
   // appeared since the last poll (seeded on first load so the backlog stays quiet). Respects the
@@ -2041,7 +2069,7 @@ function Console({ me }: { me: Member }) {
   const legacyChat = route === 'chat' && detail.startsWith('ses_')
   // #/dm was Messages' first address — keep old links working.
   useEffect(() => { if (route === 'dm') nav('chat', detail) }, [route, detail])
-  const fullBleed = (route === 'sessions' && !!selected) || (route === 'chat' && !legacyChat)
+  const fullBleed = (route === 'sessions' && !!selected) || (route === 'chat' && !legacyChat) || route === 'app'
 
   return (
     <WaitingCtx.Provider value={waiting}>
@@ -2064,7 +2092,7 @@ function Console({ me }: { me: Member }) {
             </span>
             <Button render={<a href={navHref('agents')} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === 'agents' || route === 'agent' ? 'text-primary' : 'text-muted-foreground'}`} title="Agents" onClick={onNavClick(() => nav('agents'))}><Bot className="h-4 w-4" /></Button>
             {pinnedNav.map((n) => (
-              <Button key={n.key} render={<a href={navHref(n.route)} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === n.route ? 'text-primary' : 'text-muted-foreground'}`} title={n.label} onClick={onNavClick(() => nav(n.route))}>{n.icon}</Button>
+              <Button key={n.key} render={<a href={navHref(n.route, n.detail)} />} size="icon" variant="ghost" className={`h-8 w-8 ${navActive(n, route, detail) ? 'text-primary' : 'text-muted-foreground'}`} title={n.label} onClick={onNavClick(() => nav(n.route, n.detail))}>{n.icon}</Button>
             ))}
             <span className="relative">
               <Button render={<a href={navHref('sessions')} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === 'sessions' ? 'text-primary' : 'text-muted-foreground'}`} title={waitingMine ? `Sessions — ${waitingMine} waiting on you` : runningSessions ? `Sessions — ${runningSessions} running` : 'Sessions'} onClick={onNavClick(() => nav('sessions'))}><TerminalSquare className="h-4 w-4" /></Button>
@@ -2101,7 +2129,7 @@ function Console({ me }: { me: Member }) {
             <NavItem icon={<MessagesSquare className="h-4 w-4" />} label="Chat" active={route === 'chat' || route === 'dm'} badge={dmUnread || undefined} href={navHref('chat')} onClick={() => nav('chat')} />
             <NavItem icon={<Bot className="h-4 w-4" />} label="Agents" active={route === 'agents' || route === 'agent'} href={navHref('agents')} onClick={() => nav('agents')} />
             {pinnedNav.map((n) => (
-              <NavItem key={n.key} icon={n.icon} label={n.label} beta={n.beta} active={route === n.route} href={navHref(n.route)} onClick={() => nav(n.route)} pinned onTogglePin={() => togglePin(n.key)} />
+              <NavItem key={n.key} icon={n.icon} label={n.label} beta={n.beta} active={navActive(n, route, detail)} href={navHref(n.route, n.detail)} onClick={() => nav(n.route, n.detail)} pinned onTogglePin={() => togglePin(n.key)} />
             ))}
           </nav>
         </div>
@@ -2144,7 +2172,7 @@ function Console({ me }: { me: Member }) {
 
         {/* Bottom: Manage flyout + profile (fixed) */}
         <div className="border-t p-4 pt-3">
-          <ManageFlyout items={manageNav} onTogglePin={togglePin} route={route} nav={nav} />
+          <ManageFlyout items={manageNav} onTogglePin={togglePin} route={route} detail={detail} nav={nav} />
 
           <Separator className="my-3" />
           <div className="flex items-center justify-between">
@@ -2183,9 +2211,20 @@ function Console({ me }: { me: Member }) {
             />
           ) : (
             <div className="flex items-center gap-3">
-              <h1 className="max-w-[60vw] truncate text-lg font-semibold">
-                {route === 'agent' ? `Agent · ${editAgent}` : ROUTE_TITLES[route]}
-              </h1>
+              {route === 'app' ? (
+                <AppPaneHeading
+                  slug={detail}
+                  app={openApp}
+                  pinned={pinned.has(`app:${detail}`)}
+                  onTogglePin={() => togglePin(`app:${detail}`)}
+                  onReload={() => setAppReload((n) => n + 1)}
+                  onManage={isAdmin ? () => nav('apps', detail) : undefined}
+                />
+              ) : (
+                <h1 className="max-w-[60vw] truncate text-lg font-semibold">
+                  {route === 'agent' ? `Agent · ${editAgent}` : ROUTE_TITLES[route]}
+                </h1>
+              )}
             </div>
           )}
           <NotificationsBell items={notifyItems} unread={notifyUnread} onOpen={openNotification} onMarkAllRead={markAllNotificationsRead} onOpenSettings={() => nav('profile')} />
@@ -2215,7 +2254,8 @@ function Console({ me }: { me: Member }) {
           {route === 'insights' && <InsightsPage me={me} agentFilter={detail} nav={nav} />}
           {route === 'kb' && <KnowledgeBasePage me={me} permalink={detail} nav={nav} />}
           {route === 'skills' && <SkillsPage />}
-          {route === 'apps' && <AppsPage permalink={detail} nav={nav} />}
+          {route === 'apps' && <AppsPage permalink={detail} nav={nav} pinnedApps={pinned} onTogglePin={(slug) => togglePin(`app:${slug}`)} onAppsChanged={reloadNavApps} />}
+          {route === 'app' && <AppPane slug={detail} app={openApp} loaded={navAppsLoaded} reload={appReload} />}
           {route === 'files' && <FilesPage initialDir={detail} />}
           {route === 'artifacts' && <ArtifactsPage me={me} permalink={detail} nav={nav} />}
           {route === 'audit' && <AuditPage />}
@@ -2444,17 +2484,18 @@ function NavItem({ icon, label, active, badge, beta, href, onClick, pinned, onTo
  *  footer's height once the nav list reached ~16 items and started fighting the sessions list for
  *  space (the "weird scrolling"). Opens upward on click, splits Workspace vs Admin, caps its own
  *  height with an internal scroll, and closes on outside-click / Escape / navigation. */
-function ManageFlyout({ items, onTogglePin, route, nav }: {
+function ManageFlyout({ items, onTogglePin, route, detail, nav }: {
   items: NavMeta[]
   onTogglePin: (key: string) => void
   route: Route
+  detail: string
   nav: (r: Route, detail?: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   // Tint the trigger when you're viewing one of the (unpinned) Manage pages but the panel is closed,
   // so the footer still signals "you are here" the way the old expander's active state did.
-  const onManage = items.some((n) => n.route === route)
+  const onManage = items.some((n) => navActive(n, route, detail))
   useEffect(() => {
     if (!open) return
     const onDoc = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false) }
@@ -2464,10 +2505,11 @@ function ManageFlyout({ items, onTogglePin, route, nav }: {
     return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
   }, [open])
   const groups = [
-    { title: 'Workspace', list: items.filter((n) => !n.adminOnly) },
+    { title: 'Workspace', list: items.filter((n) => !n.adminOnly && !n.group) },
     { title: 'Admin', list: items.filter((n) => n.adminOnly) },
+    { title: 'Apps', list: items.filter((n) => n.group === 'apps') },
   ]
-  const go = (r: Route) => { setOpen(false); nav(r) }
+  const go = (n: NavMeta) => { setOpen(false); nav(n.route, n.detail) }
   return (
     <div className="relative" ref={ref}>
       <button
@@ -2485,7 +2527,7 @@ function ManageFlyout({ items, onTogglePin, route, nav }: {
               <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</div>
               <div className="grid grid-cols-2 gap-1">
                 {list.map((n) => (
-                  <ManageFlyoutItem key={n.key} item={n} active={route === n.route} onGo={() => go(n.route)} onTogglePin={() => onTogglePin(n.key)} />
+                  <ManageFlyoutItem key={n.key} item={n} active={navActive(n, route, detail)} onGo={() => go(n)} onTogglePin={() => onTogglePin(n.key)} />
                 ))}
               </div>
             </div>
@@ -2515,7 +2557,7 @@ function ManageFlyoutItem({ item, active, onGo, onTogglePin }: { item: NavMeta; 
   return (
     <div className="group/mi relative">
       <a
-        href={navHref(item.route)}
+        href={navHref(item.route, item.detail)}
         onClick={onNavClick(onGo)}
         className={`flex items-center gap-2 rounded-md py-1.5 pl-2 pr-6 text-[13px] no-underline hover:bg-muted ${active ? 'bg-muted font-medium text-primary' : 'text-foreground'}`}
         title={item.label}
@@ -8587,6 +8629,58 @@ function FullTerminalView({ tmux }: { tmux: string }) {
   )
 }
 
+/** The header for an app opened in the console pane: its name plus the pane's controls. */
+function AppPaneHeading({ slug, app, pinned, onTogglePin, onReload, onManage }: { slug: string; app?: NavApp; pinned: boolean; onTogglePin: () => void; onReload: () => void; onManage?: () => void }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <AppGlyph icon={app?.icon} className="h-5 w-5 shrink-0 text-muted-foreground" />
+      <h1 className="max-w-[40vw] truncate text-lg font-semibold">{app?.name || slug}</h1>
+      {app && !app.published && <Badge variant="secondary" className="text-[10px]">proposed</Badge>}
+      <div className="ml-2 flex items-center gap-0.5">
+        <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground" title="reload the app" onClick={onReload}><RefreshCw className="h-3.5 w-3.5" /></Button>
+        <Button render={<a href={api.appUrl(slug)} target="_blank" rel="noreferrer" />} size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground" title="open in a new tab"><ExternalLink className="h-3.5 w-3.5" /></Button>
+        <Button size="icon" variant="ghost" className={'h-7 w-7 ' + (pinned ? 'text-primary' : 'text-muted-foreground')} title={pinned ? 'remove from your sidebar' : 'pin to your sidebar'} aria-pressed={pinned} onClick={onTogglePin}>
+          {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+        </Button>
+        {onManage && <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground" title="manage this app (source, settings, publish)" onClick={onManage}><SlidersHorizontal className="h-3.5 w-3.5" /></Button>}
+      </div>
+    </div>
+  )
+}
+
+/** A hosted app filling the console's right pane (`#/app/<slug>`) — what a sidebar app shortcut opens.
+ *
+ *  Unlike the Apps page's Preview, this frame keeps the app's ORIGIN (`allow-same-origin`). It has to:
+ *  real apps fetch their own `/apps/<slug>/api/…`, and a null-origin frame sends those without the login
+ *  cookie, so the app proxy 401s every call and the app renders empty. That makes this frame exactly as
+ *  privileged as the existing "Open in new tab" (same origin, same cookie) — apps at `/apps/<slug>` are
+ *  same-origin with the console by design today (docs/apps-plan.md §9), and a member only ever reaches a
+ *  PUBLISHED one, i.e. one an owner/admin reviewed. A proposed app still opens here for an owner/admin,
+ *  the same people the proxy already lets preview it. */
+function AppPane({ slug, app, loaded, reload }: { slug: string; app?: NavApp; loaded: boolean; reload: number }) {
+  if (!slug) return <div className="p-6 text-sm text-muted-foreground">No app selected.</div>
+  if (!app && loaded) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <div className="max-w-sm rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+          <Blocks className="mx-auto mb-2 h-6 w-6" />
+          <div className="font-medium text-foreground">“{slug}” isn’t available</div>
+          <div className="mt-1">The app was deleted or unpublished, or you don’t have access to it. Unpin it from the sidebar if it’s no longer needed.</div>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <iframe
+      key={`${slug}:${reload}`}
+      src={api.appUrl(slug)}
+      title={app?.name || slug}
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+      className="h-full w-full border-0 bg-white"
+    />
+  )
+}
+
 /** A small live-status dot + label for a hosted app's supervisor state. */
 function AppStatusBadge({ s }: { s: AppInfo['status'] }) {
   const map: Record<AppInfo['status'], { c: string; t: string }> = {
@@ -8602,7 +8696,7 @@ function AppStatusBadge({ s }: { s: AppInfo['status'] }) {
 /** Apps — the owner/admin surface for small hosted apps. List on the left; on the right a manifest +
  *  capability editor, a multi-file source editor (file tree + per-file editing), and a sandboxed
  *  preview iframe so you can see the app before you publish. See docs/apps-plan.md. */
-function AppsPage({ permalink, nav }: { permalink: string; nav: (r: Route, detail?: string) => void }) {
+function AppsPage({ permalink, nav, pinnedApps, onTogglePin, onAppsChanged }: { permalink: string; nav: (r: Route, detail?: string) => void; pinnedApps: Set<string>; onTogglePin: (slug: string) => void; onAppsChanged: () => void }) {
   const [apps, setApps] = useState<AppInfo[] | null>(null)
   const [enabled, setEnabled] = useState(true)
   // The URL is the source of truth for which app is open (permalink: #/apps/<slug>) — so selecting an
@@ -8623,7 +8717,8 @@ function AppsPage({ permalink, nav }: { permalink: string; nav: (r: Route, detai
   const [tab, setTab] = useState<'source' | 'preview' | 'settings'>('preview')
   const [previewNonce, setPreviewNonce] = useState(0)
 
-  const load = () => api.apps().then((r) => { setApps(r.apps); setEnabled(r.enabled) }).catch(() => { setApps([]); setEnabled(false) })
+  // Every reload also refreshes the sidebar's app shortcuts: create/rename/publish/delete all change them.
+  const load = () => api.apps().then((r) => { setApps(r.apps); setEnabled(r.enabled); onAppsChanged() }).catch(() => { setApps([]); setEnabled(false) })
   useEffect(() => { load() }, [])
   useEffect(() => {
     if (!sel) { setDetail(null); setFiles([]); setOpenPath(''); setContent(''); return }
@@ -8758,7 +8853,11 @@ function AppsPage({ permalink, nav }: { permalink: string; nav: (r: Route, detai
                 : <Badge variant="secondary">proposed</Badge>}
               {a.published && <AppStatusBadge s={a.status} />}
               <div className="ml-auto flex items-center gap-2">
-                {a.published && <a href={api.appUrl(a.id)} target="_blank" rel="noreferrer" className={buttonVariants({ size: 'sm', variant: 'outline' }) + ' gap-1'}><ExternalLink className="h-3.5 w-3.5" /> Open</a>}
+                <Button size="sm" variant="outline" className="gap-1" onClick={() => onTogglePin(a.id)} title={pinnedApps.has(`app:${a.id}`) ? 'remove this app from your sidebar' : 'add this app to your sidebar — it opens in the console'}>
+                  {pinnedApps.has(`app:${a.id}`) ? <><PinOff className="h-3.5 w-3.5" /> Unpin</> : <><Pin className="h-3.5 w-3.5" /> Pin to sidebar</>}
+                </Button>
+                {a.published && <a href={navHref('app', a.id)} onClick={onNavClick(() => nav('app', a.id))} className={buttonVariants({ size: 'sm', variant: 'outline' }) + ' gap-1'}><Maximize2 className="h-3.5 w-3.5" /> Open</a>}
+                {a.published && <a href={api.appUrl(a.id)} target="_blank" rel="noreferrer" className={buttonVariants({ size: 'sm', variant: 'ghost' }) + ' px-2'} title="open in a new tab"><ExternalLink className="h-3.5 w-3.5" /></a>}
                 <Button size="sm" variant={a.published ? 'outline' : 'default'} disabled={busy === 'publish'} onClick={togglePublish}>{a.published ? 'Unpublish' : 'Publish'}</Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger render={<Button size="sm" variant="ghost" className="px-2"><SlidersHorizontal className="h-4 w-4" /></Button>} />
