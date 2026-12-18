@@ -469,6 +469,36 @@ export function listFindings(os: AgentOS, agent: string, limit = 50): Finding[] 
   return findings;
 }
 
+/** Every agent's still-open findings, oldest first, for the fleet review list (Insights). `applies` says
+ *  whether the edit still lands on the agent's CURRENT prompt; one that doesn't would come back as a
+ *  conflict on approve, so the list says so up front. */
+export function pendingFindings(os: AgentOS): Array<Finding & { applies: boolean }> {
+  const rows = os.db
+    .prepare("SELECT f.*, r.day AS day FROM retro_findings f LEFT JOIN retro_runs r ON r.id = f.retro_id WHERE f.status = 'proposed' ORDER BY f.created_at ASC LIMIT 500")
+    .all<FindingRow & { day: string | null }>();
+  const prompts = new Map<string, string | null>();
+  const promptOf = (agent: string): string | null => {
+    if (!prompts.has(agent)) {
+      const e = agentEditable(os, agent);
+      prompts.set(agent, e.ok ? readAgentSnapshot(e.ag).claudeMd : null);
+    }
+    return prompts.get(agent) ?? null;
+  };
+  return rows.map((r) => {
+    const f = { ...toFinding(r), ...(r.day ? { day: r.day } : {}) };
+    const current = promptOf(r.agent);
+    const applies = current !== null && resolveClaudeMd(current, f.patch).ok;
+    return { ...f, applies };
+  });
+}
+
+/** Open-finding count per agent: the marker on the agents list. */
+export function pendingCounts(os: AgentOS): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of os.db.prepare("SELECT agent, COUNT(*) AS n FROM retro_findings WHERE status = 'proposed' GROUP BY agent").all<{ agent: string; n: number }>()) out[r.agent] = r.n;
+  return out;
+}
+
 // ── the brief ──────────────────────────────────────────────────────────────────────────────────────
 
 const fmtTs = (ts: number): string => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');

@@ -228,6 +228,10 @@ const PROMPT = [
   const cookie = `aos_sid=${aos.team.createSession(owner.id)}`;
   const list = await fetch(base + `/api/retro/findings?agent=${AGENT}`, { headers: { cookie } }).then((x) => x.json());
   assert(list.findings.filter((f) => f.status === 'proposed').length === 2 && list.canApprove && list.runs[0].findings === 2, 'the agent page lists findings + runs', { n: list.findings?.length, runs: list.runs?.length });
+  const pend = await fetch(base + '/api/retro/pending', { headers: { cookie } }).then((x) => x.json());
+  assert(pend.findings.length === 2 && pend.findings.every((f) => f.agent === AGENT && f.applies && f.canApprove) && pend.findings[0].createdAt <= pend.findings[1].createdAt, 'the fleet list (Insights) has every open finding, oldest first, flagged applies + canApprove', pend.findings?.map((f) => [f.agent, f.applies, f.canApprove]));
+  const counts = await fetch(base + '/api/retro/pending/counts', { headers: { cookie } }).then((x) => x.json());
+  assert(counts.counts[AGENT] === 2 && Object.keys(counts.counts).length === 1, 'and the agents list gets a per-agent count', counts);
   // A human edits the prompt between the proposal and the approval, near (not on) the first anchor.
   fs.writeFileSync(path.join(aos.paths.userAgents, AGENT, 'CLAUDE.md'), diskOf(AGENT).replace('You draft replies to support tickets.', 'You draft replies to support tickets, politely.'));
   const ap = await fetch(base + `/api/retro/findings/${first.id}/approve`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
@@ -242,6 +246,31 @@ const PROMPT = [
   assert(card.status === 'approved' && /all 2 findings reviewed/.test(card.title), 'once every finding is decided the card resolves', card);
   const twice = await fetch(base + `/api/retro/findings/${first.id}/reject`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
   assert(!twice.ok, 'a decided finding cannot be decided again');
+
+  console.log('\n\x1b[1m4b) approve all / reject all\x1b[0m');
+  // Two fresh open findings with valid anchors, one with a dead anchor, and one for another agent.
+  const clone = (id, agentId, patch, at) => db.prepare("INSERT INTO retro_findings (id, retro_id, agent, title, reason, evidence, action, placement, payload, base_hash, bytes_before, bytes_after, approval, status, signature, created_at) SELECT ?, retro_id, ?, title || ' ' || ?, reason, evidence, action, placement, ?, base_hash, bytes_before, bytes_after, approval, 'proposed', signature, ? FROM retro_findings WHERE id = ?").run(id, agentId, id, JSON.stringify(patch), at, first.id);
+  const t0 = Date.now();
+  clone('rf_b2', AGENT, { claudeMdEdits: [{ oldString: 'if it is already closed, stop', newString: 'if it is already closed, stop and say so' }] }, t0 + 2);
+  clone('rf_b1', AGENT, { claudeMdAppend: '## Bulk\n\nfirst' }, t0 + 1);
+  clone('rf_b3', AGENT, { claudeMdEdits: [{ oldString: 'text that is not there', newString: 'x' }] }, t0 + 3);
+  const pend2 = await fetch(base + '/api/retro/pending', { headers: { cookie } }).then((x) => x.json());
+  assert(pend2.findings.find((f) => f.id === 'rf_b3').applies === false, 'a dead anchor is flagged "no longer applies" before anyone clicks');
+  const bulk = await fetch(base + '/api/retro/findings/bulk', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ ids: ['rf_b3', 'rf_b2', 'rf_b1', 'rf_nope'], approve: true }) }).then((x) => x.json());
+  const by = Object.fromEntries(bulk.results.map((r) => [r.id, r]));
+  assert(bulk.results.map((r) => r.id).join() === 'rf_b1,rf_b2,rf_b3,rf_nope', 'approve all decides oldest first, whatever order the ids came in', bulk.results.map((r) => r.id));
+  assert(by.rf_b1.ok && by.rf_b2.ok && by.rf_b3.conflict && !by.rf_nope.ok, 'each lands on the prompt the previous one left; a conflict does not stop the rest', bulk.results);
+  assert(diskOf(AGENT).includes('## Bulk') && diskOf(AGENT).includes('stop and say so'), 'both edits are in the prompt');
+  clone('rf_r1', AGENT, { claudeMdAppend: '## Nope' }, t0 + 4);
+  const rej = await fetch(base + '/api/retro/findings/bulk', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ ids: ['rf_r1'], approve: false }) }).then((x) => x.json());
+  assert(rej.results[0].ok && rej.results[0].status === 'rejected' && !diskOf(AGENT).includes('## Nope'), 'reject all rejects and writes nothing', rej);
+  const { member } = aos.team.invite({ email: 'member@example.com', role: 'member' });
+  const mc = `aos_sid=${aos.team.createSession(member.id)}`;
+  const [d1, d2] = await Promise.all([
+    fetch(base + '/api/retro/pending', { headers: { cookie: mc } }),
+    fetch(base + '/api/retro/findings/bulk', { method: 'POST', headers: { cookie: mc, 'content-type': 'application/json' }, body: JSON.stringify({ ids: ['rf_r1'], approve: true }) }),
+  ]);
+  assert(d1.status === 403 && d2.status === 403, 'a member can neither list nor decide them', [d1.status, d2.status]);
 
   console.log('\n\x1b[1m5) while retros are on, a mid-run self-edit is queued\x1b[0m');
   aos.settings.setRetroConfig({ enabled: true });

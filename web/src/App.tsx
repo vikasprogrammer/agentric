@@ -2212,7 +2212,7 @@ function Console({ me }: { me: Member }) {
           {route === 'goals' && <GoalsPage me={me} goalId={detail} nav={nav} backTo={backTo} />}
           {route === 'tasks' && <TasksPage me={me} agents={state?.agents ?? []} taskId={detail} onOpen={openTerminal} nav={nav} backTo={backTo} sessionActions={{ onStop: stopSession, onPause: pauseSession, onUnpause: unpauseSession, onDelete: deleteSession, onTransfer: transferSession, onRename: renameSession, onAttend: clearAlerts }} />}
           {route === 'memory' && <MemoryPage agents={state?.agents ?? []} me={me} />}
-          {route === 'insights' && <DreamingSettings me={me} />}
+          {route === 'insights' && <InsightsPage me={me} agentFilter={detail} nav={nav} />}
           {route === 'kb' && <KnowledgeBasePage me={me} permalink={detail} nav={nav} />}
           {route === 'skills' && <SkillsPage />}
           {route === 'apps' && <AppsPage permalink={detail} nav={nav} />}
@@ -2715,6 +2715,16 @@ function ProposedEditsBadge({ n, className = '' }: { n: number; className?: stri
   )
 }
 
+/** Amber marker: this agent's nightly retro left suggestions about its own prompt that await review. */
+function RetroPendingBadge({ n, className = '' }: { n: number; className?: string }) {
+  if (!n) return null
+  return (
+    <Badge variant="outline" className={`shrink-0 gap-1 border-amber-300 px-1.5 py-0 text-[10px] font-normal text-amber-700 ${className}`} title={`${n} retro suggestion${n === 1 ? '' : 's'} to review`}>
+      <Lightbulb className="h-2.5 w-2.5 shrink-0" /> {n}
+    </Badge>
+  )
+}
+
 function AgentsPage({
   me, agents, sessions, selected, onSelect, run, onEdit, onNew, onDelete, onDuplicate, onRescan, onImport, onRefresh, nav,
 }: {
@@ -2803,6 +2813,13 @@ function AgentsPage({
       for (const pr of r.proposals ?? []) counts[pr.target] = (counts[pr.target] ?? 0) + 1
       setProposalCounts(counts)
     }).catch(() => {})
+    return () => { ok = false }
+  }, [selected])
+  // Open retro suggestions per agent (owner/admin only; a 403 leaves the map empty).
+  const [retroCounts, setRetroCounts] = useState<Record<string, number>>({})
+  useEffect(() => {
+    let ok = true
+    api.retroPendingCounts().then((r) => { if (ok && !r.error) setRetroCounts(r.counts ?? {}) }).catch(() => {})
     return () => { ok = false }
   }, [selected])
 
@@ -2911,6 +2928,16 @@ function AgentsPage({
               title="another agent proposed an edit to this one — review it"
             >
               <Pencil className="h-3.5 w-3.5" /> {proposalCounts[agent.id]} proposed {proposalCounts[agent.id] === 1 ? 'edit' : 'edits'}
+            </Button>
+          )}
+          {(retroCounts[agent.id] ?? 0) > 0 && (
+            <Button
+              render={<a href={navHref('insights', agent.id)} />}
+              size="sm" variant="outline" className="h-8 shrink-0 gap-1 border-amber-300 px-2 text-xs text-amber-700"
+              onClick={onNavClick(() => nav('insights', agent.id))}
+              title="this agent's retro suggested changes to its own prompt — review them"
+            >
+              <Lightbulb className="h-3.5 w-3.5" /> {retroCounts[agent.id]} retro {retroCounts[agent.id] === 1 ? 'suggestion' : 'suggestions'}
             </Button>
           )}
           {(autoCounts[agent.id] ?? 0) > 0 && (
@@ -3037,6 +3064,7 @@ function AgentsPage({
                         {a.builtIn && <BuiltInBadge />}
                         <MaturityBadge s={maturity[a.id]} />
                         <ProposedEditsBadge n={proposalCounts[a.id] ?? 0} />
+                        <RetroPendingBadge n={retroCounts[a.id] ?? 0} />
                       </span>
                       {a.description && <span className="line-clamp-2 text-[11px] text-muted-foreground">{a.description}</span>}
                     </a>
@@ -3069,6 +3097,7 @@ function AgentsPage({
                       <span className="ml-auto flex shrink-0 items-center gap-1">
                         {liveRunOf(a.id) && <SessionStatus s={liveRunOf(a.id)!} iconClass="h-3.5 w-3.5" />}
                         <ProposedEditsBadge n={proposalCounts[a.id] ?? 0} />
+                        <RetroPendingBadge n={retroCounts[a.id] ?? 0} />
                         <MaturityBadge s={maturity[a.id]} />
                         {a.builtIn && <BuiltInBadge />}
                       </span>
@@ -5395,7 +5424,7 @@ const REVIEW_KINDS: Record<string, { page: Route; detail?: string; label: string
   'secret.request': { page: 'settings', detail: 'secrets', label: 'Settings → Secrets' },
   'automation.proposed': { page: 'automations', label: 'Automations' },
   'agent.update.proposed': { page: 'agents', label: 'Agents' },
-  'retro.findings': { page: 'agents', label: 'Agents' },
+  'retro.findings': { page: 'insights', label: 'Insights' },
   'goal.update.proposed': { page: 'goals', label: 'Goals' },
   'app.proposed': { page: 'apps', label: 'Apps' },
 }
@@ -5409,7 +5438,7 @@ function reviewTarget(m: Msg): { page: Route; detail?: string; label: string } |
   if (m.type === 'agent.update.proposed' && tgt) return { page: 'agent', detail: tgt, label: `${tgt}’s settings` }
   // A retro's findings are reviewed on the agent's own page (the Retro findings card sits at the top).
   const ra = (m.args as { agent?: string } | undefined)?.agent
-  if (m.type === 'retro.findings' && ra) return { page: 'agent', detail: ra, label: `${ra}’s retro findings` }
+  if (m.type === 'retro.findings' && ra) return { page: 'insights', detail: ra, label: `${ra}’s retro suggestions` }
   return r
 }
 
@@ -7694,7 +7723,7 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
   const goGoal = (m.type === 'goal.proposed' || m.type === 'goal.ready' || m.type === 'goal.update.proposed') && meta.goalId && onOpenGoal ? () => onOpenGoal(meta.goalId!) : null
   // An 'agent.update.proposed' card deep-links to the TARGET agent's page, where the owner review
   // card lives — not the proposer's session terminal. Hash routing, so setting the hash routes in place.
-  const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : m.type === 'retro.findings' && meta.agent ? () => { window.location.hash = navHref('agent', meta.agent!) } : null
+  const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : m.type === 'retro.findings' && meta.agent ? () => { window.location.hash = navHref('insights', meta.agent!) } : null
   const rowAction = goArtifact ?? goTask ?? goGoal ?? goAgentEdit ?? open
   // The new-tab target mirrors the click action — each deep-links fully (artifact by id, task by
   // id, goal by id, agent edit by target, else the session terminal).
@@ -7776,7 +7805,7 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
     verb = 'proposed changes to itself'; detail = m.body
     badge = resolved
       ? <ResolutionChip status={m.status} word={resolved} />
-      : <Badge variant="outline" className="border-amber-300 px-1.5 py-0 text-[10px] font-normal text-amber-700">review on its page</Badge>
+      : <Badge variant="outline" className="border-amber-300 px-1.5 py-0 text-[10px] font-normal text-amber-700">review in Insights</Badge>
   } else if (m.type === 'goal.proposed') {
     Icon = Target; iconCls = 'text-indigo-600'; highlight = true
     verb = 'proposed a goal'; detail = m.body
@@ -17995,6 +18024,141 @@ function untilLabel(ts: number): string {
   const m = Math.round(s / 60); if (m < 90) return `in ${m}m`
   const h = Math.round(m / 60); if (h < 36) return `in ${h}h`
   return `in ${Math.round(h / 24)}d`
+}
+
+/**
+ * The **Insights** page: the review list for nightly retros (docs/retro-plan.md). Every agent's open
+ * suggestions about its own prompt, one list, each with approve / reject, plus approve all / reject all
+ * over what is showing. The older fleet-wide reflection (guidance, digest, recommendations) sits
+ * collapsed below it until it is retired. `agentFilter` comes from the URL (`#/insights/<agent>`).
+ */
+function InsightsPage({ me, agentFilter, nav }: { me: Member; agentFilter: string; nav: (r: Route, detail?: string) => void }) {
+  const [showLegacy, setShowLegacy] = useState(false)
+  return (
+    <div className="space-y-6">
+      <RetroReviewList me={me} agentFilter={agentFilter} onFilter={(a) => nav('insights', a)} />
+      <div className="space-y-3">
+        <button className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setShowLegacy((v) => !v)}>
+          <ChevronDown className={'h-3.5 w-3.5 transition ' + (showLegacy ? '' : '-rotate-90')} /> Fleet reflections, digest and recommendations (older)
+        </button>
+        {showLegacy && <DreamingSettings me={me} />}
+      </div>
+    </div>
+  )
+}
+
+type PendingRetroFinding = RetroFinding & { applies: boolean; canApprove: boolean }
+
+function RetroReviewList({ me, agentFilter, onFilter }: { me: Member; agentFilter: string; onFilter: (agent: string) => void }) {
+  const isAdmin = me.role === 'owner' || me.role === 'admin'
+  const [items, setItems] = useState<PendingRetroFinding[] | null>(null)
+  const [config, setConfig] = useState<RetroConfig | null>(null)
+  const [busy, setBusy] = useState<string>('')
+  const [hint, setHint] = useState('')
+  const [open, setOpen] = useState<Record<string, boolean>>({})
+  const load = () => api.retroPending().then((r) => { if (r.error) { setItems([]); return } setItems(r.findings); setConfig(r.config) }).catch(() => setItems([]))
+  useEffect(() => { if (isAdmin) load() }, [isAdmin]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!isAdmin) return null
+  if (!items) return <p className="text-sm text-muted-foreground">Loading suggestions…</p>
+  const agentIds = [...new Set(items.map((f) => f.agent))].sort()
+  const shown = agentFilter ? items.filter((f) => f.agent === agentFilter) : items
+  const decidable = shown.filter((f) => f.canApprove)
+  const delta = (f: RetroFinding) => f.bytesBefore != null && f.bytesAfter != null ? f.bytesAfter - f.bytesBefore : null
+  const summarize = (results: Array<{ ok: boolean; status?: string; conflict?: boolean; error?: string }>, approve: boolean) => {
+    const ok = results.filter((r) => r.ok).length
+    const conflicts = results.filter((r) => r.conflict).length
+    const failed = results.length - ok - conflicts
+    return [`${ok} ${approve ? 'applied' : 'rejected'}`, conflicts ? `${conflicts} no longer applied (marked conflict)` : '', failed ? `${failed} failed: ${results.find((r) => !r.ok && !r.conflict)?.error ?? ''}` : ''].filter(Boolean).join(' · ')
+  }
+  const decide = async (ids: string[], approve: boolean) => {
+    if (!ids.length) return
+    setBusy(ids.length === 1 ? ids[0] : 'all'); setHint('')
+    const r = await api.decideRetroFindings(ids, approve)
+    setBusy('')
+    setHint(r.error ? '⚠ ' + r.error : summarize(r.results ?? [], approve))
+    load()
+  }
+  const decideAll = (approve: boolean) => {
+    const n = decidable.length
+    const scope = agentFilter ? `${agentFilter}'s` : `${new Set(decidable.map((f) => f.agent)).size} agents'`
+    const msg = approve
+      ? `Apply all ${n} suggestion${n === 1 ? '' : 's'} to ${scope} CLAUDE.md?\n\nEach records a revision you can revert from the agent's Revision history. Any whose text has changed since will be marked as a conflict instead.`
+      : `Reject all ${n} suggestion${n === 1 ? '' : 's'}?`
+    if (!window.confirm(msg)) return
+    decide(decidable.map((f) => f.id), approve)
+  }
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold"><Lightbulb className="h-4 w-4 text-amber-600" /> Retro suggestions{shown.length ? ` (${shown.length})` : ''}</h2>
+          <p className="mt-0.5 max-w-2xl text-xs text-muted-foreground">Each night an agent reviews its own runs and suggests changes to its own instructions, citing the runs that show the problem. Nothing changes until someone approves it.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {(agentIds.length > 1 || agentFilter) && (
+            <Select value={agentFilter || '__all'} onValueChange={(v) => onFilter(!v || v === '__all' ? '' : String(v))}>
+              <SelectTrigger className="h-8 w-48 text-xs"><SelectValue>{(v) => (v && v !== '__all' ? String(v) : 'All agents')}</SelectValue></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all">All agents</SelectItem>
+                {agentIds.map((a) => <SelectItem key={a} value={a}>{a} ({items.filter((f) => f.agent === a).length})</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
+          <Button size="sm" disabled={!!busy || !decidable.length} onClick={() => decideAll(true)}><Check className="mr-1 h-3.5 w-3.5" /> Approve all</Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !decidable.length} onClick={() => decideAll(false)}><X className="mr-1 h-3.5 w-3.5" /> Reject all</Button>
+        </div>
+      </div>
+      {hint && <div className="rounded border bg-muted/40 px-3 py-2 font-mono text-[11px] text-muted-foreground">{hint}</div>}
+      {config && !config.enabled && <div className="text-xs text-muted-foreground">Nightly retros are off for this workspace. Turn them on in <a className="underline" href={navHref('settings', 'runtime')}>Settings → Runtime defaults</a>.</div>}
+      {!shown.length && <Card><CardContent className="p-6 text-center text-sm text-muted-foreground">Nothing to review{agentFilter ? ` for ${agentFilter}` : ''}.{agentFilter && <> <button className="underline" onClick={() => onFilter('')}>Show all agents</button></>}</CardContent></Card>}
+      <div className="divide-y rounded-lg border">
+        {shown.map((f) => {
+          const d = delta(f)
+          const expanded = !!open[f.id]
+          return (
+            <div key={f.id} className="space-y-2 p-3">
+              <div className="flex flex-wrap items-start gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <a href={navHref('agent', f.agent)} className="font-medium text-foreground underline-offset-2 hover:underline">{f.agent}</a>
+                    <span>· {f.day ?? agoLabel(f.createdAt)}</span>
+                    {d != null && <span className={'font-mono text-[11px] ' + (d < 0 ? 'text-emerald-700' : '')}>{d >= 0 ? '+' : ''}{d.toLocaleString()} chars</span>}
+                    {!f.applies && <Badge variant="outline" className="border-red-300 px-1.5 py-0 text-[10px] font-normal text-red-700" title="the prompt changed since this was suggested; approving it will mark it a conflict">no longer applies</Badge>}
+                    {f.replaces && <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">revised</Badge>}
+                  </div>
+                  <div className="text-sm font-medium">{f.title}</div>
+                  <div className="text-sm text-muted-foreground">{f.reason}</div>
+                  <div className="flex flex-wrap items-center gap-1 text-xs">
+                    <span className="text-muted-foreground">Evidence:</span>
+                    {f.evidence.map((id) => <a key={id} href={navHref('sessions', 'aos-' + id)} className="font-mono text-[11px] text-amber-800 underline">{id}</a>)}
+                    <button className="ml-2 text-[11px] text-muted-foreground underline" onClick={() => setOpen((o) => ({ ...o, [f.id]: !expanded }))}>{expanded ? 'Hide change' : 'Show change'}</button>
+                  </div>
+                </div>
+                {f.canApprove
+                  ? <div className="flex shrink-0 items-center gap-1.5">
+                      <Button size="sm" className="h-7 px-2 text-xs" disabled={!!busy} onClick={() => decide([f.id], true)}>{busy === f.id ? '…' : 'Approve'}</Button>
+                      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={!!busy} onClick={() => decide([f.id], false)}>Reject</Button>
+                    </div>
+                  : <span className="shrink-0 text-[11px] text-muted-foreground">needs someone who can run {f.agent}</span>}
+              </div>
+              {expanded && (
+                <div className="space-y-1">
+                  {f.placement && <div className="text-xs"><span className="text-muted-foreground">Why in the prompt: </span>{f.placement}</div>}
+                  {(f.patch.claudeMdEdits ?? []).map((e, i) => (
+                    <div key={i} className="grid grid-cols-1 gap-1 md:grid-cols-2">
+                      <pre className="max-h-48 overflow-auto rounded bg-red-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-red-900">{e.oldString}</pre>
+                      <pre className="max-h-48 overflow-auto rounded bg-emerald-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-emerald-900">{e.newString || '(deleted)'}</pre>
+                    </div>
+                  ))}
+                  {f.patch.claudeMdAppend && <pre className="max-h-48 overflow-auto rounded bg-emerald-50 p-2 font-mono text-[11px] whitespace-pre-wrap text-emerald-900">+ {f.patch.claudeMdAppend}</pre>}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 
 /**

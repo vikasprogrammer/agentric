@@ -153,6 +153,14 @@ recurrence is counted against.
 - On the agent page, the **Retro findings** card lists each finding: title, reason, evidence links,
   the patch, and the byte delta, with **Approve & apply** / **Reject**. Who can approve: an owner or
   admin who can run the agent.
+- **Insights** (`#/insights`, `#/insights/<agent>` filtered) is the fleet-wide review list: every
+  agent's open findings in one list, oldest first, each with **Approve** / **Reject**, plus **Approve
+  all** / **Reject all** over what is showing (`GET /api/retro/pending`, `POST /api/retro/findings/bulk`).
+  Bulk decisions run oldest first, so two edits to one prompt land in the order they were proposed; a
+  finding whose anchor has moved is flagged *no longer applies* before anyone clicks, and becomes a
+  conflict without stopping the rest. The agents list carries an amber marker with each agent's count
+  (`GET /api/retro/pending/counts`). The older fleet reflection (guidance, digest, recommendations) sits
+  collapsed under the list until it is retired.
 - Approving re-resolves the patch against the CURRENT prompt. A moved anchor is a `conflict` and is
   never guessed at. The change goes through `applyAgentEdit`, so it becomes a revision and can be
   reverted from the agent's History.
