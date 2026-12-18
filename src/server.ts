@@ -67,7 +67,7 @@ import { type ChatArtifactRef, type ChatKbRef, type ChatAppRef } from './edge/co
 import { summarizeConversation } from './edge/summarize';
 import { artifactThumb } from './edge/artifact-thumbs';
 import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
-import { listFindings } from './edge/retro';
+import { listFindings, pendingCounts, pendingFindings } from './edge/retro';
 import { workContextFor } from './edge/work-context';
 import { automationEditBase, buildAutomationEditBrief, planAutomationEdit, planAutomationLifecycle, agentAutomationView, editStateOf, EDITABLE_TYPES, LIFECYCLE_ACTIONS, type AutomationLifecycle } from './edge/automation-edit';
 import { chooseAgent, dispatch, routerBrain, routableAgents, addressedAgent, RouteDecision } from './edge/router';
@@ -3787,6 +3787,37 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       config: os.settings.retroConfig(),
       canApprove: os.team.canRun(me, agent),
     });
+  }
+  // The fleet review list (Insights): every agent's open findings, each flagged with whether the reviewer
+  // may decide it (they must be able to run the agent) and whether its edit still applies.
+  if (method === 'GET' && p === '/api/retro/pending') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const findings = pendingFindings(os).filter((f) => os.agents.get(f.agent)).map((f) => ({ ...f, canApprove: os.team.canRun(me, f.agent) }));
+    return sendJson(res, 200, { findings, config: os.settings.retroConfig() });
+  }
+  if (method === 'GET' && p === '/api/retro/pending/counts') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    return sendJson(res, 200, { counts: pendingCounts(os) });
+  }
+  // Approve / reject several at once. Decided oldest first, so two edits to one prompt land in the order
+  // they were proposed; each re-resolves against the prompt as the previous one left it, and one that no
+  // longer applies becomes a conflict without stopping the rest.
+  if (method === 'POST' && p === '/api/retro/findings/bulk') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const b = await readBody(req);
+    const ids = Array.isArray(b.ids) ? (b.ids as unknown[]).map(String).slice(0, 200) : [];
+    if (!ids.length) return sendJson(res, 400, { error: 'ids required' });
+    const approve = b.approve === true;
+    const rows = ids
+      .map((id) => os.db.prepare('SELECT id, agent, created_at FROM retro_findings WHERE id = ?').get<{ id: string; agent: string; created_at: number }>(id))
+      .filter((r): r is { id: string; agent: string; created_at: number } => !!r)
+      .sort((a, c) => a.created_at - c.created_at);
+    const results = rows.map((r) => {
+      if (!os.team.canRun(me, r.agent)) return { id: r.id, agent: r.agent, ok: false, error: `you cannot run "${r.agent}"` };
+      return { id: r.id, agent: r.agent, ...autos.retro.decide(r.id, approve, me.email, b.note ? String(b.note) : undefined) };
+    });
+    for (const id of ids) if (!rows.some((r) => r.id === id)) results.push({ id, agent: '', ok: false, error: 'no such finding' });
+    return sendJson(res, 200, { results });
   }
   const retroDecide = p.match(/^\/api\/retro\/findings\/([\w.-]+)\/(approve|reject)$/);
   if (method === 'POST' && retroDecide) {

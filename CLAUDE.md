@@ -629,8 +629,8 @@ Key modules:
   is decided by the SERVER (`approvalFor`, human for every v1 finding). Applied via `applyAgentEdit` after
   re-resolving against the current prompt; recurrence of the cited failure feeds the next pack. ⚠ While
   `retro_config.enabled`, `/api/agents/update` QUEUES an agent's own CLAUDE.md change (`retro_notes`)
-  instead of applying it: the retro is the prompt's one writer. Off by default. Pinned by
-  `scripts/retro-test.cjs`.
+  instead of applying it: the retro is the prompt's one writer. Off by default. Reviewed fleet-wide on **Insights** (one list, approve/reject each or all; an amber
+  marker on the agents list). Pinned by `scripts/retro-test.cjs`.
 - `src/edge/consolidation.ts` — the **consolidation gardener** (lever 4 of the learning loop): selects
   recent fleet **episodes + lessons** since a watermark (`learning.consolidated` audit) and spawns a
   governed **headless `consolidator` agent** (provisioned into `<home>/agents/consolidator`) that

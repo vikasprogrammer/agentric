@@ -8,6 +8,12 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.512.0] - 2026-12-18
+
+### Added
+- **Insights is now the review list for retro suggestions.** Every agent's open suggestions about its own prompt sit in one list, oldest first. Each has its reason, the runs that show the problem, a byte delta and the change itself, with Approve / Reject, plus **Approve all** / **Reject all** over what is showing (filter by agent with the picker or `#/insights/<agent>`). Bulk decisions run oldest first, so two edits to one prompt land in order; one whose text has changed since is flagged *no longer applies* up front and becomes a conflict without stopping the rest. The agents list shows an amber marker with each agent's count, the agent header links to its suggestions, and the Inbox card now opens Insights. The older fleet reflection, digest and recommendations sit collapsed under the list. New `GET /api/retro/pending`, `GET /api/retro/pending/counts`, `POST /api/retro/findings/bulk` (owner/admin; each finding needs someone who can run its agent). Pinned in `scripts/retro-test.cjs` (65 checks).
+  **For admins:** Review every agent's retro suggestions in one place on [Insights](#/insights), one at a time or all at once; agents with suggestions waiting carry an amber marker in the agents list.
+
 ## [0.511.0] - 2026-12-17
 
 ### Added
