@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.515.2] - 2026-12-18
+
+### Fixed
+- **Re-opening a stopped Codex, opencode or Antigravity session resumes it on its own runtime.** The
+  terminal's attach wrapper (`terminal/attach.sh`) always revived a stopped session with
+  `claude-launch.sh`, so a Codex session came back as Claude Code in the Codex agent's folder, with a
+  different CLI and none of its conversation. It now reads `AOS_RUNTIME` from the session's persisted
+  launch env and runs that runtime's launcher (anything unrecognised falls back to Claude Code).
+  **For users:** Resuming a stopped session on an agent that runs on Codex, opencode or Antigravity now
+  picks up the same conversation on the same runtime instead of opening Claude Code.
+
 ## [0.515.1] - 2026-12-18
 
 ### Fixed

@@ -69,9 +69,22 @@ done
 
 # Still gone, and nothing is launching → it was genuinely stopped. Resurrect from the persisted
 # launch context, if we have it. The launcher (RESUME=1) sources ENV_FILE to recover AGENT_DIR /
-# CLAUDE_SESSION_ID / secrets, then `claude --resume`.
-LAUNCHER="$(cd "$(dirname "$0")" && pwd)/claude-launch.sh"
+# CLAUDE_SESSION_ID / secrets, then resumes the runtime's own conversation.
 ENV_FILE="${AOS_SESSION_DIR:-}/session-$ID.env"
+# Resume with the launcher of the runtime the session STARTED on. The persisted env carries
+# AOS_RUNTIME; read it as data (one line, no sourcing — this wrapper runs before the launcher's own
+# env handling). Hardcoding claude-launch.sh revived a Codex session as Claude Code in the Codex
+# agent's folder: wrong CLI, wrong transcript, and none of the runtime-specific governance wiring.
+# Unknown / missing → claude-code, the only runtime that predates AOS_RUNTIME in the env file.
+RUNTIME=""
+if [ -f "$ENV_FILE" ]; then
+  RUNTIME="$(sed -n "s/^export AOS_RUNTIME='\([a-z-]*\)'$/\1/p" "$ENV_FILE" | head -n 1)"
+fi
+case "$RUNTIME" in
+  codex|opencode|antigravity) LAUNCHER_NAME="$RUNTIME-launch.sh" ;;
+  *)                          LAUNCHER_NAME="claude-launch.sh" ;;
+esac
+LAUNCHER="$(cd "$(dirname "$0")" && pwd)/$LAUNCHER_NAME"
 
 # A DELIBERATE stop (the console Stop button → stopSession) drops a sentinel here. ttyd re-runs us the
 # instant the pane dies (auto-reconnect), so WITHOUT this guard a stopped session would `claude --resume`
