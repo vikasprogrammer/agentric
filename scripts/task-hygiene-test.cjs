@@ -163,8 +163,13 @@ console.log('\n\x1b[1mE + F. the agent lane and the board load (HTTP)\x1b[0m');
   assert(!upd.ok && /not a member/.test(upd.error), 'update refuses an unknown person too');
 
   // Board load: more than 500 open tasks all come back.
+  // One transaction, not 520 commits. Each commit is a disk sync, and on a slow-disk box the bare loop
+  // blocked the event loop for ~6s; Node's server drops an idle keep-alive socket after 5s, so the next
+  // fetch reused a dead connection and died with ECONNRESET (every deploy gate on a 2-core droplet).
   const stmt = aos.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?");
+  aos.db.exec('BEGIN');
   for (let i = 0; i < 520; i++) stmt.run(NOW, mk({ title: `bulk ${i}`, createdBy: owner.id }));
+  aos.db.exec('COMMIT');
   const login = aos.team.createSession(owner.id);
   {
     const b = await fetch(base + '/api/tasks?q=', { headers: { cookie: `aos_sid=${login}` } }).then((r) => r.json());

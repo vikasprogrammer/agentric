@@ -8,6 +8,11 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.515.3] - 2026-12-18
+
+### Fixed
+- **The deploy gate no longer fails on a slow-disk box.** `task-hygiene-test` inserted 520 tasks as 520 separate commits; on a 2-core droplet that blocked the event loop for ~6s, past the server's 5s keep-alive, so the next request reused a dead socket and failed with ECONNRESET. That box's deploy gate failed on it every run. The inserts are now one transaction.
+
 ## [0.515.2] - 2026-12-18
 
 ### Fixed
