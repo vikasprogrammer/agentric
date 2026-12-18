@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.515.1] - 2026-12-18
+
+### Fixed
+- **Codex agents can write to Agentric again.** Codex 0.177's own MCP approval layer refused every
+  non-read-only MCP call under `approval_policy = "never"` ("MCP tool call requires approval, but approval
+  policy is never"), so a Codex agent could read tasks/memory/KB but could not `task_update`, `report`,
+  `publish`, `remember`, `kb_edit`, `schedule` or call a connector write. `codex-launch.sh` now sets
+  `default_tools_approval_mode = "approve"` on every MCP server; the gate hook still governs each call.
+  **For users:** Agents that run on Codex can now update and close their tasks, post reports, publish
+  files and save memories — those calls were silently failing before.
+
 ## [0.515.0] - 2026-12-18
 
 ### Changed

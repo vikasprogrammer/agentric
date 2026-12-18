@@ -207,6 +207,14 @@ node -e '
       // Give the OS server room to boot under load; the default is tight enough to flake on a cold
       // node start, and a dropped agentos server means the agent silently loses all its OS tools.
       out.push("startup_timeout_sec = 30");
+      // Codex has its OWN per-tool MCP approval layer. Its default (auto) asks before any tool that is not
+      // annotated readOnlyHint — and with approval_policy = "never" there is nobody to ask, so the call
+      // FAILS ("MCP tool call requires approval, but approval policy is never"). Every agentos write
+      // (task_update, report, publish, remember, kb_edit, schedule, …) and every connector write died
+      // that way while reads sailed through. Same reasoning as header note 4: the Codex prompts are not
+      // our governance — the PreToolUse hook still sees every mcp__<server>__<tool> call and the
+      // agentos tools are governed server-side. Older CLIs that lack the key are handled below.
+      out.push(`default_tools_approval_mode = "approve"`);
       const env = (s && s.env) || {};
       if (Object.keys(env).length) {
         out.push("", `[mcp_servers.${name}.env]`);
@@ -221,6 +229,14 @@ node -e '
   }
   fs.writeFileSync(process.env.CODEX_HOME + "/config.toml", out.join("\n") + "\n", { mode: 0o600 });
 ' || { red "failed to generate codex config — refusing to start ungoverned."; exec bash; }
+
+# `default_tools_approval_mode` only exists on newer Codex CLIs. Unknown keys are ignored today, but a
+# CLI that rejects one would refuse to start at all, so probe the generated config (a ~70 ms parse) and
+# drop the key if this CLI can't read it — an older CLI never had the approval layer it switches off.
+if ! CODEX_HOME="$CODEX_HOME" codex mcp list >/dev/null 2>&1; then
+  grep -v '^default_tools_approval_mode = ' "$CODEX_HOME/config.toml" > "$CODEX_HOME/config.toml.tmp" \
+    && mv "$CODEX_HOME/config.toml.tmp" "$CODEX_HOME/config.toml" && chmod 600 "$CODEX_HOME/config.toml"
+fi
 
 # ── hooks.json + PRE-SEEDED TRUST ─────────────────────────────────────────────────────────────────
 # Two hooks:
