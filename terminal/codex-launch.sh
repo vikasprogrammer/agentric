@@ -139,7 +139,7 @@ if [ ! -e "$CODEX_HOME/auth.json" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
   while true; do
     dim "Press [q] to close this tab."
     key=""
-    IFS= read -rsn1 key || { sleep 5; continue; }
+    IFS= read -rsn1 key || { [ $? -eq 1 ] && exit 0; sleep 5; continue; }   # 1 = EOF = the pane is gone (a detached pane blocks); exit, or this shell outlives it
     case "$key" in q|Q) exit 1 ;; *) : ;; esac
   done
 fi
@@ -380,6 +380,14 @@ echo
 # upstream bug that forced exec-only), but harmless, and it keeps the non-TUI fallback paths governed if
 # one is ever reintroduced. The real mechanism is the pre-seeded `[hooks.state]` trust above.
 COMMON_ARGS=(--dangerously-bypass-hook-trust -C "$AGENT_DIR")
+# SESSION IN ARGV, FIRST. Codex OUTLIVES its pane: when the pane is killed (Stop, the reaper, a box
+# restart of tmux) the codex process can carry on, reparented, unreachable and still holding the
+# conversation; a later resume then runs a SECOND codex on the same rollout (northwind, 2026-12-18). The
+# process janitor reaps such a process, but it can only recognise it from `ps`, and nothing in a plain
+# codex argv names the session. `sqlite_home` is a real config key whose default IS $CODEX_HOME
+# (`<connectors>/session-<id>.codex`), so restating it changes nothing and puts the session id at the
+# front of argv, where `ps` truncation cannot cut it off. Same idea as agy's leading `--log-file`.
+ID_ARGS=(-c "sqlite_home=\"${CODEX_HOME//\"/\\\"}\"")
 
 # ── launch ────────────────────────────────────────────────────────────────────────────────────────
 # Every lane is now the INTERACTIVE TUI, matching the Claude lane. This is only possible because trust
@@ -408,16 +416,16 @@ if [ "${RESUME:-}" = "1" ] && [ -n "${RUNTIME_SESSION_ID:-}" ]; then
   # A browser reattach must NOT re-seed $TASK (it's already in the transcript); a server-driven
   # follow-up spawns a fresh pane with no ENV_FILE and a genuinely new $TASK, so that one does seed.
   if [ -n "${RESUMED_FROM_ENV:-}" ]; then
-    codex resume "$RUNTIME_SESSION_ID" "${COMMON_ARGS[@]}" || codex "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
+    codex "${ID_ARGS[@]}" resume "$RUNTIME_SESSION_ID" "${COMMON_ARGS[@]}" || codex "${ID_ARGS[@]}" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
   else
-    codex resume "$RUNTIME_SESSION_ID" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"} || codex "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
+    codex "${ID_ARGS[@]}" resume "$RUNTIME_SESSION_ID" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"} || codex "${ID_ARGS[@]}" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
   fi
 elif [ -n "${FORK_FROM:-}" ]; then
   dim "forking codex session $FORK_FROM …"
   echo
-  codex fork "$FORK_FROM" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"} || codex "${COMMON_ARGS[@]}" "$TASK"
+  codex "${ID_ARGS[@]}" fork "$FORK_FROM" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"} || codex "${ID_ARGS[@]}" "${COMMON_ARGS[@]}" "$TASK"
 else
-  codex "${COMMON_ARGS[@]}" "$TASK"
+  codex "${ID_ARGS[@]}" "${COMMON_ARGS[@]}" "$TASK"
 fi
 notify_ended
 
@@ -429,14 +437,14 @@ echo
 while true; do
   dim "codex session ended — press [r] to resume, [q] to close the tab."
   key=""
-  IFS= read -rsn1 key || { sleep 2; continue; }
+  IFS= read -rsn1 key || { [ $? -eq 1 ] && exit 0; sleep 2; continue; }   # 1 = EOF = the pane is gone (a detached pane blocks); exit, or this shell outlives it
   case "$key" in
     r|R)
       notify_resumed
       if [ -n "${RUNTIME_SESSION_ID:-}" ]; then
-        codex resume "$RUNTIME_SESSION_ID" "${COMMON_ARGS[@]}" || codex "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
+        codex "${ID_ARGS[@]}" resume "$RUNTIME_SESSION_ID" "${COMMON_ARGS[@]}" || codex "${ID_ARGS[@]}" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
       else
-        codex "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
+        codex "${ID_ARGS[@]}" "${COMMON_ARGS[@]}" ${TASK:+"$TASK"}
       fi
       notify_ended
       ;;

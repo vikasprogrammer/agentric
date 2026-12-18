@@ -1,5 +1,7 @@
 # The `antigravity` runtime
 
+> Adding a runtime or upgrading this CLI: start with [`adding-a-runtime.md`](adding-a-runtime.md), the shared playbook and checklist.
+
 Fourth coding runtime, alongside `claude-code`, `codex` and `opencode`: Google's **Antigravity CLI**
 (`agy`). The invariant is unchanged: **every side effect passes through the gateway**. This page maps
 what differs from the other runtimes and why, in the same spirit as `docs/codex-runtime.md` and

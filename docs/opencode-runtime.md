@@ -1,5 +1,7 @@
 # The `opencode` runtime
 
+> Adding a runtime or upgrading this CLI: start with [`adding-a-runtime.md`](adding-a-runtime.md), the shared playbook and checklist.
+
 Third coding runtime, alongside `claude-code` and `codex`. Same invariant — **every side effect
 passes through the gateway** — held by a *third* mechanism. This page is the map of what differs and
 why, in the same spirit as `docs/codex-runtime.md`.

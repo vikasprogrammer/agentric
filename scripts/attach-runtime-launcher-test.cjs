@@ -2,7 +2,7 @@
 /**
  * attach.sh must revive a stopped session with the launcher of the runtime it STARTED on.
  *
- * It used to hardcode claude-launch.sh, so re-opening a stopped Codex session (instapods, 2026-12-18)
+ * It used to hardcode claude-launch.sh, so re-opening a stopped Codex session (northwind, 2026-12-18)
  * brought it back as Claude Code in the Codex agent's folder. The runtime comes from the persisted
  * `session-<id>.env` (`export AOS_RUNTIME='codex'`).
  *
