@@ -8,6 +8,30 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.516.0] - 2026-12-22
+
+### Added
+- **Agents can suggest the metric a goal is judged by; a person approves it.** `goal_propose` takes an
+  optional `metric` (name, unit, target, baseline + date, direction, interval, source) and a `due` date. The
+  metric sits on the draft, shown on the inbox card and editable on the goal page; activating the goal
+  approves it and files the dated baseline as the first reading under whoever reported it, so
+  `goal_measure` works straight away. `goal_update({ metric })` suggests one for an existing goal, or a
+  correction to it, and always waits for a person whatever the agent's maturity. Bad metrics are refused by
+  field name. Pinned by `scripts/goal-metric-propose-test.cjs`.
+  **For users:** When an agent proposes a goal it can now suggest the number to judge it by. Check or edit it on the draft, and activating the goal starts tracking it. [Open Goals](#/goals)
+- Activating a goal with no metric asks once whether to add one.
+- Metric changes get their own timeline entry, and the goal chart marks where the definition changed.
+
+### Changed
+- Readings are refused while a goal is a draft, for agents and people.
+- Task progress is reported as "1 of 1 tasks done · 1 proposed" and kept apart from the metric, in the
+  console and in `goal_get`. Proposed tasks are in neither number (it used to read "100% · 1/2").
+
+### Fixed
+- Saving any field on a goal blanked its metric panel until the next refresh, and the metric form could
+  overwrite a change made since the page loaded.
+- A reading dated today was refused as "in the future" before 12:00 UTC.
+
 ## [0.515.4] - 2026-12-18
 
 ### Fixed

@@ -509,6 +509,23 @@ function offered<T extends { name: string }>(tools: T[]): T[] {
   return tools.filter((t) => TOOL_ALLOW.has(t.name) || AGENT_CORE_TOOLS.includes(t.name));
 }
 
+/** A goal's metric as an agent may SUGGEST it: shared by goal_propose and goal_update. */
+const METRIC_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  description: 'The number this goal should be judged by. `name` is required; give `target` and `baseline` whenever you know them.',
+  properties: {
+    name: { type: 'string', description: 'What is measured, e.g. "Google impressions on hosting searches, 6 test pages".' },
+    unit: { type: 'string', description: 'The unit, including any window, e.g. "impressions per 28 days".' },
+    target: { type: ['number', 'null'], description: 'The value that means done.' },
+    baseline: { type: ['number', 'null'], description: 'Where the number stands now, measured rather than guessed. Becomes the first reading.' },
+    baselineAt: { type: 'string', description: 'The date the baseline was true, `YYYY-MM-DD`. Default today; not in the future.' },
+    direction: { type: 'string', enum: ['up', 'down'], description: 'Which way is better. Default: read from baseline and target.' },
+    everyDays: { type: 'number', description: 'How often a reading is expected, in days (default 14).' },
+    source: { type: 'string', description: 'Where the number is read from, precisely enough for someone else to get the same one: the tool, query and filters.' },
+  },
+};
+
 const TOOLS = [
   {
     name: 'recall',
@@ -1604,7 +1621,9 @@ const TOOLS = [
   },
   {
     name: 'goal_get',
-    description: 'Read one goal in full — its description, target, status, and complete activity timeline. Read-only.',
+    description:
+      'Read one goal in full — its description, status, the METRIC it is judged by with the latest reading ' +
+      '(or "not set"), how much of its linked work is done, and the complete activity timeline. Read-only.',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -1625,8 +1644,8 @@ const TOOLS = [
       'You may record the number; you may NOT move the goalposts — the metric, its target and the goal\'s ' +
       'status stay human-owned. Every reading records that YOU took it, so a number reported by the same ' +
       'agent that did the work is visibly self-reported: prefer measuring from the source of truth over ' +
-      'restating what your own run believes it achieved. If the goal has no metric set, say so in your ' +
-      'report rather than inventing one. ' +
+      'restating what your own run believes it achieved. A goal with no metric, or still a draft, refuses ' +
+      'readings: suggest a metric with `goal_update({ metric })` and a human approves it. ' +
       'Pass `at` when the reading measures a window that has already CLOSED — a backfill of history, or a ' +
       'Monday number filed on Tuesday. It must be in the past. Use it for EVERY backfilled reading: a ' +
       'verdict needs readings that SPAN the metric\'s interval, so a dozen historical readings all filed ' +
@@ -1767,7 +1786,10 @@ const TOOLS = [
       'should work toward. Use this when you have spotted a direction worth making explicit (not a one-off ' +
       "task — file that with task_create). Your proposal is a DRAFT: it is NOT active and doesn't steer " +
       'anyone until an owner/admin reviews and activates it (an inbox card notifies them). Pass a short ' +
-      '`title`, an optional `body` (the what/why), and an optional free-text `target` caption.',
+      '`title`, an optional `body` (the what/why), and an optional free-text `target` caption. ' +
+      'Whenever success is a number, pass `metric` too, with today\'s value as its `baseline`: do NOT leave ' +
+      'it as prose in the body. Activating the goal approves the metric, files the baseline as the first ' +
+      'reading, and lets `goal_measure` work straight away. Without one, no result can be recorded.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1775,6 +1797,8 @@ const TOOLS = [
         title: { type: 'string', description: 'A short goal title, e.g. "Grow Globex signups 20% this quarter".' },
         body: { type: 'string', description: 'The what/why — enough for a human to judge and refine it.' },
         target: { type: 'string', description: 'Optional free-text target caption, e.g. "20% MoM signup growth".' },
+        metric: METRIC_SCHEMA,
+        due: { type: 'string', description: 'Optional date the goal should be reached by, `YYYY-MM-DD`.' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Optional freeform labels.' },
       },
       required: ['title'],
@@ -1783,11 +1807,12 @@ const TOOLS = [
   {
     name: 'goal_update',
     description:
-      "Suggest a change to an EXISTING goal's state — its status, title, description, target, labels, or due " +
+      "Suggest a change to an EXISTING goal's state — its status, title, description, target, metric, labels, or due " +
       'date — with a required `rationale`. What happens depends on your track record (maturity) and on WHAT ' +
       'you change: an unproven agent is refused; the steering-wheel transitions — **activating, abandoning, ' +
       'or reopening a goal, or marking one `achieved` while its linked work is unfinished** — ALWAYS go to a ' +
-      'human owner to approve (nothing changes until they do); ordinary edits and rubber-stamping an ' +
+      'human owner to approve (nothing changes until they do), and so does ANY change to the `metric`, ' +
+      'which every agent may suggest and none may set; ordinary edits and rubber-stamping an ' +
       'already-100%-done goal as `achieved` apply immediately once you are trusted enough, with an owner ' +
       'notified. To CREATE a new goal use `goal_propose`; to file work under one use `task_create({ goalId })`. ' +
       'Pass `dryRun:true` to see which lane your edit would take without writing anything.',
@@ -1801,6 +1826,7 @@ const TOOLS = [
         title: { type: 'string', description: 'New title.' },
         body: { type: 'string', description: 'New description (the what/why).' },
         target: { type: 'string', description: 'New free-text target caption ("" clears it).' },
+        metric: { ...METRIC_SCHEMA, description: 'Suggest the number this goal is judged by, or a correction to it. On a goal that already has one, pass ONLY the fields to change. Always waits for a human.' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Replace the goal\'s labels.' },
         dueAt: { type: ['number', 'null'], description: 'New soft deadline (epoch ms), or null to clear it.' },
         note: { type: 'string', description: 'A comment to append to the goal\'s activity timeline.' },
@@ -3459,16 +3485,37 @@ async function goalGet(args: Record<string, unknown>): Promise<string> {
     goal?: { id: string; title: string; body?: string; status: string; target?: string };
     events?: Array<{ kind: string; body?: string; author: string }>;
     tasks?: Array<{ id: string; title: string; status: string }>;
-    progress?: { total: number; done: number; percent: number };
+    progress?: { total: number; done: number; counted: number; percent: number; byStatus?: Record<string, number> };
+    metricStatus?: {
+      metric: { name: string; unit?: string; target?: number; baseline?: number; direction: string; everyDays: number; source?: string };
+      latest?: { value: number; at: number }; readings: number; verdict: string;
+    } | null;
   };
   if (!d.goal) return 'Goal not found.';
   const g = d.goal;
   const timeline = (d.events ?? []).map((e) => `  · ${e.kind}${e.body ? `: ${e.body}` : ''} — ${e.author}`).join('\n');
   const p = d.progress;
-  const progressLine = p && p.total ? `\nProgress: ${p.percent}% (${p.done}/${p.total} linked tasks done)` : '\nProgress: no tasks linked yet — link work with task_create/task_update({ goalId: "' + g.id + '" }).';
+  // Two lines, never one percentage: finishing the filed work and moving the number are different claims,
+  // and a goal reading "100%" with nothing measured was taken for a result.
+  const st = d.metricStatus;
+  const m = st?.metric;
+  const metricLine = !st || !m
+    ? '\nMetric: not set — no reading can be recorded. Suggest one with goal_update({ id: "' + g.id + '", metric, rationale }); a human approves it.'
+    : `\nMetric${g.status === 'draft' ? ' (suggested, approved when the goal is activated)' : ''}: ` +
+      `${st.latest ? st.latest.value : g.status === 'draft' && m.baseline !== undefined ? `baseline ${m.baseline}` : 'no reading yet'}` +
+      `${m.target !== undefined ? `${st.latest ? ' of ' : ', target '}${m.target}` : ''}${m.unit ? ` ${m.unit}` : ''}` +
+      `${st.latest ? ` (${new Date(st.latest.at).toISOString().slice(0, 10)})` : ''} — ${m.name}; ` +
+      `${m.direction === 'down' ? 'lower' : 'higher'} is better, measured every ${m.everyDays} days` +
+      `${m.source ? `, from: ${m.source}` : ''}${g.status === 'draft' ? '' : `; ${st.readings} reading(s), verdict: ${st.verdict}`}`;
+  // Proposed and cancelled tasks are left out of BOTH numbers, then named, so the count adds up.
+  const left = [['proposed', 'proposed, not accepted yet'], ['cancelled', 'cancelled']]
+    .filter(([k]) => p?.byStatus?.[k]).map(([k, label]) => `${p!.byStatus![k]} ${label}`).join(', ');
+  const tasksLine = p && p.total
+    ? `\nTasks: ${p.done} of ${p.counted} done${left ? ` (not counted: ${left})` : ''}`
+    : '\nTasks: none linked yet — link work with task_create/task_update({ goalId: "' + g.id + '" }).';
   const taskLines = (d.tasks ?? []).map((t) => `  · [${t.status}] ${t.id} — ${t.title}`).join('\n');
   const tasksSection = d.tasks?.length ? `\n\nLinked tasks:\n${taskLines}` : '';
-  return `${g.id} · [${g.status}]${g.target ? ` · target: ${g.target}` : ''}${progressLine}\n${consoleLink('goals', g.id)}\n# ${g.title}\n${g.body ?? ''}\n\nActivity:\n${timeline || '  (none)'}${tasksSection}`;
+  return `${g.id} · [${g.status}]${g.target ? ` · target: ${g.target}` : ''}${metricLine}${tasksLine}\n${consoleLink('goals', g.id)}\n# ${g.title}\n${g.body ?? ''}\n\nActivity:\n${timeline || '  (none)'}${tasksSection}`;
 }
 
 // Bets — a goal's falsifiable attempts (src/state/bets.ts). The agent proposes, ships assets and
@@ -3644,11 +3691,13 @@ async function goalPropose(args: Record<string, unknown>): Promise<string> {
       body: args.body !== undefined ? String(args.body) : undefined,
       target: args.target !== undefined ? String(args.target) : undefined,
       labels: Array.isArray(args.labels) ? args.labels.map(String) : undefined,
+      metric: args.metric, // passed through untouched: the server names the field that is wrong
+      due: args.due !== undefined ? String(args.due) : undefined,
     }),
   });
-  const d = (await res.json()) as { ok?: boolean; id?: string; error?: string };
+  const d = (await res.json()) as { ok?: boolean; id?: string; metric?: string | null; error?: string };
   return d.ok
-    ? `Proposed goal ${d.id}: "${title}" — it's a draft in the inbox for an owner/admin to review and activate. It won't steer the fleet until then.\n${consoleLink('goals', d.id!)}`
+    ? `Proposed goal ${d.id}: "${title}" — it's a draft in the inbox for an owner/admin to review and activate. It won't steer the fleet until then.\n${d.metric ? `Suggested metric: ${d.metric}. Activating the goal approves it; readings are refused until then.` : 'No metric suggested, so no result can be recorded on this goal. If success is a number, add one with goal_update({ id, metric, rationale }).'}\n${consoleLink('goals', d.id!)}`
     : `Could not propose goal: ${d.error ?? 'unknown error'}`;
 }
 
@@ -3665,6 +3714,7 @@ async function goalUpdate(args: Record<string, unknown>): Promise<string> {
       ...(args.title !== undefined ? { title: String(args.title) } : {}),
       ...(args.body !== undefined ? { body: String(args.body) } : {}),
       ...(args.target !== undefined ? { target: String(args.target) } : {}),
+      ...(args.metric !== undefined ? { metric: args.metric } : {}),
       ...(Array.isArray(args.labels) ? { labels: args.labels.map(String) } : {}),
       ...('dueAt' in args ? { dueAt: args.dueAt === null ? null : Number(args.dueAt) } : {}),
       ...(args.note !== undefined ? { note: String(args.note) } : {}),

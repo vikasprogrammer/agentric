@@ -1136,6 +1136,13 @@ export interface GoalMetric {
   unit?: string; // display suffix, e.g. 'ms', '%', 'sessions'
   target?: number; // the value that means done
   baseline?: number; // where it stood when the goal was set
+  /** The day the baseline was TRUE. A dated baseline is a measurement, so it becomes the metric's first
+   *  reading once the goal is active; an undated one stays a caption. */
+  baselineAt?: number;
+  /** Who reported the baseline (member id | 'agent:<id>'). Server-set, and the author of that reading. */
+  baselineBy?: string;
+  /** Where the number is read from (the query, dashboard or API), so any reader takes the same one. */
+  source?: string;
   direction: 'up' | 'down'; // which way counts as progress
   /** How often a reading is expected, in days. Past this with no reading, the goal is UNMEASURED —
    *  which is a finding in itself, not a silent gap. Default 14. */
@@ -1249,7 +1256,8 @@ export interface GoalEvent {
   //          {@link GoalStore.timeline}: the work under a goal is most of the goal's story, and a copy
   //          written at mutation time would both duplicate state and miss every task that moved before
   //          the feature existed.
-  kind: 'status' | 'comment' | 'edit' | 'link' | 'ready' | 'task';
+  // `metric` = the metric's definition was set or changed; readings either side may not be comparable.
+  kind: 'status' | 'comment' | 'edit' | 'metric' | 'link' | 'ready' | 'task';
   body?: string;
   author: string; // member id | 'agent:<id>' | 'system'
   createdAt: number;
@@ -1309,7 +1317,7 @@ export interface GoalQuery {
 export interface GoalProgress {
   total: number; // all linked tasks
   done: number; // linked tasks in `done`
-  counted: number; // total minus cancelled (the denominator for percent)
+  counted: number; // total minus cancelled and proposed (the denominator for percent)
   percent: number; // done ÷ counted, 0–100 (0 when nothing linked)
   byStatus: Record<TaskStatus, number>;
 }

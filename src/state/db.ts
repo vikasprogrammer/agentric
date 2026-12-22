@@ -1225,6 +1225,9 @@ function migrate(db: Db): void {
   addColumn(db, 'goals', 'metric_baseline', 'REAL');   // where it stood when the goal was set
   addColumn(db, 'goals', 'metric_direction', 'TEXT');  // 'up' (default) | 'down' — which way is better
   addColumn(db, 'goals', 'metric_every_days', 'INTEGER'); // how often a reading is expected; NULL = 14
+  addColumn(db, 'goals', 'metric_source', 'TEXT');        // where the number is read from
+  addColumn(db, 'goals', 'metric_baseline_at', 'INTEGER'); // when the baseline was true; dated → becomes the first reading
+  addColumn(db, 'goals', 'metric_baseline_by', 'TEXT');   // who reported the baseline (member id | 'agent:<id>')
 
   // Idempotent column additions for the inbox feed (older DBs won't have these).
   addColumn(db, 'messages', 'source', 'TEXT');        // provenance: member id | automation:<id>

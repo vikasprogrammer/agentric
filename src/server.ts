@@ -118,6 +118,7 @@ import { extractSkillsFromZip } from './governance/skill-zip';
 import { parseBundle } from './governance/bundle-import';
 import { isCodingRuntime, runtimeSupports, CODING_RUNTIMES, CodingRuntimeId, RuntimeId, AgentManifest, AppManifest, ApprovalRequest, Branding, EmbeddingsConfig, ENV_NAME, IDENTITY_PROVIDERS, IdentityProvider, isValidAppSlug, appCapabilityWidening, sanitizeAppCapabilities, Member, MemoryConfig, MemoryMaintenance, MemoryPreload, MemoryRanking, MemoryType, Role, Run, sanitizeAgentProposalTrust, sanitizeAppDomains, sanitizeBranding, sanitizeCategory, sanitizeExamplePrompts, sanitizeIcon, runtimeTuningPatch, sanitizeRuntimeTuning, sanitizeShellSecrets, sanitizeAgentSkills, sanitizeAgentTools, sanitizeUsableSubagents, Task, TaskStatus, TaskBlockedOn, TASK_BLOCKED_ON, TaskRunState, isDraftTask, GoalStatus, GoalMetric, BetState, BET_STATES, riskClassForLevel } from './types';
 import { MAX_LIVE_BETS, MAX_LIVE_BETS_CEILING, resolveLiveBetCap } from './state/bets';
+import { describeMetric, parseGoalMetric, readReadingAt, READING_BACKFILL_YEARS } from './state/goal-metric';
 import { AgentConfigSnapshot } from './state/agent-revisions';
 import { FeedFilter } from './state/feed';
 import { computeAgentStats, computeAgentStat } from './state/agent-stats';
@@ -215,49 +216,15 @@ function reportSettings(os: AgentOS) {
   };
 }
 
-/** Read a goal METRIC off a request body. Returns `undefined` (leave alone), `null` (clear it), or the
- *  parsed metric. A metric with no name is not a metric — that's how the console clears one. */
-function readMetric(b: Record<string, unknown>): (Partial<GoalMetric> & { name: string }) | null | undefined {
-  if (b.metric === undefined) return undefined;
-  if (b.metric === null) return null;
-  const m = b.metric as Record<string, unknown>;
-  const name = typeof m?.name === 'string' ? m.name.trim() : '';
-  if (!name) return null;
-  const num = (v: unknown) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : undefined);
-  return {
-    name,
-    unit: typeof m.unit === 'string' ? m.unit : undefined,
-    target: num(m.target),
-    baseline: num(m.baseline),
-    direction: m.direction === 'down' ? 'down' : 'up',
-    everyDays: num(m.everyDays),
-  };
-}
-
-/** How far back a reading may be dated. Generous — a yearly metric legitimately has old windows — but
- *  bounded, because one absurd date becomes the `first` reading and poisons every movement figure after it. */
-const READING_BACKFILL_YEARS = 2;
-
-/** Parse a reading's `at`: a `YYYY-MM-DD` date or epoch ms. Returns undefined when absent (= now), or a
- *  reason string the caller turns into a 400. A date-only string is anchored at 12:00 UTC rather than
- *  midnight so the reading renders on the day the agent named in every timezone either side of UTC. */
-function readReadingAt(raw: unknown): number | undefined | 'bad' | 'future' | 'ancient' {
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  let ms: number;
-  if (typeof raw === 'number') {
-    ms = raw;
-  } else if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
-    ms = Date.parse(raw.trim() + 'T12:00:00Z');
-  } else if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
-    ms = Number(raw.trim());
-  } else {
-    return 'bad';
-  }
-  if (!Number.isFinite(ms)) return 'bad';
-  const now = Date.now();
-  if (ms > now) return 'future';
-  if (ms < now - READING_BACKFILL_YEARS * 365 * 86_400_000) return 'ancient';
-  return ms;
+/** Read a goal METRIC off a console request body. `metric` is undefined (leave alone), null (clear it) or
+ *  the parsed definition. A metric with no name is not a metric — that's how the console clears one. */
+function readMetric(b: Record<string, unknown>, current?: GoalMetric): { metric?: GoalMetric | null; error?: string } {
+  if (b.metric === undefined) return {};
+  const m = b.metric as Record<string, unknown> | null;
+  if (m === null || (typeof m === 'object' && m.name !== undefined && !String(m.name ?? '').trim())) return { metric: null };
+  const r = parseGoalMetric(m, current);
+  // `baselineBy` is left to the store, which knows whether this edit touched the baseline.
+  return r.ok ? { metric: { ...r.metric, baselineBy: undefined } } : { error: r.error };
 }
 
 /** Re-apply a full snapshot to disk (agent.json + CLAUDE.md) and re-register — the shared revert primitive. */
@@ -2673,7 +2640,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     const found = os.goals.withEvents(url.searchParams.get('id') || '');
     if (!found) return sendJson(res, 404, { error: 'goal not found' });
-    return sendJson(res, 200, { ...found, tasks: os.tasks.tasksForGoal(found.goal.id), progress: os.goals.progress(found.goal.id) });
+    return sendJson(res, 200, { ...found, tasks: os.tasks.tasksForGoal(found.goal.id), progress: os.goals.progress(found.goal.id), metricStatus: os.goals.metricStatus(found.goal.id) ?? null });
   }
   // `goal_measure` — an agent (usually one woken by a cron whose whole job is measuring) records a reading
   // of a goal's metric. This is the input the deterministic review runs on, so it is deliberately the ONE
@@ -2688,7 +2655,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     const goal = os.goals.get(String(b.goalId || ''));
     if (!goal) return sendJson(res, 404, { error: 'goal not found' });
-    if (!goal.metric) return sendJson(res, 400, { error: `goal "${goal.title}" has no metric — a human sets what it measures before readings can be recorded` });
+    if (!goal.metric) return sendJson(res, 400, { error: `goal "${goal.title}" has no metric — suggest one with goal_update({ id, metric, rationale }); a human approves it before readings can be recorded` });
+    if (goal.status === 'draft') return sendJson(res, 400, { error: `goal "${goal.title}" is still a draft, so its metric is only a suggestion — readings can be recorded once a human activates it` });
     const value = Number(b.value);
     if (!Number.isFinite(value)) return sendJson(res, 400, { error: 'value must be a number' });
     // `at` dates the reading to the window it MEASURES rather than the moment it was filed — the only way a
@@ -2844,18 +2812,29 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     const title = String(b.title || '').trim();
     if (!title) return sendJson(res, 400, { error: 'title is required' });
+    // The number the goal should be judged by. Only a suggestion: it sits on the draft, editable, and
+    // counts for nothing until a human activates the goal, which is what approves it.
+    const pm = b.metric === undefined || b.metric === null ? undefined : parseGoalMetric(b.metric, undefined, { dateBaseline: true });
+    if (pm && !pm.ok) return sendJson(res, 400, { error: pm.error });
+    let dueAt: number | undefined;
+    if (b.due !== undefined && b.due !== null && b.due !== '') {
+      dueAt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.due)) ? Date.parse(`${b.due}T12:00:00Z`) : NaN;
+      if (!Number.isFinite(dueAt)) return sendJson(res, 400, { error: 'due must be a date (YYYY-MM-DD)' });
+    }
     try {
       const goal = os.goals.create({
         tenant: os.tenant, title, body: b.body !== undefined ? String(b.body) : '',
-        status: 'draft',
+        status: 'draft', metric: pm?.metric, dueAt,
         target: typeof b.target === 'string' && b.target ? b.target : undefined,
         owner: tm.sessionRunAs(session),
         labels: Array.isArray(b.labels) ? b.labels.map(String) : undefined,
         createdBy: `agent:${agent}`,
       });
-      os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'goal.proposed', data: { id: goal.id, title: goal.title } });
-      tm.postGoalCard({ goalId: goal.id, agent, title: `Goal proposed — ${goal.title}`, body: goal.body || '(no description)', audience: { kind: 'admins' } });
-      return sendJson(res, 200, { ok: true, id: goal.id });
+      os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'goal.proposed', data: { id: goal.id, title: goal.title, ...(goal.metric ? { metric: goal.metric } : {}) } });
+      // Metric first: the card is clamped in the feed, and the number is the part being approved.
+      const metricLine = goal.metric ? `**Judged by:** ${describeMetric(goal.metric)}` : '**Judged by:** no metric suggested';
+      tm.postGoalCard({ goalId: goal.id, agent, title: `Goal proposed — ${goal.title}`, body: `${metricLine}\n\n${goal.body || '(no description)'}`, audience: { kind: 'admins' } });
+      return sendJson(res, 200, { ok: true, id: goal.id, metric: goal.metric ? describeMetric(goal.metric) : null });
     } catch (e) {
       return sendJson(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
     }
@@ -3902,10 +3881,16 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const card = tm.goalUpdateProposalCard(goalUpdApprove[1]);
     if (!card) return sendJson(res, 404, { error: 'no such goal-edit proposal' });
     if (card.status !== 'open') return sendJson(res, 409, { error: 'this proposal was already resolved' });
-    if (!os.goals.get(card.goalId)) { tm.setGoalUpdateProposalStatus(card.id, 'rejected'); return sendJson(res, 200, { ok: false, error: 'the goal no longer exists' }); }
+    const before = os.goals.get(card.goalId);
+    if (!before) { tm.setGoalUpdateProposalStatus(card.id, 'rejected'); return sendJson(res, 200, { ok: false, error: 'the goal no longer exists' }); }
     // Author = the approving human; the note preserves who proposed it, so the goal_events log names both.
     const f = card.fields;
+    // The card holds only the metric fields the agent spoke to, laid over the metric as it stands NOW, so
+    // approving cannot undo a human's edit to another field. Re-validated, since that edit may conflict.
+    const pm = f.metric === undefined ? undefined : parseGoalMetric(f.metric, before.metric);
+    if (pm && !pm.ok) return sendJson(res, 200, { ok: false, error: `the metric changed since this was proposed: ${pm.error}` });
     const updated = os.goals.update(card.goalId, {
+      metric: pm ? { ...pm.metric, baselineBy: 'baseline' in pm.patch || 'baselineAt' in pm.patch ? `agent:${card.agent}` : pm.metric.baselineBy } : undefined,
       title: f.title !== undefined ? String(f.title) : undefined,
       body: f.body !== undefined ? String(f.body) : undefined,
       status: f.status !== undefined ? (String(f.status) as GoalStatus) : undefined,
@@ -5539,6 +5524,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const goal = os.goals.get(goalReadings[1]);
     if (!goal) return sendJson(res, 404, { error: 'goal not found' });
     if (!goal.metric) return sendJson(res, 400, { error: 'this goal has no metric yet — set one before recording readings' });
+    if (goal.status === 'draft') return sendJson(res, 400, { error: 'this goal is still a draft — activate it before recording readings' });
     const rb = await readBody(req);
     const value = Number(rb.value);
     if (!Number.isFinite(value)) return sendJson(res, 400, { error: 'value must be a number' });
@@ -5721,12 +5707,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const b = await readBody(req);
     const title = String(b.title || '').trim();
     if (!title) return sendJson(res, 400, { error: 'title is required' });
+    const rm = readMetric(b);
+    if (rm.error) return sendJson(res, 400, { error: rm.error });
     try {
       const goal = os.goals.create({
         tenant: os.tenant, title, body: b.body !== undefined ? String(b.body) : '',
         status: typeof b.status === 'string' ? (b.status as GoalStatus) : 'active',
         target: typeof b.target === 'string' && b.target ? b.target : undefined,
-        metric: readMetric(b) ?? undefined,
+        metric: rm.metric ?? undefined,
         owner: typeof b.owner === 'string' && b.owner ? b.owner : undefined,
         parentId: typeof b.parentId === 'string' && b.parentId ? b.parentId : undefined,
         labels: Array.isArray(b.labels) ? b.labels.map(String) : undefined,
@@ -5742,12 +5730,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   if (goalId && method === 'PATCH') {
     if (!isAdmin(me)) return sendJson(res, 403, { error: 'owner or admin required' });
     const b = await readBody(req);
+    const rm = readMetric(b, os.goals.get(goalId[1])?.metric);
+    if (rm.error) return sendJson(res, 400, { error: rm.error });
     const goal = os.goals.update(goalId[1], {
       title: typeof b.title === 'string' ? b.title : undefined,
       body: typeof b.body === 'string' ? b.body : undefined,
       status: typeof b.status === 'string' ? (b.status as GoalStatus) : undefined,
       target: b.target === null ? null : (typeof b.target === 'string' ? b.target : undefined),
-      metric: readMetric(b),
+      metric: rm.metric,
       owner: b.owner === null ? null : (typeof b.owner === 'string' ? b.owner : undefined),
       parentId: b.parentId === null ? null : (typeof b.parentId === 'string' ? b.parentId : undefined),
       labels: Array.isArray(b.labels) ? b.labels.map(String) : undefined,

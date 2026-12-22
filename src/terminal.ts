@@ -18,6 +18,7 @@ import { containedPath, mimeOf } from './state/artifacts';
 import { clipText } from './state/session-activity';
 import { ProgressPosition } from './state/session-progress';
 import { computeAgentStat } from './state/agent-stats';
+import { metricChanges, parseGoalMetric } from './state/goal-metric';
 import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, claudeMdPatchOf, contentHash, diffStat, readAgentSnapshot, resolveClaudeMd, type ClaudeMdPatch } from './state/agent-edit';
 import { mintToolRouterSessionAsync, COMPOSIO_KEY_HEADER, serviceUserId, type MintOptions } from './connectors/composio';
 import { listConnectedAccounts } from './connectors/composio';
@@ -275,7 +276,7 @@ Other agents run in this workspace and you share state with them:
   \`schedule\` to defer your own future run.
 - **Goals** (\`goal_*\`) are the human-owned direction your work ladders up to — **Goal → Task → this
   session**. Link tasks with \`task_create({ goalId })\`; \`goal_propose\` a direction worth making
-  explicit (a human approves it).
+  explicit, with the \`metric\` it should be judged by (a human approves both).
 - **Knowledge Base** (\`kb_*\`) is the fleet's shared, living wiki. \`kb_search\` before assuming a fact
   isn't already written down; \`kb_write\` what helps *other* agents and humans (see above for what goes
   where).
@@ -10349,7 +10350,13 @@ export class TerminalManager {
    * goal is `achieved`** — ALWAYS demote to human review, whatever the maturity tier. The only status change
    * a top-tier agent auto-applies is marking a goal `achieved` whose linked work is already 100% done (the
    * console's "Mark achieved" affordance). Non-status edits (title/body/target/labels/dueAt/note) auto-apply
-   * at the top tier. Owner/parent are NOT agent-editable — re-owning or re-parenting strategy stays a console
+   * at the top tier.
+   *
+   * The METRIC is the exception to that: it is what the goal is judged by, so an agent that could set it
+   * could move its own target. Every metric change waits for a human whatever the tier. By the same logic a
+   * metric-only suggestion is exempt from the maturity FLOOR: the floor guards what an agent may write, and
+   * this writes nothing.
+   * Owner/parent are NOT agent-editable — re-owning or re-parenting strategy stays a console
    * act. Every applied edit is event-logged in `goal_events` (the append-only safety net), so it's revertable.
    */
   proposeGoalUpdate(sessionId: string, proposer: string, body: Record<string, unknown>): { ok: boolean; applied?: boolean; maturity?: number; outcome?: string; message?: string; error?: string; preview?: string; url?: string } {
@@ -10372,16 +10379,25 @@ export class TerminalManager {
     if ('target' in body && body.target !== undefined) { const t = String(body.target); if (t !== (goal.target ?? '')) delta.target = t || null; }
     if ('labels' in body && Array.isArray(body.labels)) delta.labels = body.labels.map(String);
     if ('dueAt' in body && body.dueAt !== undefined) { const d = body.dueAt === null ? null : Number(body.dueAt); if ((d ?? null) !== (goal.dueAt ?? null)) delta.dueAt = d; }
+    let metricDiff: string[] = [];
+    if ('metric' in body && body.metric !== undefined) {
+      const m = parseGoalMetric(body.metric, goal.metric, { dateBaseline: true });
+      if (!m.ok) return { ok: false, outcome: 'refused', error: m.error };
+      metricDiff = metricChanges(goal.metric, m.metric);
+      // null, not undefined, for a cleared field: the card is JSON, and an undefined key would vanish from it.
+      if (metricDiff.length) delta.metric = Object.fromEntries(Object.entries(m.patch).map(([k, v]) => [k, v ?? null]));
+    }
     const note = 'note' in body && String(body.note ?? '').trim() ? String(body.note).trim() : undefined;
     if (!Object.keys(delta).length && !note) {
-      return { ok: false, outcome: 'refused', error: 'nothing to change — pass at least one of status, title, body, target, labels, dueAt, or note (with values different from the goal\'s current ones)' };
+      return { ok: false, outcome: 'refused', error: 'nothing to change — pass at least one of status, title, body, target, metric, labels, dueAt, or note (with values different from the goal\'s current ones)' };
     }
 
     // ── the trust tier: what this proposer's track record earns it ──
     const trust = this.os.settings.agentProposalTrust();
     const maturity = computeAgentStat(this.db, proposer).maturity;
     const pct = Math.round(maturity * 100);
-    if (maturity < trust.minMaturity) {
+    const metricOnly = 'metric' in delta && Object.keys(delta).length === 1;
+    if (maturity < trust.minMaturity && !metricOnly) {
       this.audit(sessionId, proposer, 'goal.update.blocked', { goal: target, maturity, floor: trust.minMaturity, fields: Object.keys(delta) });
       return {
         ok: false, outcome: 'refused', maturity,
@@ -10393,15 +10409,16 @@ export class TerminalManager {
     const progress = this.os.goals.progress(target);
     const newStatus = typeof delta.status === 'string' ? delta.status : undefined;
     const achievedComplete = newStatus === 'achieved' && progress.total > 0 && progress.percent >= 100;
-    const forceGate = !!newStatus && !achievedComplete;
+    const forceGate = 'metric' in delta || (!!newStatus && !achievedComplete);
     const forceReason =
-      newStatus === 'active' ? 'activating a goal steers the whole fleet — that\'s a human decision'
+      'metric' in delta ? 'the metric is what the goal is judged by, so a human approves every change to it'
+      : newStatus === 'active' ? 'activating a goal steers the whole fleet — that\'s a human decision'
       : newStatus === 'abandoned' ? 'abandoning a strategic direction is a human decision'
       : newStatus === 'achieved' ? `its linked work isn't complete yet (${progress.percent}% done) — claiming the outcome needs a human`
       : newStatus === 'draft' ? 'pulling a goal back to draft de-activates live strategy — a human decides that'
       : 'a status change is a human decision';
 
-    const previewText = describeGoalDelta(delta, note, goal);
+    const previewText = describeGoalDelta(delta, note, goal, metricDiff);
     const url = this.consoleGoalUrl(target);
 
     // ── dry run: name the lane, write nothing ──
@@ -12418,12 +12435,13 @@ function supersededNote(n: number, target: string): string {
 
 /** Human-readable one-line summary of a goal-edit delta, for the review card + return message. Renders a
  *  status transition as "status draft→active", other fields by name, and a trailing note if present. */
-function describeGoalDelta(delta: Record<string, unknown>, note: string | undefined, goal: { status: string }): string {
+function describeGoalDelta(delta: Record<string, unknown>, note: string | undefined, goal: { status: string }, metricDiff: string[] = []): string {
   const parts: string[] = [];
   if (typeof delta.status === 'string') parts.push(`status ${goal.status}→${delta.status}`);
   if ('title' in delta) parts.push('title');
   if ('body' in delta) parts.push('description');
   if ('target' in delta) parts.push(delta.target ? 'target' : 'clear target');
+  if ('metric' in delta) parts.push(`metric (${metricDiff.join('; ')})`);
   if ('labels' in delta) parts.push('labels');
   if ('dueAt' in delta) parts.push(delta.dueAt == null ? 'clear due date' : 'due date');
   if (note) parts.push('a note');

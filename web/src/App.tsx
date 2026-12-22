@@ -10578,10 +10578,18 @@ function GoalProgressBar({ p, className = '' }: { p?: GoalProgress; className?: 
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
         <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${p.percent}%` }} />
       </div>
-      <div className="mt-0.5 text-[10px] text-muted-foreground">{p.percent}% · {p.done}/{p.total} tasks</div>
+      <div className="mt-0.5 text-[10px] text-muted-foreground">{goalTaskCount(p)}</div>
     </div>
   )
 }
+/** "3 of 4 tasks done · 1 proposed". Proposed and cancelled tasks are in neither number: the old caption
+ *  kept a proposal out of the percentage but in the count, and read "100% · 1/2". Names what is counted,
+ *  too, so a full bar is not taken for a goal that has been reached. */
+const goalTaskCount = (p: GoalProgress): string =>
+  `${p.done} of ${p.counted} task${p.counted === 1 ? '' : 's'} done${p.byStatus?.proposed ? ` · ${p.byStatus.proposed} proposed` : ''}`
+/** "18 of 60": where a goal's own number stands. */
+const goalMetricCount = (st: GoalMetricStatus): string =>
+  `${st.latest ? st.latest.value : '—'}${st.metric.target != null ? ` of ${st.metric.target}` : ''}`
 
 type GoalTab = 'tasks' | 'bets' | 'description' | 'activity' | 'chat'
 
@@ -10612,10 +10620,38 @@ const GOAL_TASK_VERB: Record<NonNullable<GoalEvent['task']>['verb'], { label: st
   reopened: { label: 'reopened', tone: 'text-sky-600' },
 }
 
+const METRIC_FIELD_LABEL: [keyof GoalMetric, string][] = [
+  ['name', 'Measures'], ['unit', 'Unit'], ['baseline', 'Baseline'], ['baselineAt', 'Baseline date'], ['target', 'Target'],
+  ['direction', 'Better when'], ['everyDays', 'Every (days)'], ['source', 'Source'],
+]
+/** A proposed metric against the current one, field by field. Only what would change: `to` holds the
+ *  fields the agent spoke to, and a null among them clears that field. */
+function MetricDiff({ from, to }: { from?: GoalMetric; to: { [K in keyof GoalMetric]?: GoalMetric[K] | null } }) {
+  const show = (k: keyof GoalMetric, v: unknown) =>
+    v == null || v === '' ? 'not set' : k === 'baselineAt' ? new Date(v as number).toLocaleDateString() : k === 'direction' ? (v === 'down' ? 'lower' : 'higher') : String(v)
+  const rows = METRIC_FIELD_LABEL.filter(([k]) => k in to && (to[k] ?? undefined) !== from?.[k] && !(to[k] === '' && !from?.[k]))
+  return (
+    <table className="w-full table-fixed text-left text-xs">
+      <thead className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        <tr><th className="w-24 py-0.5 font-medium">Metric</th>{from && <th className="py-0.5 pr-2 font-medium">Now</th>}<th className="py-0.5 font-medium">Proposed</th></tr>
+      </thead>
+      <tbody>
+        {rows.map(([k, label]) => (
+          <tr key={k} className="border-t align-top">
+            <td className="py-1 pr-2 text-muted-foreground">{label}</td>
+            {from && <td className="break-words py-1 pr-2 text-muted-foreground">{show(k, from[k])}</td>}
+            <td className="break-words py-1 font-medium">{show(k, to[k])}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 /** Owner/admin review queue for agent-proposed edits to THIS goal (goal_update, middle-band / demoted
  *  lane). Non-admins get a 403 → renders nothing. Approving applies the field delta via GoalStore.update
  *  (event-logged, revertable from the activity timeline); rejecting discards it. Mirrors AgentUpdateProposalsCard. */
-function GoalUpdateProposalsCard({ goalId, members, onResolved }: { goalId: string; members: Member[]; onResolved: () => void }) {
+function GoalUpdateProposalsCard({ goalId, metric, members, onResolved }: { goalId: string; metric?: GoalMetric; members: Member[]; onResolved: () => void }) {
   const [props, setProps] = useState<GoalUpdateProposal[] | null>(null)
   const [busy, setBusy] = useState('')
   const [hint, setHint] = useState('')
@@ -10639,7 +10675,7 @@ function GoalUpdateProposalsCard({ goalId, members, onResolved }: { goalId: stri
     if (f.target !== undefined) parts.push(f.target ? `target → "${f.target}"` : 'clear target')
     if (f.labels !== undefined) parts.push('labels')
     if (f.dueAt !== undefined) parts.push(f.dueAt == null ? 'clear due date' : 'due date')
-    return parts.join(' · ') || 'no fields'
+    return parts.join(' · ') || (f.metric ? '' : 'no fields')
   }
   return (
     <div className="space-y-2 rounded-md border border-indigo-400/50 bg-indigo-500/10 p-3">
@@ -10654,7 +10690,8 @@ function GoalUpdateProposalsCard({ goalId, members, onResolved }: { goalId: stri
             <span>· {new Date(pr.createdAt).toLocaleString()}</span>
           </div>
           {pr.rationale && <div className="text-sm">{pr.rationale}</div>}
-          <div className="text-xs"><span className="text-muted-foreground">Change: </span><span className="font-mono">{describe(pr.fields)}</span></div>
+          {describe(pr.fields) && <div className="text-xs"><span className="text-muted-foreground">Change: </span><span className="font-mono">{describe(pr.fields)}</span></div>}
+          {pr.fields.metric && <MetricDiff from={metric} to={pr.fields.metric} />}
           {pr.note && <div className="text-xs text-muted-foreground">Note: {pr.note}</div>}
           <div className="flex items-center gap-2 pt-0.5">
             <Button size="sm" className="h-7" disabled={!!busy} onClick={() => act(pr.id, true)}>Approve & apply</Button>
@@ -10852,7 +10889,7 @@ const BET_CLOSE: { state: BetState; label: string; icon: LucideIcon; variant: 'd
  * readings would be a confident drawing of something nobody measured (docs/bets-plan.md §3 — the number
  * is the server's, and inventing one in SVG is the same sin as letting an agent grade itself).
  */
-function GoalChart({ metric, readings, bets }: { metric: GoalMetric; readings: GoalReading[]; bets: Bet[] }) {
+function GoalChart({ metric, readings, bets, redefined = [] }: { metric: GoalMetric; readings: GoalReading[]; bets: Bet[]; /** When the metric's definition changed (epoch ms). */ redefined?: number[] }) {
   const [hover, setHover] = useState<number | null>(null)
   const pts = [...readings].filter((r) => Number.isFinite(r.value)).sort((a, b) => a.at - b.at)
   // Bets with a real window; the rail is ordered oldest-first so its numbering reads with the timeline.
@@ -10910,6 +10947,14 @@ function GoalChart({ metric, readings, bets }: { metric: GoalMetric; readings: G
             <text x={L + 4} y={Y(target) - 5} className="fill-amber-600 text-[9px]">target {target}{unit}</text>
           </>
         )}
+        {/* Where the metric was redefined: readings either side may not be comparable. */}
+        {redefined.filter((t) => t > x0 && t < x1).map((t) => (
+          <g key={t}>
+            <title>{`Metric changed ${day(t)}`}</title>
+            <line x1={X(t)} x2={X(t)} y1={T} y2={H - B} className="stroke-indigo-500/60" strokeWidth={1} strokeDasharray="2 3" />
+            <text x={X(t) > W - R - 80 ? X(t) - 4 : X(t) + 4} y={T + 8} textAnchor={X(t) > W - R - 80 ? 'end' : 'start'} className="fill-indigo-600 text-[9px]">metric changed</text>
+          </g>
+        ))}
         <path d={area} className="fill-emerald-500/10" />
         <path d={line} fill="none" className="stroke-emerald-500" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         {pts.map((p, i) => <circle key={p.id ?? i} cx={X(p.at)} cy={Y(p.value)} r={hover === i ? 4 : 2} className="fill-emerald-500" />)}
@@ -10974,7 +11019,7 @@ function GoalChart({ metric, readings, bets }: { metric: GoalMetric; readings: G
  *  `observedLift` are the server's arithmetic — displayed, never offered as an input. The half a human owns
  *  is the decision and the lesson, and a terminal state without a lesson is refused server-side, so the
  *  error that comes back is shown verbatim rather than guessed at here. */
-function BetsBoard({ goalId, metric, readings, onCount }: { goalId: string; metric?: GoalMetric; readings?: GoalReading[]; onCount?: (n: number) => void }) {
+function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: string; metric?: GoalMetric; readings?: GoalReading[]; redefined?: number[]; onCount?: (n: number) => void }) {
   const [bets, setBets] = useState<(Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [canEdit, setCanEdit] = useState(false)
@@ -11137,7 +11182,7 @@ function BetsBoard({ goalId, metric, readings, onCount }: { goalId: string; metr
   if (bets.length === 0) {
     return (
       <div className="space-y-3">
-        {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={[]} />}
+        {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={[]} redefined={redefined} />}
         <div className="rounded-md border border-dashed p-3">
           <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Bets</div>
           <p className="mt-1 text-xs text-muted-foreground">No bets have been opened on this goal yet.</p>
@@ -11152,7 +11197,7 @@ function BetsBoard({ goalId, metric, readings, onCount }: { goalId: string; metr
     // its OWN width it is one stacked column here and in the phone layout, and a real four-lane board the
     // moment it is given the room.
     <div className="@container space-y-3">
-      {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={bets} />}
+      {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={bets} redefined={redefined} />}
       <div className="rounded-md border p-3">
       <div className="flex items-baseline justify-between gap-2">
         <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Bets</div>
@@ -11217,33 +11262,49 @@ function BetsBoard({ goalId, metric, readings, onCount }: { goalId: string; metr
  *
  *  A goal with no metric shows the one control that matters (name the number), because "this goal has no
  *  metric" is itself the finding most goals here would report. */
-function GoalMetricPanel({ goal, status, readings, isAdmin, onChanged }: {
-  goal: Goal; status: GoalMetricStatus | null; readings: GoalReading[]; isAdmin: boolean; onChanged: () => void
+function GoalMetricPanel({ goal, status, readings, isAdmin, nameOf, editing, setEditing, onChanged }: {
+  goal: Goal; status: GoalMetricStatus | null; readings: GoalReading[]; isAdmin: boolean; nameOf: (id?: string) => string
+  /** Owned by the page: activating a goal approves its metric AS SAVED, so the page has to know when
+   *  there are unsaved edits here. */
+  editing: boolean; setEditing: (v: boolean) => void; onChanged: () => void
 }) {
-  const [editing, setEditing] = useState(false)
   const [name, setName] = useState(goal.metric?.name ?? '')
   const [unit, setUnit] = useState(goal.metric?.unit ?? '')
   const [target, setTarget] = useState(goal.metric?.target != null ? String(goal.metric.target) : '')
   const [baseline, setBaseline] = useState(goal.metric?.baseline != null ? String(goal.metric.baseline) : '')
   const [direction, setDirection] = useState<'up' | 'down'>(goal.metric?.direction ?? 'up')
   const [everyDays, setEveryDays] = useState(String(goal.metric?.everyDays ?? 14))
+  const [baselineOn, setBaselineOn] = useState(toDateInput(goal.metric?.baselineAt))
+  const [source, setSource] = useState(goal.metric?.source ?? '')
   const [value, setValue] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [hint, setHint] = useState('')
+  useEffect(() => { setValue(''); setNote(''); setHint('') }, [goal.id])
+  // Fill the form each time it OPENS, not when the goal loads: an approved correction or another admin's
+  // edit in between would otherwise be overwritten by the values this page first saw.
   useEffect(() => {
-    setEditing(false); setValue(''); setNote(''); setHint('')
+    if (!editing) return
+    setHint('')
     setName(goal.metric?.name ?? ''); setUnit(goal.metric?.unit ?? '')
     setTarget(goal.metric?.target != null ? String(goal.metric.target) : '')
     setBaseline(goal.metric?.baseline != null ? String(goal.metric.baseline) : '')
     setDirection(goal.metric?.direction ?? 'up'); setEveryDays(String(goal.metric?.everyDays ?? 14))
-  }, [goal.id, goal.metric?.name])
+    setBaselineOn(toDateInput(goal.metric?.baselineAt)); setSource(goal.metric?.source ?? '')
+  }, [goal.id, editing]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const num = (v: string) => (v.trim() === '' ? undefined : Number(v))
+  const num = (v: string) => (v.trim() === '' ? null : Number(v))
   const save = async () => {
     if (!name.trim()) return setHint('Name the number first.')
+    for (const [label, v] of [['Baseline', baseline], ['Target', target], ['Days', everyDays]]) if (Number.isNaN(num(v))) return setHint(`${label} has to be a number.`)
+    // An untouched date goes back as the exact time it came with, so saving another field doesn't read as
+    // a new baseline (which would take over its authorship).
+    const at = !baselineOn || num(baseline) == null ? null
+      : baselineOn === toDateInput(goal.metric?.baselineAt) ? goal.metric!.baselineAt!
+      : Math.min(Date.now(), new Date(baselineOn + 'T12:00:00').getTime())
+    if (at != null && baselineOn > toDateInput(Date.now())) return setHint('The baseline date cannot be in the future.')
     setBusy(true); setHint('')
-    const r = await api.patchGoal(goal.id, { metric: { name: name.trim(), unit: unit.trim() || undefined, target: num(target), baseline: num(baseline), direction, everyDays: num(everyDays) } })
+    const r = await api.patchGoal(goal.id, { metric: { name: name.trim(), unit: unit.trim(), target: num(target), baseline: num(baseline), baselineAt: at, direction, everyDays: num(everyDays), source: source.trim() } })
     setBusy(false)
     if (!r.ok) return setHint(r.error || 'could not save the metric')
     setEditing(false); onChanged()
@@ -11274,7 +11335,36 @@ function GoalMetricPanel({ goal, status, readings, isAdmin, onChanged }: {
           No number yet — this goal can only be judged on whether work happened, not whether it worked.
         </p>
         {isAdmin && !editing && <Button size="sm" variant="outline" className="mt-2 h-7 text-xs" onClick={() => setEditing(true)}>Set the metric</Button>}
-        {editing && <MetricForm {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: false }} />}
+        {editing && <MetricForm {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, baselineOn, setBaselineOn, source, setSource, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: false }} />}
+      </div>
+    )
+  }
+
+  // A draft's metric is a suggestion: nothing can be recorded against it, so there is no number to show,
+  // only the definition the reviewer is about to approve.
+  if (goal.status === 'draft') {
+    const m = goal.metric
+    const facts: [string, string][] = [
+      ['Baseline', m.baseline != null ? `${fmt(m.baseline)}${unitOf}${m.baselineAt ? ` on ${new Date(m.baselineAt).toLocaleDateString()}` : ''}` : 'not set'],
+      ['Target', m.target != null ? `${fmt(m.target)}${unitOf}` : 'not set'],
+      ['Better when', m.direction === 'down' ? 'lower' : 'higher'],
+      ['Measured', `every ${m.everyDays} days`],
+      ...(m.source ? [['Source', m.source] as [string, string]] : []),
+    ]
+    return (
+      <div className="rounded-md border border-indigo-400/50 bg-indigo-500/5 p-3">
+        <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Proposed metric</div>
+        {!editing && <>
+          <div className="mt-1 text-sm font-medium">{m.name}</div>
+          <dl className="mt-1.5 space-y-0.5 text-xs">
+            {facts.map(([k, val]) => <div key={k} className="flex gap-2"><dt className="w-20 shrink-0 text-muted-foreground">{k}</dt><dd className="min-w-0 break-words">{val}</dd></div>)}
+          </dl>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Activating the goal approves this metric{m.baseline != null && m.baselineAt ? ` and records the baseline as its first reading, by ${nameOf(m.baselineBy)}` : ''}.
+          </p>
+          {isAdmin && <Button size="sm" variant="outline" className="mt-2 h-7 text-xs" onClick={() => setEditing(true)}>Edit metric</Button>}
+        </>}
+        {editing && <MetricForm {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, baselineOn, setBaselineOn, source, setSource, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: true }} />}
       </div>
     )
   }
@@ -11318,6 +11408,7 @@ function GoalMetricPanel({ goal, status, readings, isAdmin, onChanged }: {
           Last measured {status.staleDays === 0 ? 'today' : `${status.staleDays}d ago`} by {status.latest.source.startsWith('agent:') ? status.latest.source : 'a person'} · {status.readings} reading{status.readings === 1 ? '' : 's'} · expected every {goal.metric.everyDays}d
         </div>
       )}
+      {goal.metric.source && <div className="mt-1 break-words text-[11px] text-muted-foreground">Source: {goal.metric.source}</div>}
 
       {isAdmin && !editing && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -11327,7 +11418,7 @@ function GoalMetricPanel({ goal, status, readings, isAdmin, onChanged }: {
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setEditing(true)}>Edit</Button>
         </div>
       )}
-      {editing && <MetricForm {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: true }} />}
+      {editing && <MetricForm {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, baselineOn, setBaselineOn, source, setSource, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: true }} />}
       {hint && !editing && <div className="mt-2 text-[11px] text-destructive">{hint}</div>}
     </div>
   )
@@ -11339,6 +11430,8 @@ function MetricForm(p: {
   unit: string; setUnit: (v: string) => void
   target: string; setTarget: (v: string) => void
   baseline: string; setBaseline: (v: string) => void
+  baselineOn: string; setBaselineOn: (v: string) => void
+  source: string; setSource: (v: string) => void
   direction: 'up' | 'down'; setDirection: (v: 'up' | 'down') => void
   everyDays: string; setEveryDays: (v: string) => void
   busy: boolean; save: () => void; clear: () => void; cancel: () => void; hint: string; existing: boolean
@@ -11347,10 +11440,15 @@ function MetricForm(p: {
     <div className="mt-2 flex flex-col gap-1.5">
       <Input value={p.name} onChange={(e) => p.setName(e.target.value)} placeholder="what is measured, e.g. organic sessions / mo" className="h-7 text-xs" />
       <div className="flex gap-1.5">
-        <Input value={p.baseline} onChange={(e) => p.setBaseline(e.target.value)} placeholder="baseline" inputMode="decimal" className="h-7 text-xs" />
-        <Input value={p.target} onChange={(e) => p.setTarget(e.target.value)} placeholder="target" inputMode="decimal" className="h-7 text-xs" />
-        <Input value={p.unit} onChange={(e) => p.setUnit(e.target.value)} placeholder="unit" className="h-7 w-16 text-xs" />
+        <Input value={p.baseline} onChange={(e) => p.setBaseline(e.target.value)} placeholder="baseline" title="Baseline" inputMode="decimal" className="h-7 text-xs" />
+        <Input value={p.target} onChange={(e) => p.setTarget(e.target.value)} placeholder="target" title="Target" inputMode="decimal" className="h-7 text-xs" />
       </div>
+      <Input value={p.unit} onChange={(e) => p.setUnit(e.target.value)} placeholder="unit, e.g. clicks per day" className="h-7 text-xs" />
+      <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground" title="A dated baseline is recorded as the metric's first reading once the goal is active.">
+        <span className="shrink-0">Baseline measured on</span>
+        <Input type="date" value={p.baselineOn} max={toDateInput(Date.now())} disabled={!p.baseline.trim()} onChange={(e) => p.setBaselineOn(e.target.value)} className="h-7 text-xs" />
+      </label>
+      <Input value={p.source} onChange={(e) => p.setSource(e.target.value)} placeholder="source, e.g. Search Console, non-brand queries" className="h-7 text-xs" />
       <div className="flex gap-1.5">
         <Select value={p.direction} onValueChange={(v) => p.setDirection(v === 'down' ? 'down' : 'up')}>
           <SelectTrigger className="h-7 flex-1 text-xs"><SelectValue /></SelectTrigger>
@@ -11425,6 +11523,8 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   const [eTitle, setETitle] = useState('')
   const [eBody, setEBody] = useState('')
   const [confirmDel, setConfirmDel] = useState(false)
+  const [metricEditing, setMetricEditing] = useState(false)
+  const [confirmActivate, setConfirmActivate] = useState(false) // activating with no metric asks once
   const [planNote, setPlanNote] = useState('') // inline confirmation for "Plan this goal"
   const [planSession, setPlanSession] = useState('') // the strategist session id, so the user can jump to it
   // Pre-plan steering step — the user shapes the plan (guidance + a task cap) before the strategist runs.
@@ -11473,7 +11573,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     if (editing) return // don't overwrite an in-progress edit on a background refresh
     api.goal(selId).then((r) => { if (r.goal) setDetail({ goal: r.goal, events: r.events ?? [], tasks: r.tasks ?? [], runs: r.runs ?? {}, progress: r.progress, chat: r.chat ?? null, metricStatus: r.metricStatus ?? null, readings: r.readings ?? [] }) })
   }, [selId, goals, editing])
-  useEffect(() => { setEditing(false); setConfirmDel(false); setPlanNote(''); setPlanSession(''); setShowPlan(false); setPlanGuidance(''); setPlanMax(''); setPlanAuto(false); setSigningOff(false); setOutcome(''); setRunHint(''); setConfirmRunAll(false) }, [selId]) // fresh drawer per selection
+  useEffect(() => { setEditing(false); setMetricEditing(false); setConfirmActivate(false); setHint(''); setConfirmDel(false); setPlanNote(''); setPlanSession(''); setShowPlan(false); setPlanGuidance(''); setPlanMax(''); setPlanAuto(false); setSigningOff(false); setOutcome(''); setRunHint(''); setConfirmRunAll(false) }, [selId]) // fresh drawer per selection
 
   const visible = goals ?? []
   // Goals finished in fact but still open — the banner's subject. Derived from the list in view (the
@@ -11489,6 +11589,15 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     load()
   }
   const patch = async (id: string, b: Parameters<typeof api.patchGoal>[1]) => { setBusy(true); await api.patchGoal(id, b); await load(); await refreshDetail(id); setBusy(false) }
+  /** Every status change from the rail. Activating is the one that approves something, the metric, so it
+   *  stops for unsaved metric edits and asks once when there is no metric at all. */
+  const setStatus = (g: Goal, status: GoalStatus) => {
+    setHint(''); setConfirmActivate(false)
+    if (status === g.status) return
+    if (status === 'active' && metricEditing) return setHint('Save or cancel your metric edits first. Activating approves the metric as saved.')
+    if (status === 'active' && !g.metric) return setConfirmActivate(true)
+    void patch(g.id, { status })
+  }
   const remove = async (id: string) => { setBusy(true); await api.deleteGoal(id); closeGoal(); setConfirmDel(false); await load(); setBusy(false) }
   // Kick off the strategist agent to draft a plan of tasks under this goal. Files a reviewable
   // plan (no dispatch) — refresh the detail shortly after so newly-filed tasks show up.
@@ -11525,7 +11634,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     await load()
     await refreshDetail(detail.goal.id)
   }
-  const refreshDetail = async (id: string) => { const r = await api.goal(id); if (r.goal) setDetail({ goal: r.goal, events: r.events ?? [], tasks: r.tasks ?? [], runs: r.runs ?? {}, progress: r.progress, chat: r.chat ?? null }) }
+  const refreshDetail = async (id: string) => { const r = await api.goal(id); if (r.goal) setDetail({ goal: r.goal, events: r.events ?? [], tasks: r.tasks ?? [], runs: r.runs ?? {}, progress: r.progress, chat: r.chat ?? null, metricStatus: r.metricStatus ?? null, readings: r.readings ?? [] }) }
 
   // ── running the work, from the goal ──────────────────────────────────────────
   // Dispatch a linked task without leaving the goal. The row is only offered a Run button when the SERVER
@@ -11628,17 +11737,26 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
    *  progress) plus the destructive action, mirroring the task room's sidebar. */
   const goalSidebar = () => detail && (
     <div className="space-y-3.5">
-      {isAdmin && <GoalUpdateProposalsCard goalId={detail.goal.id} members={members} onResolved={() => { load(); refreshDetail(detail.goal.id) }} />}
+      {isAdmin && <GoalUpdateProposalsCard goalId={detail.goal.id} metric={detail.goal.metric} members={members} onResolved={() => { load(); refreshDetail(detail.goal.id) }} />}
       {signOffBox()}
       {workDoneNote()}
       <Field label="Status">
         {isAdmin ? (
-          <Select value={detail.goal.status} onValueChange={(v) => v && patch(detail.goal.id, { status: v as GoalStatus })}>
+          <Select value={detail.goal.status} onValueChange={(v) => v && setStatus(detail.goal, v as GoalStatus)}>
             <SelectTrigger className="h-8 w-full min-w-0"><SelectValue /></SelectTrigger>
             <SelectContent>{GOAL_STATUSES.map((s) => <SelectItem key={s.status} value={s.status}>{s.label}</SelectItem>)}</SelectContent>
           </Select>
         ) : <div className={`h-8 text-sm capitalize ${goalStatusTone(detail.goal.status)}`}>{detail.goal.status}</div>}
       </Field>
+      {isAdmin && confirmActivate && !detail.goal.metric && !metricEditing && (
+        <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-[13px]">
+          <div>Nothing can be measured on this goal yet. Add a metric?</div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" className="h-7" onClick={() => { setConfirmActivate(false); setMetricEditing(true) }}>Add a metric</Button>
+            <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => { setConfirmActivate(false); void patch(detail.goal.id, { status: 'active' }) }}>Activate without one</Button>
+          </div>
+        </div>
+      )}
       <Field label="Owner">
         {isAdmin ? (
           <Select value={detail.goal.owner || 'none'} onValueChange={(v) => patch(detail.goal.id, { owner: !v || v === 'none' ? null : v })}>
@@ -11665,11 +11783,14 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
         status={detail.metricStatus ?? null}
         readings={detail.readings ?? []}
         isAdmin={isAdmin}
+        nameOf={nameOf}
+        editing={metricEditing}
+        setEditing={setMetricEditing}
         onChanged={() => api.goal(detail.goal.id).then((r) => { if (r.goal) setDetail({ goal: r.goal, events: r.events ?? [], tasks: r.tasks ?? [], runs: r.runs ?? {}, progress: r.progress, chat: r.chat ?? null, metricStatus: r.metricStatus ?? null, readings: r.readings ?? [] }) })}
       />
       {detail.progress && detail.progress.total > 0 && (
         <div>
-          <div className="mb-1 text-[11px] uppercase tracking-wider text-muted-foreground">Progress</div>
+          <div className="mb-1 text-[11px] uppercase tracking-wider text-muted-foreground">Linked work</div>
           <GoalProgressBar p={detail.progress} />
         </div>
       )}
@@ -11696,7 +11817,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Linked tasks{detail.tasks.length ? ` · ${detail.tasks.length}` : ''}</span>
         <div className="flex items-center gap-2">
-          {detail.progress && detail.progress.total > 0 && <span className="text-[11px] text-muted-foreground">{detail.progress.percent}% · {detail.progress.done}/{detail.progress.total} done</span>}
+          {detail.progress && detail.progress.total > 0 && <span className="text-[11px] text-muted-foreground">{goalTaskCount(detail.progress)}</span>}
           {/* Start the whole ready front of the plan. Two-step by design: each task is a paid session, so
               the count is named before anything fires (the fleet's worst cost surprises came from fan-outs
               nobody counted first). */}
@@ -11944,7 +12065,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
                 </div>
                 <div className="min-h-0 flex-1 overflow-hidden">
                   {roomTab === 'tasks' && tasksTab()}
-                  {roomTab === 'bets' && <div className="h-full overflow-y-auto p-4"><BetsBoard key={g.id} goalId={g.id} metric={g.metric} readings={detail.readings} onCount={setBetCount} /></div>}
+                  {roomTab === 'bets' && <div className="h-full overflow-y-auto p-4"><BetsBoard key={g.id} goalId={g.id} metric={g.metric} readings={detail.readings} redefined={detail.events.filter((e) => e.kind === 'metric' && e.body?.startsWith('changed')).map((e) => e.createdAt)} onCount={setBetCount} /></div>}
                   {roomTab === 'chat' && (isAdmin
                     ? <GoalChat goalId={g.id} chat={detail.chat} onChanged={() => { void refreshDetail(g.id); void load() }} nav={nav} />
                     : <div className="p-4 text-sm text-muted-foreground">Owner or admin required.</div>)}
@@ -11980,7 +12101,9 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
           {done ? <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium normal-case text-emerald-700 dark:text-emerald-400" title="Every task under this goal is done — close it out or plan what's missing"><Check className="h-3 w-3" />Ready to close</span> : g.status}
         </td>
         <td className="px-3 py-2 text-xs text-muted-foreground">{g.target || '—'}</td>
-        <td className="px-3 py-2">{p?.total ? <GoalProgressBar p={p} className="w-28" /> : <span className="text-xs text-muted-foreground">{unplanned ? 'No work planned' : '—'}</span>}</td>
+        <td className="px-3 py-2">
+          {metrics[g.id] && <div className="mb-1 text-xs tabular-nums" title={metrics[g.id].metric.name}>{goalMetricCount(metrics[g.id])}{metrics[g.id].metric.unit && <span className="text-muted-foreground"> {metrics[g.id].metric.unit}</span>}</div>}
+          {p?.total ? <GoalProgressBar p={p} className="w-28" /> : <span className="text-xs text-muted-foreground">{unplanned ? 'No work planned' : '—'}</span>}</td>
         <td className="px-3 py-2 text-muted-foreground">{g.owner ? ownerChip(g.owner) : '—'}</td>
         <td className="px-3 py-2 text-xs">{dm ? <span className={dm.overdue ? 'text-red-600' : dm.soon ? 'text-amber-600' : 'text-muted-foreground'}>{dm.label}</span> : <span className="text-muted-foreground">—</span>}</td>
         <td className="px-3 py-2 text-xs text-muted-foreground">{new Date(g.updatedAt).toLocaleDateString()}</td>
