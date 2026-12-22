@@ -523,7 +523,9 @@ Key modules:
   per goal and only when the verdict CHANGES (guard = the `goal.reviewed` audit event). The response is
   the existing Plan button — `metricBrief` puts the verdict in the strategist's prompt in words, so a
   flat goal is told to try a DIFFERENT approach rather than file more of the same. Agents report the
-  number; the metric, its target and the goal's status stay human-owned. Automations: `automation_list`/`automation_get` (find + read any automation, credential-free) feed `automation_propose({ editOf })` — field edits, or `action: pause|resume|delete` — all propose-don't-apply on one `automation.proposed` card. Workflows: `workflow_propose` — 1–6 automations that make up one ongoing FUNCTION, on ONE
+  number; the metric, its target and the goal's status stay human-owned. Agents may SUGGEST a metric
+  (`goal_propose`/`goal_update({ metric })`): it always waits for a human, whatever the maturity, a draft goal
+  refuses readings, and activation files the dated baseline as reading one (`GoalStore.recordBaseline`). Automations: `automation_list`/`automation_get` (find + read any automation, credential-free) feed `automation_propose({ editOf })` — field edits, or `action: pause|resume|delete` — all propose-don't-apply on one `automation.proposed` card. Workflows: `workflow_propose` — 1–6 automations that make up one ongoing FUNCTION, on ONE
   `automation.proposed` card approved as a unit (all-or-nothing: a part `Automations.add` rejects rolls
   the earlier ones back). Shares the validator/card/queue-cap/routes with the one-part
   `automation_propose`; proposes TRIGGERS only — the judgment stays in each part's `task` prompt, so a

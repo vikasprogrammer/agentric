@@ -14,6 +14,7 @@
  */
 import { newId } from '../id';
 import { Db } from './db';
+import { DEFAULT_EVERY_DAYS, describeMetric, metricChanges, metricOf } from './goal-metric';
 import { Goal, GoalCreateInput, GoalEvent, GoalEventTask, GoalMetric, GoalMetricStatus, GoalProgress, GoalQuery, GoalReading, GoalStatus, GoalUpdateInput, TaskStatus } from '../types';
 
 /** How close a task NOTE has to sit to a status transition to be read as that transition's reason.
@@ -27,25 +28,23 @@ import { Goal, GoalCreateInput, GoalEvent, GoalEventTask, GoalMetric, GoalMetric
  *  the transition" are the same row anyway. */
 const NOTE_WINDOW_MS = 2_000;
 
-/** How often a reading is expected when the metric doesn't say. */
-export const DEFAULT_EVERY_DAYS = 14;
 /** Readings needed before a movement verdict is allowed — a sample, not a single data point. */
 export const MIN_READINGS = 3;
 /** Movement smaller than this share of the distance to target reads as no movement. Real metrics wobble;
  *  exact equality would never fire and a 1-unit threshold would fire on noise. */
 export const FLAT_BAND = 0.05;
 
-/** The six metric columns in schema order, for INSERT/UPDATE. Absent metric → all NULL. */
-function metricColumns(m?: Partial<GoalMetric> & { name?: string }): [string | null, string | null, number | null, number | null, string | null, number | null] {
-  const name = m?.name?.trim();
-  if (!name) return [null, null, null, null, null, null];
+/** The metric columns, in the order {@link metricColumns} fills them. */
+const METRIC_COLUMNS = [
+  'metric', 'metric_unit', 'metric_target', 'metric_baseline', 'metric_direction', 'metric_every_days',
+  'metric_source', 'metric_baseline_at', 'metric_baseline_by',
+];
+/** Absent metric → all NULL. */
+function metricColumns(m?: GoalMetric): (string | number | null)[] {
+  if (!m) return METRIC_COLUMNS.map(() => null);
   return [
-    name,
-    m?.unit?.trim() || null,
-    Number.isFinite(m?.target as number) ? (m!.target as number) : null,
-    Number.isFinite(m?.baseline as number) ? (m!.baseline as number) : null,
-    m?.direction === 'down' ? 'down' : 'up',
-    Number.isFinite(m?.everyDays as number) && (m!.everyDays as number) > 0 ? Math.round(m!.everyDays as number) : DEFAULT_EVERY_DAYS,
+    m.name, m.unit ?? null, m.target ?? null, m.baseline ?? null, m.direction, m.everyDays,
+    m.source ?? null, m.baselineAt ?? null, m.baselineBy ?? null,
   ];
 }
 
@@ -60,6 +59,7 @@ interface GoalRow {
   due_at: number | null; created_by: string; created_at: number; updated_at: number; updated_by: string;
   metric: string | null; metric_unit: string | null; metric_target: number | null;
   metric_baseline: number | null; metric_direction: string | null; metric_every_days: number | null;
+  metric_source: string | null; metric_baseline_at: number | null; metric_baseline_by: string | null;
   rank?: number;
 }
 interface ReadingRow {
@@ -126,20 +126,22 @@ export class GoalStore {
     const id = newId('goal');
     const labels = input.labels ?? [];
     const status: GoalStatus = input.status && STATUSES.includes(input.status) ? input.status : 'active';
+    const metric = input.metric?.name.trim() ? metricOf({ ...input.metric, baselineBy: input.metric.baselineBy ?? input.createdBy }) : undefined;
     this.db
       .prepare(`INSERT INTO goals
         (id, tenant, title, body, status, target, owner, parent_id, labels, due_at,
          created_by, created_at, updated_at, updated_by,
-         metric, metric_unit, metric_target, metric_baseline, metric_direction, metric_every_days)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         ${METRIC_COLUMNS.join(', ')})
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${METRIC_COLUMNS.map(() => '?').join(', ')})`)
       .run(
         id, input.tenant, input.title.trim() || 'Untitled goal', input.body ?? '', status,
         input.target ?? null, input.owner ?? null, input.parentId ?? null, JSON.stringify(labels),
         input.dueAt ?? null, input.createdBy, now, now, input.createdBy,
-        ...metricColumns(input.metric),
+        ...metricColumns(metric),
       );
     this.addEvent(id, 'status', `→${status}`, input.createdBy);
     if (input.parentId && this.get(input.parentId)) this.addEvent(input.parentId, 'link', `goal:${id}`, input.createdBy);
+    this.recordBaseline(id, input.createdBy);
     const goal = this.get(id)!;
     this.notify({ goal, kind: status === 'draft' ? 'proposed' : 'created', by: input.createdBy });
     return goal;
@@ -354,9 +356,22 @@ export class GoalStore {
       sets.push('parent_id = ?'); vals.push(input.parentId ?? null); edited = true;
     }
     if (input.metric !== undefined) {
-      const cols = metricColumns(input.metric ?? undefined);
-      sets.push('metric = ?', 'metric_unit = ?', 'metric_target = ?', 'metric_baseline = ?', 'metric_direction = ?', 'metric_every_days = ?');
-      vals.push(...cols); edited = true;
+      let next: GoalMetric | undefined;
+      if (input.metric?.name.trim()) {
+        next = metricOf(input.metric);
+        // The baseline keeps its author until someone actually changes it: a human who only corrects the
+        // target of an agent's proposal has not vouched for the agent's number.
+        const same = g.metric?.baseline === next.baseline && g.metric?.baselineAt === next.baselineAt;
+        if (next.baseline !== undefined) next.baselineBy = same ? g.metric?.baselineBy : (input.metric.baselineBy ?? input.by);
+      }
+      const changes = next ? metricChanges(g.metric, next) : [];
+      if (changes.length || (!next && g.metric)) {
+        sets.push(...METRIC_COLUMNS.map((c) => `${c} = ?`));
+        vals.push(...metricColumns(next));
+        // Its own event, not a bare "edited": readings on either side of a redefinition may not be
+        // comparable, and this is the only record of where the line falls.
+        this.addEvent(id, 'metric', !next ? 'removed' : g.metric ? `changed: ${changes.join(', ')}` : `set: ${describeMetric(next)}`, input.by);
+      }
     }
     if (input.labels !== undefined) { sets.push('labels = ?'); vals.push(JSON.stringify(input.labels)); edited = true; }
     if (input.dueAt !== undefined && (input.dueAt ?? null) !== (g.dueAt ?? null)) {
@@ -376,6 +391,7 @@ export class GoalStore {
     sets.push('updated_at = ?'); vals.push(now);
     sets.push('updated_by = ?'); vals.push(input.by);
     this.db.prepare(`UPDATE goals SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    this.recordBaseline(id, input.by);
     const goal = this.get(id)!;
     if (statusChange) this.notify({ goal, kind: 'status', by: input.by, detail: statusChange });
     return goal;
@@ -458,6 +474,21 @@ export class GoalStore {
     this.addEvent(goalId, 'comment', `measured ${formatValue(value)}${unit}${opts.note?.trim() ? ` — ${opts.note.trim()}` : ''}`, source);
     const row = this.db.prepare('SELECT * FROM goal_readings WHERE id = ?').get<ReadingRow>(id);
     return row ? toReading(row) : undefined;
+  }
+
+  /**
+   * File a dated baseline as the metric's first reading, so progress is measured from where the number
+   * actually stood instead of from whenever somebody next looked. Runs after every create/update, which is
+   * what makes it cover each way a goal becomes active (console, approved proposal) without any of them
+   * knowing about it. Only on an ACTIVE goal, because a draft's metric is still a suggestion, and only into
+   * an empty record: once readings exist, a changed baseline must not insert itself into the history.
+   */
+  private recordBaseline(goalId: string, by: string): void {
+    const g = this.get(goalId);
+    const m = g?.metric;
+    if (g?.status !== 'active' || m?.baseline === undefined || m.baselineAt === undefined) return;
+    if (this.readings(goalId, 1).length) return;
+    this.addReading(goalId, m.baseline, m.baselineBy ?? by, { at: m.baselineAt, note: `baseline${m.source ? ` (${m.source})` : ''}` });
   }
 
   /** Readings for a goal, newest first. */
@@ -563,6 +594,9 @@ function toMetric(r: GoalRow): GoalMetric | undefined {
     baseline: r.metric_baseline ?? undefined,
     direction: r.metric_direction === 'down' ? 'down' : 'up',
     everyDays: r.metric_every_days ?? DEFAULT_EVERY_DAYS,
+    source: r.metric_source ?? undefined,
+    baselineAt: r.metric_baseline_at ?? undefined,
+    baselineBy: r.metric_baseline_by ?? undefined,
   };
 }
 

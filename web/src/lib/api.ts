@@ -928,9 +928,15 @@ export interface GoalMetric {
   unit?: string
   target?: number
   baseline?: number
+  /** When the baseline was true. A dated baseline becomes the first reading once the goal is active. */
+  baselineAt?: number
+  baselineBy?: string
   direction: 'up' | 'down'
   everyDays: number
+  source?: string
 }
+/** What the console sends: null clears a field, an omitted one keeps its value. */
+export type GoalMetricInput = { name: string; unit?: string; target?: number | null; baseline?: number | null; baselineAt?: number | null; direction?: 'up' | 'down'; everyDays?: number | null; source?: string }
 /** One measured value. Append-only — a wrong reading is corrected by taking another. */
 export interface GoalReading {
   id: string
@@ -975,7 +981,7 @@ export interface GoalEvent {
   goalId: string
   /** `ready` = all linked work finished. `task` = a milestone on a task under this goal, derived server-side
    *  from the task's own events (see GoalStore.timeline) — the work IS most of a goal's activity. */
-  kind: 'status' | 'comment' | 'edit' | 'link' | 'ready' | 'task'
+  kind: 'status' | 'comment' | 'edit' | 'metric' | 'link' | 'ready' | 'task'
   body?: string
   author: string
   createdAt: number
@@ -1291,7 +1297,7 @@ export interface GoalUpdateProposal {
   id: string
   agent: string          // the proposing agent
   goalId: string         // the goal to be edited
-  fields: { status?: GoalStatus; title?: string; body?: string; target?: string | null; labels?: string[]; dueAt?: number | null }
+  fields: { status?: GoalStatus; title?: string; body?: string; target?: string | null; metric?: { [K in keyof GoalMetric]?: GoalMetric[K] | null }; labels?: string[]; dueAt?: number | null }
   note?: string
   rationale?: string
   preview?: string
@@ -2470,7 +2476,7 @@ export const api = {
   goalChat: (id: string, message: string, fresh = false) =>
     call<{ ok: boolean; sessionId?: string; started?: boolean; status?: 'busy'; error?: string }>('POST', `/api/goals/${id}/chat`, { message, fresh }),
   addGoal: (b: AddGoalReq) => call<{ ok: boolean; goal?: Goal; error?: string }>('POST', '/api/goals', b),
-  patchGoal: (id: string, b: { title?: string; body?: string; status?: GoalStatus; target?: string | null; metric?: Partial<GoalMetric> | null; owner?: string | null; parentId?: string | null; labels?: string[]; dueAt?: number | null; note?: string }) => call<{ ok: boolean; goal?: Goal; error?: string }>('PATCH', `/api/goals/${id}`, b),
+  patchGoal: (id: string, b: { title?: string; body?: string; status?: GoalStatus; target?: string | null; metric?: GoalMetricInput | null; owner?: string | null; parentId?: string | null; labels?: string[]; dueAt?: number | null; note?: string }) => call<{ ok: boolean; goal?: Goal; error?: string }>('PATCH', `/api/goals/${id}`, b),
   commentGoal: (id: string, body: string) => call<{ ok: boolean; goal?: Goal; error?: string }>('POST', `/api/goals/${id}/comment`, { body }),
   deleteGoal: (id: string) => call<{ ok: boolean; error?: string }>('DELETE', `/api/goals/${id}`),
   planGoal: (id: string, steer?: { guidance?: string; maxTasks?: number; autoDispatch?: boolean }) => call<{ ok: boolean; sessionId?: string; error?: string }>('POST', `/api/goals/${id}/plan`, steer ?? {}),
