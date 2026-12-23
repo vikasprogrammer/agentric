@@ -101,6 +101,34 @@ tm.dismissAllMessages(kriti); tm.dismissAllMessages(owner);
 assert(!has(kriti, HERS).length && !has(owner, OWNERS).length, '"dismiss all" leaves open decisions in place');
 assert(tm.dismissMessage('m-review', owner) === 'ok' && !ids(owner).has('m-review'), 'one dismissed on purpose stays gone');
 
+console.log('\none "needs you" flag, set by the server for the person looking');
+const sess = (id, status, runAs) => db.prepare("INSERT INTO term_sessions (id,agent,title,task,tmux,status,headless,secret,spawned_by,run_as,created_at,updated_at) VALUES (?,'bot','run','run',?,?,0,?,?,?,?,?)")
+  .run(id, `aos-${id}`, status, `s-${id}`, runAs.id, runAs.id, Date.now(), Date.now());
+const NOW = Date.now();
+sess('ses_k', 'stopped', kriti);
+approval('ap3', 'pending'); msg('n-ap', 'approval', { session: 'ses_k', status: 'pending', approval: 'ap3', level: 'head', ak: 'approvers', ai: 'head', at: NOW });
+msg('n-alert', 'notification', { session: 'system:update', ak: 'admins', ai: null, at: NOW });
+const find = (v, id) => tm.listMessages(v).find((m) => m.id === id);
+assert(find(owner, 'n-ap')?.needsYou === 'approval', 'an approval needs whoever can clear it');
+assert(find(kriti, 'n-ap') && !find(kriti, 'n-ap').needsYou, 'the member whose run raised it sees it, uncounted');
+assert(!find(owner, 'n-alert').needsYou && !find(owner, 'n-alert').waiting, 'an alert is neither a decision nor a waiting session');
+assert(tm.listMessages(kriti).filter((m) => m.needsYou).length === decisionsFor(tm, kriti).length, 'the digest lists exactly the flagged cards');
+
+console.log('\nwaiting cards end with their session');
+sess('ses_run', 'running', kriti); sess('ses_done', 'done', kriti);
+tm.notify('ses_run', 'bot', 'idle_prompt', 'hello'); tm.notify('ses_done', 'bot', 'idle_prompt', 'hello');
+const waits = () => tm.listMessages(kriti).filter((m) => m.waiting).map((m) => m.sessionId).sort().join();
+assert(waits() === 'ses_run', 'a live session waits; one that already reported does not', waits());
+tm.notify('ses_done', 'bot', 'permission_prompt', 'may I?');
+assert(waits() === 'ses_done,ses_run', 'though a permission prompt always shows', waits());
+msg('w-dead', 'notification', { session: 'ses_k', at: NOW }); db.prepare("UPDATE messages SET title='Waiting — bot' WHERE id='w-dead'").run();
+tm.sweepStaleWaiting(new Set(['aos-ses_run', 'aos-ses_done']));
+assert(waits() === 'ses_done,ses_run', 'the sweep drops the card of a stopped session only', waits());
+tm.sweepStaleWaiting(null);
+assert(waits() === 'ses_done,ses_run', 'unknown liveness removes nothing');
+tm.sweepStaleWaiting(new Set(['aos-ses_run']));
+assert(waits() === 'ses_run' && !!find(owner, 'n-alert'), 'a done session whose pane is gone loses its card; alerts stay', waits());
+
 console.log('\nthe definition and its query');
 const web = fs.readFileSync(path.join(ROOT, 'web/src/App.tsx'), 'utf8');
 const block = web.slice(web.indexOf('const REVIEW_KINDS'), web.indexOf('\n}\n', web.indexOf('const REVIEW_KINDS')));

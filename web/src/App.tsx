@@ -1570,6 +1570,8 @@ function Console({ me }: { me: Member }) {
   // ids that appear AFTER that raise a toast.
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const seenNotifyIds = useRef<Set<string> | null>(null)
+  /** The first feed has arrived. Seeding from the empty state before it made every page load toast the backlog. */
+  const feedLoaded = useRef(false)
   const dismissToast = (key: string) => setToasts((t) => t.filter((x) => x.key !== key))
   const { route, detail, query: urlQuery, nav, setQuery: setUrlQuery, backTo } = useHashRoute()
   // The routes that render the WHOLE session list. Messages (`#/chat`) is not one of them — it never reads
@@ -1725,7 +1727,7 @@ function Console({ me }: { me: Member }) {
       }
       if (m.status === 'fulfilled') {
         msgEtag = m.value.etag
-        if ('data' in m.value && Array.isArray(m.value.data)) setMessages(m.value.data)
+        if ('data' in m.value && Array.isArray(m.value.data)) { feedLoaded.current = true; setMessages(m.value.data) }
       }
     }
     poll()
@@ -1745,24 +1747,25 @@ function Console({ me }: { me: Member }) {
     }
   }, [route, fullListRoute])
 
-  // Browser-tab badge: a 🔔 + the bell's unread count (waiting + completions + crashes + approvals +
-  // questions, filtered by this member's prefs), so the tab nags even when the console isn't focused.
+  // The one "needs you" number: the bell, the tab title, the sidebar and the Inbox section all show it.
   // The tenant name leads the title so several instances are distinguishable across browser tabs.
   const notifyItems = useMemo(() => buildNotifyItems(messages, prefs), [messages, prefs])
-  const notifyUnread = notifyItems.filter((x) => x.unread).length
+  const decisions = useMemo(() => messages.filter(isActionRequired), [messages])
+  const needsYou = decisions.length
   useEffect(() => {
     const brand = `${state?.tenantName || state?.tenant ? `${state.tenantName || state.tenant} · ` : ''}Agentric`
     // Lead with the current page (or the open session/agent) so the tab says "<page> · <tenant> · Agentric".
     const page = selected ? selected.title : route === 'agent' && editAgent ? `Agent · ${editAgent}` : route === 'app' ? openApp?.name || detail || 'App' : ROUTE_TITLES[route]
     const base = page ? `${page} · ${brand}` : brand
-    document.title = notifyUnread > 0 ? `🔔 (${notifyUnread}) ${base}` : base
-  }, [notifyUnread, state?.tenantName, state?.tenant, route, editAgent, selected, openApp?.name, detail])
+    document.title = needsYou > 0 ? `🔔 (${needsYou}) ${base}` : base
+  }, [needsYou, state?.tenantName, state?.tenant, route, editAgent, selected, openApp?.name, detail])
 
   // Toast pop-ins: watch the unread notification set and surface a toast for any item that's newly
   // appeared since the last poll (seeded on first load so the backlog stays quiet). Respects the
   // member's toast + sound prefs; each toast auto-dismisses itself (see ToastCard).
   useEffect(() => {
     const unread = notifyItems.filter((x) => x.unread)
+    if (!feedLoaded.current) return
     if (seenNotifyIds.current === null) { seenNotifyIds.current = new Set(messages.map((m) => m.id)); return }
     const fresh = unread.filter((x) => !seenNotifyIds.current!.has(x.m.id))
     seenNotifyIds.current = new Set(messages.map((m) => m.id))
@@ -1941,9 +1944,8 @@ function Console({ me }: { me: Member }) {
     return null
   }
 
-  // Click a bell item / toast → go to the thing it's about. A session-scoped kind (waiting/finished/
-  // crashed) opens that session's terminal (which clears its waiting bell); an approval/question opens
-  // the Inbox to act on it. Informational cards (completed/crashed) are marked read on open.
+  // Click a bell item / toast → go to the thing it's about: a session's terminal, the page an alert is
+  // about, or, for a decision, its own card in the Inbox. A finished/crashed card is marked read on open.
   const openNotification = async (m: Msg) => {
     if (!m.read && m.type === 'completed') {
       setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, read: true } : x)))
@@ -1962,19 +1964,21 @@ function Console({ me }: { me: Member }) {
       if (r && !('error' in r)) sess = r
     }
     if (opensTerminal && sess) openTerminal(sess.tmux)
-    else nav('inbox')
+    else nav('inbox', m.id)
   }
-  const markAllNotificationsRead = async () => {
-    setMessages((ms) => ms.map((x) => ({ ...x, read: true })))
-    try { await api.markAllRead() } catch { /* optimistic */ }
+  // Opening the bell is seeing its fresh crashes, so their dot goes. Nothing else in the feed is touched.
+  const markCrashesSeen = () => {
+    const ids = new Set(messages.filter(isFreshCrash).map((m) => m.id))
+    if (!ids.size) return
+    setMessages((ms) => ms.map((x) => (ids.has(x.id) ? { ...x, read: true } : x)))
+    ids.forEach((id) => { void api.markRead(id) })
   }
 
-  const pendingApprovals = messages.filter(isActionRequired).length
   // Sessions where Claude is blocked waiting on the human — drives the per-session bell everywhere. Union
   // of two signals: an open 'notification' card (the agent said so / a permission-prompt Notification) and
   // the server-authoritative `s.blocked` (a pending governed ask/approval), so the bell shows even when a
   // block produced no card.
-  const waiting = new Set(messages.filter((m) => m.type === 'notification' && m.status === 'open').map((m) => m.sessionId))
+  const waiting = new Set(messages.filter((m) => m.waiting).map((m) => m.sessionId))
   for (const s of sessions) if (s.blocked) waiting.add(s.id)
   // The sidebar "All" badge counts genuinely LIVE runs — a session actively RUNNING with a live pane —
   // mirroring the server's canonical aliveSessionCount. `isLive` is deliberately broader (an interactive
@@ -2085,9 +2089,9 @@ function Console({ me }: { me: Member }) {
           <nav className="mt-2 flex flex-col items-center gap-1">
             {me.role === 'owner' && <Button render={<a href={navHref('overview')} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === 'overview' ? 'text-primary' : 'text-muted-foreground'}`} title="Overview" onClick={onNavClick(() => nav('overview'))}><LayoutGrid className="h-4 w-4" /></Button>}
             <span className="relative">
-              <Button render={<a href={navHref('inbox')} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === 'inbox' ? 'text-primary' : 'text-muted-foreground'}`} title={pendingApprovals ? `Inbox — ${pendingApprovals} needs you` : 'Inbox'} onClick={onNavClick(() => nav('inbox'))}><InboxIcon className="h-4 w-4" /></Button>
-              {pendingApprovals > 0
-                ? <RailBadge count={pendingApprovals} tone="bg-amber-500 text-white" title={`${pendingApprovals} item${pendingApprovals === 1 ? '' : 's'} need your decision`} />
+              <Button render={<a href={navHref('inbox')} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === 'inbox' ? 'text-primary' : 'text-muted-foreground'}`} title={needsYou ? `Inbox — ${needsYou} needs you` : 'Inbox'} onClick={onNavClick(() => nav('inbox'))}><InboxIcon className="h-4 w-4" /></Button>
+              {needsYou > 0
+                ? <RailBadge count={needsYou} tone="bg-amber-500 text-white" title={`${needsYou} item${needsYou === 1 ? '' : 's'} need your decision`} />
                 : unreadInbox > 0 ? <RailDot title={`${unreadInbox} unread`} /> : null}
             </span>
             <Button render={<a href={navHref('agents')} />} size="icon" variant="ghost" className={`h-8 w-8 ${route === 'agents' || route === 'agent' ? 'text-primary' : 'text-muted-foreground'}`} title="Agents" onClick={onNavClick(() => nav('agents'))}><Bot className="h-4 w-4" /></Button>
@@ -2125,7 +2129,7 @@ function Console({ me }: { me: Member }) {
           </div>
           <nav className="space-y-1">
             {me.role === 'owner' && <NavItem icon={<LayoutGrid className="h-4 w-4" />} label="Overview" active={route === 'overview'} href={navHref('overview')} onClick={() => nav('overview')} />}
-            <NavItem icon={<InboxIcon className="h-4 w-4" />} label="Inbox" active={route === 'inbox'} badge={pendingApprovals || undefined} href={navHref('inbox')} onClick={() => nav('inbox')} />
+            <NavItem icon={<InboxIcon className="h-4 w-4" />} label="Inbox" active={route === 'inbox'} badge={needsYou || undefined} href={navHref('inbox')} onClick={() => nav('inbox')} />
             <NavItem icon={<MessagesSquare className="h-4 w-4" />} label="Chat" active={route === 'chat' || route === 'dm'} badge={dmUnread || undefined} href={navHref('chat')} onClick={() => nav('chat')} />
             <NavItem icon={<Bot className="h-4 w-4" />} label="Agents" active={route === 'agents' || route === 'agent'} href={navHref('agents')} onClick={() => nav('agents')} />
             {pinnedNav.map((n) => (
@@ -2227,7 +2231,7 @@ function Console({ me }: { me: Member }) {
               )}
             </div>
           )}
-          <NotificationsBell items={notifyItems} unread={notifyUnread} onOpen={openNotification} onMarkAllRead={markAllNotificationsRead} onOpenSettings={() => nav('profile')} />
+          <NotificationsBell decisions={decisions} recent={notifyItems.filter((x) => !x.m.needsYou)} crashed={messages.some(isFreshCrash)} onOpen={openNotification} onSeen={markCrashesSeen} onOpenInbox={() => nav('inbox')} onOpenSettings={() => nav('profile')} />
         </div>
 
         <div className={`min-h-0 flex-1 ${fullBleed ? '' : 'overflow-y-auto p-6'}`}>
@@ -2239,7 +2243,7 @@ function Console({ me }: { me: Member }) {
           {route === 'new-agent' && <NewAgentPage me={me} onCreated={async (id) => { await refreshState(); nav('agents', id) }} />}
           {route === 'sessions' && <SessionsPage me={me} members={members} sessions={sessions} waiting={waiting} selected={selected} hiddenTabs={hiddenTabs} metrics={state?.sessionMetrics ?? 'both'} onOpen={openTerminal} onCloseTab={closeTab} onActivity={clearAlerts} onSpawn={() => nav('agents')} onStop={stopSession} onPause={pauseSession} onUnpause={unpauseSession} onDelete={deleteSession} onRate={rateSession} onRename={renameSession} onTransfer={transferSession} onBulkStop={stopSessions} onBulkDelete={deleteSessions} urlQuery={urlQuery} onFiltersChange={setUrlQuery} />}
           {route === 'overview' && me.role === 'owner' && <OverviewPage me={me} sessions={sessions} doneToday={doneToday} members={members} agents={state?.agents ?? []} maturity={maturity} serverTz={state?.serverTz} onOpen={openTerminal} nav={nav} />}
-          {route === 'inbox' && <InboxPage messages={messages} me={me} members={members} agents={state?.agents ?? []} onOpen={openTerminal} onOpenArtifact={openArtifact} onOpenTask={(id) => nav('tasks', id)} onOpenGoal={(id) => nav('goals', id)} />}
+          {route === 'inbox' && <InboxPage messages={messages} focusId={detail} me={me} members={members} agents={state?.agents ?? []} onOpen={openTerminal} onOpenArtifact={openArtifact} onOpenTask={(id) => nav('tasks', id)} onOpenGoal={(id) => nav('goals', id)} />}
           {route === 'chat' && !legacyChat && <MessagesPage me={me} selected={detail} onSelect={(a) => nav('chat', a)} messages={messages} renderIcon={(icon, cls) => <AgentIcon icon={icon} className={cls} />} renderCard={(m) => chatCard(m, me, members, state?.agents ?? [], openTerminal)} onUnread={setDmUnread} onOpenSession={me.role === 'member' ? undefined : (id) => nav('sessions', 'aos-' + id)} />}
           {route === 'cockpit' && <CockpitPage agents={state?.agents ?? []} sessions={sessions} onOpenChat={(id) => nav('chat', id)} onOpenTerminal={openTerminal} nav={nav} />}
           {legacyChat && <ChatPage agents={state?.agents ?? []} sessions={sessions} messages={messages} selected={detail} onSelect={(id) => nav('chat', id)} onOpenTerminal={openTerminal} />}
@@ -2271,43 +2275,62 @@ function Console({ me }: { me: Member }) {
 }
 
 // ── Notifications (bell + toasts) ────────────────────────────────────────────────
-/** The five session events the console notifies on. `waiting`/`approval`/`question` are action-required
- *  (they stay "unread" until resolved); `completed`/`crashed` are informational and clear once read. */
+/** What pops in as a toast and what the bell's Recent list shows. Decisions are NOT decided here: the
+ *  server stamps those `needsYou`, and the bell counts them whatever the member's prefs say. */
 export type NotifyKind = 'completed' | 'waiting' | 'crashed' | 'approval' | 'question'
-export interface NotifyItem { m: Msg; kind: NotifyKind; unread: boolean }
-interface ToastItem { key: string; m: Msg; kind: NotifyKind }
+type ToastKind = NotifyKind | 'alert'
+export interface NotifyItem { m: Msg; kind: ToastKind; unread: boolean }
+interface ToastItem { key: string; m: Msg; kind: ToastKind }
 
-/** Which notification a feed message represents (or null if it isn't a notify-worthy one). Mirrors the
- *  server-side card types: an open 'notification' is a waiting session; a 'completed' card is a finish
- *  unless its outcome is 'crashed'. Only unresolved approvals/questions notify. */
-function notifyKindOf(m: Msg): NotifyKind | null {
-  if (m.type === 'approval' && m.status === 'pending') return 'approval'
-  if (m.type === 'question' && m.status === 'pending') return 'question'
-  if (m.type === 'notification' && m.status === 'open') return 'waiting'
+/** Which notification a feed message represents (or null if it isn't a notify-worthy one). A
+ *  `notification` card is a waiting session or an alert (an update, an expiring login, a goal verdict). */
+function notifyKindOf(m: Msg): ToastKind | null {
+  if (m.needsYou === 'approval' || m.needsYou === 'question') return m.needsYou
+  if (m.type === 'notification' && m.status === 'open') return m.waiting ? 'waiting' : 'alert'
   if (m.type === 'completed') return m.outcome === 'crashed' ? 'crashed' : 'completed'
   return null
 }
-/** Action-required kinds count as unread until resolved; a completed/crashed card clears once read. */
-function isUnreadNotify(m: Msg, kind: NotifyKind): boolean {
-  return kind === 'completed' || kind === 'crashed' ? !m.read : true
-}
-/** The member's enabled notifications, newest first — the bell list + tab-badge + toast source. */
+/** The member's enabled notifications, newest first. A finished/crashed card is unread until read; the
+ *  rest are, until resolved. Alerts have no pref: they are few, and addressed to whoever must know. */
 function buildNotifyItems(messages: Msg[], prefs: NotificationPrefs): NotifyItem[] {
   const out: NotifyItem[] = []
   for (const m of messages) {
     const kind = notifyKindOf(m)
-    if (!kind || !prefs.events[kind]) continue
-    out.push({ m, kind, unread: isUnreadNotify(m, kind) })
+    if (!kind || (kind !== 'alert' && !prefs.events[kind])) continue
+    out.push({ m, kind, unread: kind === 'completed' || kind === 'crashed' ? !m.read : true })
   }
   return out.sort((a, b) => b.m.createdAt - a.m.createdAt)
 }
+/** A crash from the last day nobody has looked at: the one thing besides a decision that marks the bell. */
+const isFreshCrash = (m: Msg): boolean =>
+  m.type === 'completed' && m.outcome === 'crashed' && !m.read && Date.now() - m.createdAt < 86_400_000
 
 const NOTIFY_META: Record<NotifyKind, { label: string; icon: LucideIcon; tone: string }> = {
-  waiting: { label: 'Waiting on you', icon: Bell, tone: 'text-indigo-500' },
-  completed: { label: 'Finished', icon: CheckCircle2, tone: 'text-emerald-500' },
-  crashed: { label: 'Crashed', icon: AlertTriangle, tone: 'text-red-500' },
   approval: { label: 'Needs approval', icon: Shield, tone: 'text-amber-500' },
   question: { label: 'Question for you', icon: HelpCircle, tone: 'text-sky-500' },
+  waiting: { label: 'Session waiting', icon: Bell, tone: 'text-indigo-500' },
+  crashed: { label: 'Crashed', icon: AlertTriangle, tone: 'text-red-500' },
+  completed: { label: 'Finished', icon: CheckCircle2, tone: 'text-muted-foreground' },
+}
+const TOAST_META: Record<ToastKind, { label: string; icon: LucideIcon; tone: string }> = {
+  ...NOTIFY_META, alert: { label: 'Alert', icon: Lightbulb, tone: 'text-amber-500' },
+}
+const DECISION_META: Record<NonNullable<Msg['needsYou']>, { label: string; icon: LucideIcon; tone: string }> = {
+  approval: NOTIFY_META.approval,
+  question: NOTIFY_META.question,
+  proposed: { label: 'Accept or dismiss', icon: ListChecks, tone: 'text-violet-500' },
+  blocked: { label: 'Task blocked', icon: AlertTriangle, tone: 'text-amber-500' },
+  review: { label: 'Needs review', icon: Pencil, tone: 'text-violet-500' },
+}
+/** The one line a decision is recognised by in the bell: the ask itself, not the run that raised it. */
+function decisionTitle(m: Msg): string {
+  const a = (m.args ?? {}) as { brief?: Brief; taskTitle?: string; tasks?: ProposedTaskRow[] }
+  if (m.needsYou === 'approval') return a.brief?.headline || m.title
+  if (m.needsYou === 'question') return m.body || m.title
+  if (m.needsYou === 'blocked') return a.taskTitle || m.title
+  const open = (a.tasks ?? []).filter((t) => t.status === 'proposed')
+  if (m.needsYou === 'proposed' && open.length) return open.length > 1 ? `${open[0].title} (+${open.length - 1} more)` : open[0].title
+  return m.title
 }
 
 /** Compact relative age: now · 12s · 5m · 3h · 2d · 4w. */
@@ -2342,7 +2365,7 @@ function chimeOnce(): void {
 /** One toast card — pops in bottom-right, auto-dismisses after 6s, click to open the session. */
 function ToastCard({ toast, onOpen, onDismiss }: { toast: ToastItem; onOpen: (m: Msg) => void; onDismiss: (key: string) => void }) {
   useEffect(() => { const t = setTimeout(() => onDismiss(toast.key), 6000); return () => clearTimeout(t) }, [toast.key])
-  const meta = NOTIFY_META[toast.kind]
+  const meta = TOAST_META[toast.kind]
   const Icon = meta.icon
   return (
     <div
@@ -2351,7 +2374,7 @@ function ToastCard({ toast, onOpen, onDismiss }: { toast: ToastItem; onOpen: (m:
     >
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${meta.tone}`} />
       <button className="min-w-0 flex-1 text-left" onClick={() => { onOpen(toast.m); onDismiss(toast.key) }}>
-        <p className="truncate text-sm font-medium">{toast.m.sessionTitle || toast.m.title}</p>
+        <p className="truncate text-sm font-medium">{toast.m.needsYou ? decisionTitle(toast.m) : toast.m.sessionTitle || toast.m.title}</p>
         <p className="truncate text-xs text-muted-foreground">{meta.label} · {toast.m.agent}</p>
       </button>
       <button className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted" title="dismiss" onClick={() => onDismiss(toast.key)}>
@@ -2371,76 +2394,99 @@ function ToastHost({ toasts, onOpen, onDismiss }: { toasts: ToastItem[]; onOpen:
   )
 }
 
-/** The header notification bell: a count badge + a dropdown of recent notifications, plus a per-member
- *  settings panel. Reuses the already-polled `messages` (via `items`), so it adds no new request cost. */
-function NotificationsBell({ items, unread, onOpen, onMarkAllRead, onOpenSettings }: {
-  items: NotifyItem[]
-  unread: number
+/** Rows shown per section; the rest are one click away in the Inbox. */
+const BELL_ROWS = 6
+/** The bell shows a few of what may be dozens, so what is holding an agent up comes first: an old question
+ *  must not be pushed off the list by newer proposals. Newest first within each half (the feed's order). */
+const holdsUpAnAgent = (m: Msg): boolean => m.needsYou === 'approval' || m.needsYou === 'question' || m.needsYou === 'blocked'
+
+function BellRow({ icon: Icon, tone, title, sub, at, onClick }: { icon: LucideIcon; tone: string; title: string; sub: string; at: number; onClick: () => void }) {
+  return (
+    <li>
+      <button className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-muted" onClick={onClick}>
+        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${tone}`} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-medium">{title}</span>
+            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{notifyAgo(at)}</span>
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">{sub}</span>
+        </span>
+      </button>
+    </li>
+  )
+}
+
+/** The header bell: a short preview of the Inbox. The number is decisions waiting on you and nothing else,
+ *  so it only goes down when you decide something. Finished runs, waiting sessions and alerts are listed
+ *  under Recent, uncounted; a fresh crash adds a plain dot until the bell is opened. Reads the
+ *  already-polled feed, so it costs no request. */
+function NotificationsBell({ decisions, recent, crashed, onOpen, onSeen, onOpenInbox, onOpenSettings }: {
+  decisions: Msg[]
+  recent: NotifyItem[]
+  crashed: boolean
   onOpen: (m: Msg) => void
-  onMarkAllRead: () => void
+  onSeen: () => void
+  onOpenInbox: () => void
   onOpenSettings: () => void
 }) {
   const [open, setOpen] = useState(false)
-  const recent = items.slice(0, 12)
+  const count = decisions.length
+  const go = (fn: () => void) => { setOpen(false); fn() }
+  const label = [count ? `${count} waiting on you` : '', crashed ? 'a run crashed' : ''].filter(Boolean).join(' · ') || 'Notifications'
+  const heading = 'text-[11px] font-medium uppercase tracking-wider text-muted-foreground'
   return (
     <div className="relative">
       <button
         className="relative rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
-        title="Notifications"
-        onClick={() => setOpen((o) => !o)}
+        title={label}
+        aria-label={label}
+        aria-expanded={open}
+        onClick={() => { if (!open) onSeen(); setOpen((o) => !o) }}
       >
         <Bell className="h-5 w-5" />
-        {unread > 0 && (
+        {count > 0 ? (
           <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white">
-            {unread > 99 ? '99+' : unread}
+            {count > 99 ? '99+' : count}
           </span>
-        )}
+        ) : crashed ? <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500" /> : null}
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div className="absolute right-0 z-50 mt-2 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border bg-background shadow-xl">
-            <div className="flex items-center justify-between border-b px-3 py-2">
-              <span className="text-sm font-semibold">Notifications</span>
-              <div className="flex items-center gap-1">
-                {unread > 0 && (
-                  <button className="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground" onClick={onMarkAllRead}>
-                    Mark all read
-                  </button>
-                )}
-                <button className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" title="Notification settings" onClick={() => { setOpen(false); onOpenSettings() }}>
+            <div className="max-h-[min(32rem,70vh)] overflow-y-auto">
+              <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
+                <span className={heading}>Needs you{count ? ` · ${count}` : ''}</span>
+                <button className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" title="Notification settings" aria-label="Notification settings" onClick={() => go(onOpenSettings)}>
                   <Cog className="h-3.5 w-3.5" />
                 </button>
               </div>
+              {count === 0 ? (
+                <div className="px-3 pb-3 text-sm text-muted-foreground">Nothing is waiting on you.</div>
+              ) : (
+                <ul>
+                  {[...decisions.filter(holdsUpAnAgent), ...decisions.filter((m) => !holdsUpAnAgent(m))].slice(0, BELL_ROWS).map((m) => {
+                    const meta = DECISION_META[m.needsYou!]
+                    return <BellRow key={m.id} icon={meta.icon} tone={meta.tone} title={decisionTitle(m)} sub={`${meta.label} · ${m.agent}`} at={m.createdAt} onClick={() => go(() => onOpen(m))} />
+                  })}
+                </ul>
+              )}
+              {recent.length > 0 && (
+                <div className="border-t">
+                  <div className={`px-3 pb-1 pt-2.5 ${heading}`}>Recent</div>
+                  <ul>
+                    {recent.slice(0, BELL_ROWS).map(({ m, kind }) => {
+                      const meta = TOAST_META[kind]
+                      return <BellRow key={m.id} icon={meta.icon} tone={meta.tone} title={m.sessionTitle || m.title} sub={`${meta.label} · ${m.agent}`} at={m.createdAt} onClick={() => go(() => onOpen(m))} />
+                    })}
+                  </ul>
+                </div>
+              )}
             </div>
-            {recent.length === 0 ? (
-              <div className="px-3 py-8 text-center text-sm text-muted-foreground">You're all caught up.</div>
-            ) : (
-              <ul className="max-h-96 overflow-y-auto">
-                {recent.map(({ m, kind, unread: un }) => {
-                  const meta = NOTIFY_META[kind]
-                  const Icon = meta.icon
-                  return (
-                    <li key={m.id}>
-                      <button
-                        className={`flex w-full items-start gap-3 border-b px-3 py-2 text-left last:border-b-0 hover:bg-muted ${un ? 'bg-muted/40' : ''}`}
-                        onClick={() => { onOpen(m); setOpen(false) }}
-                      >
-                        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${meta.tone}`} />
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center justify-between gap-2">
-                            <span className="truncate text-sm font-medium">{m.sessionTitle || m.title}</span>
-                            <span className="shrink-0 text-[11px] text-muted-foreground">{notifyAgo(m.createdAt)}</span>
-                          </span>
-                          <span className="block truncate text-xs text-muted-foreground">{meta.label} · {m.agent}</span>
-                        </span>
-                        {un && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-indigo-500" />}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
+            <button className="block w-full border-t px-3 py-2 text-center text-xs font-medium text-primary hover:bg-muted" onClick={() => go(onOpenInbox)}>
+              {count > BELL_ROWS ? `See all ${count} in the Inbox` : 'Open the Inbox'}
+            </button>
           </div>
         </>
       )}
@@ -5484,17 +5530,11 @@ function reviewTarget(m: Msg): { page: Route; detail?: string; label: string } |
   return r
 }
 
-/** An item needs the human: an unresolved approval, an unanswered question, a session that fired a
- *  Notification (Claude is blocked waiting on a permission prompt / idle input) — or an open review card.
- *  That last clause is why these are here at all: a proposal is a PENDING DECISION, but every one of them
- *  used to render as a muted Activity row, so an agent's request to edit another agent (or install a skill,
- *  or tighten a policy) scrolled away unnoticed and could only be found by opening the target's own page. */
-const isActionRequired = (m: Msg): boolean =>
-  ((m.type === 'approval' || m.type === 'question') && m.status === 'pending') ||
-  (m.type === 'notification' && m.status === 'open') ||
-  (m.type === 'task.proposed' && m.status === 'open') ||
-  isBlockedTaskCard(m) ||
-  (m.status === 'open' && !!REVIEW_KINDS[m.type])
+/** A decision waiting on the viewer. The server decides ({@link Msg.needsYou}), so the bell, the badges, the
+ *  Inbox and the daily digest cannot disagree. */
+const isActionRequired = (m: Msg): boolean => !!m.needsYou
+/** A session waiting for input, or an alert: open and worth seeing, but there is nothing to decide. */
+const isNotice = (m: Msg): boolean => m.type === 'notification' && m.status === 'open'
 
 /** A task parked `blocked` — the Inbox's only literal "needs you" that used to render as a muted Activity
  *  row with no controls at all. Naming a person and then giving them nothing to press is what made
@@ -5652,7 +5692,7 @@ function timeUntil(ts: number): string {
  *  run hasn't been named yet. Every card leads with this; the agent is shown as a secondary line. */
 // A 'task' card has no session — its headline is the event title; everything else leads with the
 // session's live title (falling back to the agent id).
-const sessionName = (m: Msg): string => m.type === 'task' ? (m.title || 'Task') : ((m.sessionTitle || '').trim() || m.agent)
+const sessionName = (m: Msg): string => m.type === 'task' ? (m.title || 'Task') : isNotice(m) && !m.waiting ? m.title : ((m.sessionTitle || '').trim() || m.agent)
 
 /** Shared two-tier heading: the session name (primary) with the agent id as a secondary line below.
  *  Inline status badges/verb sit on the agent line so the session name always reads as the title. */
@@ -7060,7 +7100,7 @@ function FeedPage({ me, members, sessions, nav, onOpen, query, setQuery }: { me:
   )
 }
 
-function InboxPage({ messages: propMessages, me, members, agents, onOpen, onOpenArtifact, onOpenTask, onOpenGoal }: { messages: Msg[]; me: Member; members: Member[]; agents: AgentInfo[]; onOpen: (tmux: string, title: string) => void; onOpenArtifact: (id: string) => void; onOpenTask: (id: string) => void; onOpenGoal: (id: string) => void }) {
+function InboxPage({ messages: propMessages, focusId, me, members, agents, onOpen, onOpenArtifact, onOpenTask, onOpenGoal }: { messages: Msg[]; focusId?: string; me: Member; members: Member[]; agents: AgentInfo[]; onOpen: (tmux: string, title: string) => void; onOpenArtifact: (id: string) => void; onOpenTask: (id: string) => void; onOpenGoal: (id: string) => void }) {
   // Read state is now PER-MEMBER + server-backed (m.read): it syncs across this member's devices/tabs
   // and one admin marking read no longer touches another's badge. `readIds` optimistically bridges the
   // gap until the next poll reflects the server truth.
@@ -7092,12 +7132,25 @@ function InboxPage({ messages: propMessages, me, members, agents, onOpen, onOpen
   // of lingering until the next 1.5s poll drops it server-side — the old code filtered `activity` but not
   // `action`, which is why dismissing a "Needs you" notification felt stuck.
   const action = messages.filter((m) => isActionRequired(m) && !dismissed.has(m.id))
-  const activity = messages.filter((m) => !isActionRequired(m) && !dismissed.has(m.id))
-  // Only open notifications in "Needs you" are dismissible — pending approvals/questions must be
-  // resolved/answered, not swept away (the server refuses to dismiss them anyway).
-  const dismissableAction = action.filter((m) => m.type === 'notification')
-  const dismissAllAction = async () => {
-    const ids = dismissableAction.map((m) => m.id)
+  const notices = messages.filter((m) => isNotice(m) && !dismissed.has(m.id))
+  const activity = messages.filter((m) => !isActionRequired(m) && !isNotice(m) && !dismissed.has(m.id))
+  // `#/inbox/<message id>` (a click in the bell) lands on that card. Once per id, when it first renders:
+  // the feed re-polls every 1.5s and must not keep pulling the page back.
+  const focused = useRef<string | undefined>(undefined)
+  const focusReady = !!focusId && messages.some((m) => m.id === focusId)
+  useEffect(() => {
+    if (!focusReady || focused.current === focusId) return
+    focused.current = focusId
+    document.getElementById(`inbox-${focusId}`)?.scrollIntoView({ block: 'center' })
+  }, [focusId, focusReady])
+  const card = (m: Msg) => (
+    <div key={m.id} id={`inbox-${m.id}`} className={m.id === focusId ? 'rounded-lg ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}>
+      <ActionItem m={m} me={me} members={members} agents={agents} onOpen={onOpen} onDismiss={dismiss} />
+    </div>
+  )
+  // Decisions must be decided, not swept away; only the notices have a "dismiss all".
+  const dismissNotices = async () => {
+    const ids = notices.map((m) => m.id)
     if (ids.length === 0) return
     setDismissed((s) => { const n = new Set(s); ids.forEach((id) => n.add(id)); return n })
     const results = await Promise.all(ids.map((id) => api.dismissMessage(id)))
@@ -7145,16 +7198,25 @@ function InboxPage({ messages: propMessages, me, members, agents, onOpen, onOpen
           <span className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
             Needs you {action.length > 0 && <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">{action.length}</Badge>}
           </span>
-          {dismissableAction.length > 0 && <button className="text-[11px] text-muted-foreground underline hover:text-foreground" onClick={dismissAllAction}>dismiss all</button>}
         </div>
         {action.length === 0 ? (
           <div className="rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">Nothing waiting on you. 🎉</div>
         ) : (
           <div className="space-y-2">
-            {action.map((m) => <ActionItem key={m.id} m={m} me={me} members={members} agents={agents} onOpen={onOpen} onDismiss={dismiss} />)}
+            {action.map(card)}
           </div>
         )}
       </section>
+
+      {notices.length > 0 && (
+        <section>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Waiting sessions and alerts</span>
+            <button className="text-[11px] text-muted-foreground underline hover:text-foreground" onClick={dismissNotices}>dismiss all</button>
+          </div>
+          <div className="space-y-2">{notices.map(card)}</div>
+        </section>
+      )}
 
       <section>
         <div className="mb-2 flex items-center justify-between">
@@ -7622,15 +7684,16 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
     const ins = insightTarget(m)
     return (
       <div className="flex items-start gap-2.5 rounded-lg border border-indigo-300 bg-indigo-50/40 px-3 py-2.5">
-        {ins ? <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" /> : <Bell className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />}
+        {!m.waiting ? <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" /> : <Bell className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />}
         <div className="min-w-0 flex-1">
-          <MsgHeading m={m}><span className="shrink-0 text-indigo-600">{ins ? '· insight' : '· waiting for you'}</span></MsgHeading>
+          <MsgHeading m={m}><span className="shrink-0 text-indigo-600">{ins ? '· insight' : m.waiting ? '· waiting for you' : '· alert'}</span></MsgHeading>
           <div className="mt-1 whitespace-pre-line break-words text-xs text-muted-foreground"><InlineLinks text={m.body} /></div>
         </div>
         {time}
         <div className="flex shrink-0 gap-1">
           {ins
             ? <Button render={<a href={navHref(ins.route, ins.detail)} />} size="sm" className="h-7 px-2.5 text-xs">View {ins.label}</Button>
+            : m.sessionId.startsWith('system:') ? null
             : <Button render={<a href={navHref('sessions', 'aos-' + m.sessionId)} />} size="sm" className="h-7 px-2.5 text-xs" onClick={onNavClick(open)}>Open</Button>}
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => onDismiss(m.id)}>Dismiss</Button>
         </div>
@@ -10315,7 +10378,7 @@ function ProfilePage({ me, prefs, onSavePrefs, onProfileChange }: {
       {/* Notifications (moved off the bell) */}
       <section className="space-y-2">
         <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Notifications</div>
-        <p className="text-xs font-medium text-muted-foreground">Notify me about</p>
+        <p className="text-xs text-muted-foreground">Decisions waiting on you always show in the bell. Choose what else it lists, and what pops in.</p>
         <div className="grid gap-1.5 sm:grid-cols-2">
           {(Object.keys(NOTIFY_META) as NotifyKind[]).map((k) => (
             <label key={k} className="flex cursor-pointer items-center gap-2 text-sm">

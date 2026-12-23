@@ -8,6 +8,26 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.517.0] - 2026-12-23
+
+### Changed
+- **The bell counts only what needs a decision from you.** It used to mix in finished runs and leave out blocked
+  tasks, proposed tasks and review requests. It is now a short preview of the Inbox: decisions first, with
+  whatever is holding an agent up at the top, then an uncounted Recent list of finished runs, waiting
+  sessions, alerts and crashes. A fresh crash adds a dot until you open the bell. Clicking a decision lands on
+  its card (`#/inbox/<id>`).
+  **For users:** The bell now shows only what needs a decision from you, and clicking an item takes you straight to it. Finished runs moved to a quiet Recent list. [Open Inbox](#/inbox)
+- The server decides what needs you (`needsYou` on each feed card), and the bell, tab title, sidebar badge, Inbox
+  and Decisions digest all use it. An approval only an admin or owner can clear no longer counts for the member
+  whose run raised it.
+- The Inbox lists waiting sessions and alerts in their own section, and alerts are labelled as alerts.
+- Notification settings choose what pops in and what Recent lists; decisions always show.
+
+### Fixed
+- "Waiting on you" cards no longer outlive their session (crashed, stopped, lost or deleted), and a run that has
+  already reported no longer posts one.
+- Opening the console no longer pops up toasts for old items.
+
 ## [0.516.1] - 2026-12-23
 
 ### Fixed

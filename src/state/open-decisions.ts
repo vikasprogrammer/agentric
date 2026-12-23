@@ -1,13 +1,16 @@
 /**
- * Which inbox cards are a DECISION still waiting on a person — the one server-side definition, shared by
- * the feed query (`TerminalManager.listMessages`), "dismiss all", and the daily Decisions digest. The
- * console's `isActionRequired` (web/src/App.tsx) is its twin, plus open `notification` cards: those are
- * live "the session is idle" pings, not decisions, so they age out of the feed like any other activity.
+ * Which inbox cards are a DECISION still waiting on a person — the ONE definition of "needs you". The feed
+ * stamps it on each card as `needsYou`, and everything that counts or lists decisions reads that stamp:
+ * the bell, the tab title, the Inbox (section and badge) and the daily Decisions digest.
+ *
+ * Open `notification` cards are never decisions: a session waiting for input ({@link isWaitingCard}) and a
+ * system alert are shown beside them, uncounted, and age out of the feed like any other activity.
  */
+import { canApprove, type ApprovalLevel, type Role } from '../types';
 import type { FeedMessage } from '../terminal';
 
 /** Proposals and requests that change nothing until someone approves or rejects them. Mirrors the
- *  console's `REVIEW_KINDS`. */
+ *  console's `REVIEW_KINDS`, which maps each to the page that resolves it. */
 export const REVIEW_KINDS: ReadonlySet<string> = new Set([
   'skill.proposed', 'skill.request', 'host.proposed', 'connection.request', 'connection.expired', 'policy.proposal',
   'secret.request', 'automation.proposed', 'agent.update.proposed', 'retro.findings', 'goal.update.proposed', 'app.proposed',
@@ -27,6 +30,21 @@ export function openDecisionKind(m: FeedMessage): OpenDecisionKind | null {
   }
   return REVIEW_KINDS.has(m.type) ? 'review' : null;
 }
+
+/** The decision `m` is asking of someone with `role`, or null. An approval only an owner can clear is not
+ *  waiting on the member whose run raised it, or on an admin: they see the card, but as activity. */
+export function decisionFor(m: FeedMessage, role: Role): OpenDecisionKind | null {
+  const kind = openDecisionKind(m);
+  return kind === 'approval' && !(m.level && canApprove(role, m.level as ApprovalLevel)) ? null : kind;
+}
+
+/** Title prefix of the card `TerminalManager.notify` posts when a session waits for input. It is what tells
+ *  that card from a system alert, which shares its `notification` type. */
+export const WAITING_TITLE = 'Waiting — ';
+
+/** A live session waiting for its person to type something (not an alert). */
+export const isWaitingCard = (m: FeedMessage): boolean =>
+  m.type === 'notification' && m.status === 'open' && m.title.startsWith(WAITING_TITLE);
 
 /**
  * SQL selecting the ids of every open decision in the tenant, whatever its age (no parameters). Each arm

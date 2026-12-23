@@ -1140,6 +1140,10 @@ export interface Msg {
   sessionTitle?: string
   /** Whether THIS member has marked the message read (per-member, server-backed). */
   read?: boolean
+  /** The decision this card is waiting on ME for, decided by the server (src/state/open-decisions.ts). */
+  needsYou?: 'approval' | 'question' | 'proposed' | 'blocked' | 'review'
+  /** A live session waiting for input, as opposed to an alert (both are `notification`). */
+  waiting?: boolean
   createdAt: number
 }
 
