@@ -32,6 +32,7 @@ import { detectPastedCredential, credentialHoldMessage } from './governance/prom
 import { sessionModeDecision, sessionModeNotice, isSessionMode, type SessionMode } from './governance/session-mode';
 import { readExecutedScripts, freshSince, type ScriptBody } from './governance/script-bodies';
 import { protectedReadDecision } from './governance/protected-read';
+import { massKillDecision } from './governance/process-kill';
 import { isolateClaudeConfig } from './edge/config-isolation';
 import { resolveCapability } from './capabilities/normalize';
 import { unwrapComposioEnvelope } from './capabilities/composio-envelope';
@@ -7407,6 +7408,9 @@ export class TerminalManager {
     // (heredoc bodies included) + the bodies of scripts it runs. Unconditional, deny-only, ssh.exec exempt.
     if (rawCommand) {
       decision = stricterDecision(decision, protectedReadDecision(capability, rawCommand, agentDir, scriptBodies, this.os.paths?.home));
+      // Mass-kill guard (governance/process-kill.ts): a loose `pkill` reaches this server and every session,
+      // since they all run as one OS user. Unconditional, deny-only, ssh.exec exempt.
+      decision = stricterDecision(decision, massKillDecision(capability, rawCommand, scriptBodies, this.os.paths?.home));
     }
     // Session mode (governance/session-mode.ts): a person set this run to draft-only or read-only. Engine-
     // level like the guards above, so it holds whatever the tenant's policy says.
@@ -7754,7 +7758,9 @@ export class TerminalManager {
       ? 'email.send'
       : resolveCapability(capability, typeof enriched.tool === 'string' ? enriched.tool : undefined);
     const decision = this.os.policy.classify({ capabilityId: cap, args: enriched, reasoning: '' }, this.ctx(sessionId, agent));
-    return command ? stricterDecision(decision, protectedReadDecision(cap, command, agentDir, scriptBodies, this.os.paths?.home)) : decision;
+    if (!command) return decision;
+    const guarded = stricterDecision(decision, protectedReadDecision(cap, command, agentDir, scriptBodies, this.os.paths?.home));
+    return stricterDecision(guarded, massKillDecision(cap, command, scriptBodies, this.os.paths?.home));
   }
 
   /**
