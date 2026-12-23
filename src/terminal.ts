@@ -19,6 +19,7 @@ import { clipText } from './state/session-activity';
 import { ProgressPosition } from './state/session-progress';
 import { computeAgentStat } from './state/agent-stats';
 import { metricChanges, parseGoalMetric } from './state/goal-metric';
+import { OPEN_DECISION_IDS_SQL, openDecisionKind } from './state/open-decisions';
 import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, claudeMdPatchOf, contentHash, diffStat, readAgentSnapshot, resolveClaudeMd, type ClaudeMdPatch } from './state/agent-edit';
 import { mintToolRouterSessionAsync, COMPOSIO_KEY_HEADER, serviceUserId, type MintOptions } from './connectors/composio';
 import { listConnectedAccounts } from './connectors/composio';
@@ -72,6 +73,8 @@ import { digestConversation, sessionConsoleUrl, toSessionFtsQuery, SESSION_TEXT_
 /** How long a just-delivered message keeps an unattended run's pane alive at turn-end, so a HOLD or a
  *  correction typed in seconds before the Stop hook fired still gets read instead of dying with the pane. */
 const DELIVERY_GRACE_MS = 90_000;
+/** Newest cards (tenant-wide) one inbox feed read considers; open decisions are added on top. */
+const FEED_WINDOW = 500;
 /** How long after a WARM chat delivery we re-check that a turn actually started. Long enough for claude
  *  to read the keystrokes and write its first transcript line (a cold relaunch alone takes ~4s), short
  *  enough that a swallowed message is repaired while the human is still looking at the window. */
@@ -3471,6 +3474,14 @@ export class TerminalManager {
   clearTelegramBinding(chatId: string, messageThreadId: string): void {
     this.db.prepare('DELETE FROM telegram_threads WHERE chat_id = ? AND message_thread_id = ?').run(chatId, messageThreadId || '');
   }
+  /**
+   * The inbox feed: the newest {@link FEED_WINDOW} cards, PLUS every decision still open whatever its age.
+   *
+   * The window alone lost decisions. It is taken over the whole tenant before the per-viewer filter, and a
+   * tenant writing 300+ cards a day fills it in under two days — so a pending approval left the Inbox, the
+   * bell and the Decisions digest (all read this) while its agent was still waiting. Activity may age
+   * out; something waiting on a person may not.
+   */
   listMessages(viewer?: Member, scope: 'mine' | 'all' = 'mine'): FeedMessage[] {
     // Approval messages take their live status from the approvals table, so the inbox stays
     // correct even after a restart (when the in-memory resolution waiter is gone). We also pull each
@@ -3479,7 +3490,7 @@ export class TerminalManager {
     // admin dismissing must not hide the row for another. Legacy global `messages.dismissed_at` is still
     // honored as a dismissed-for-all fallback. With no viewer (demo), state joins to nothing.
     const viewerId = viewer?.id ?? '';
-    const rows = this.db
+    const feed = (where: string, tail: string, ...params: string[]): MessageRow[] => this.db
       .prepare(
         `SELECT m.*, a.status AS approval_status, a.reason AS approval_reason, a.resolved_by AS approval_resolved_by, a.carried_at AS approval_carried_at,
                 q.status AS question_status, q.answer AS question_answer, q.answered_by AS question_answered_by,
@@ -3490,20 +3501,28 @@ export class TerminalManager {
          LEFT JOIN questions q ON m.question_id = q.id
          LEFT JOIN term_sessions ts ON m.session_id = ts.id
          LEFT JOIN message_state ms ON ms.message_id = m.id AND ms.member_id = ?
-         WHERE m.dismissed_at IS NULL AND ms.dismissed_at IS NULL AND m.type NOT IN ('task.chat', 'task.mention')
+         WHERE ms.dismissed_at IS NULL AND ${where}
+         ORDER BY m.created_at DESC ${tail}`,
+      )
+      .all<MessageRow>(viewerId, ...params);
+    // The window bounds the cost of a poll that runs every 1.5s per open console tab on a synchronous
+    // SQLite call: uncapped, it grew with all-time inbox history.
+    const recent = feed(
+      `m.dismissed_at IS NULL AND m.type NOT IN ('task.chat', 'task.mention')
            -- A run that lives in Messages said how it ended THERE; its "Completed" card would be the same
            -- news twice (the row stays — hasCompleted reads it). A conversation's own session keeps its
            -- crash card: nothing else reports that one.
-           AND NOT (m.type = 'completed' AND (ts.chat_dest IS NOT NULL OR (ts.dm_room IS NOT NULL AND COALESCE(m.outcome, '') <> 'crashed')))
-         ORDER BY m.created_at DESC
-         LIMIT 500`,
-      )
-      // Bound the newest 500 non-dismissed cards. This poll runs every 1.5s per open console tab and,
-      // on a busy tenant, the un-capped scan (+4 joins) grew with all-time inbox history — the synchronous
-      // node:sqlite call blocking the whole event loop. 500 far exceeds what the inbox usefully renders;
-      // owner/admin see all and the `mine` scope narrows further below, so this only caps a pathological
-      // backlog of undismissed cards (mark-all-read/dismiss iterate this list — capped to the same 500).
-      .all<MessageRow>(viewerId);
+           AND NOT (m.type = 'completed' AND (ts.chat_dest IS NOT NULL OR (ts.dm_room IS NOT NULL AND COALESCE(m.outcome, '') <> 'crashed')))`,
+      `LIMIT ${FEED_WINDOW}`,
+    );
+    // Only a full window can have pushed anything out. Everything older sorts after it, so the feed stays
+    // newest-first without a re-sort.
+    const inWindow = new Set(recent.map((r) => r.id));
+    const olderIds = recent.length < FEED_WINDOW ? []
+      : this.db.prepare(OPEN_DECISION_IDS_SQL).all<{ id: string }>().map((r) => r.id).filter((id) => !inWindow.has(id));
+    // The `+` keeps SQLite on the id lookup: it would otherwise walk the whole feed index to test the list.
+    const older = olderIds.length ? feed(`m.id IN (${olderIds.map(() => '?').join(',')}) AND +m.dismissed_at IS NULL`, '', ...olderIds) : [];
+    const rows = older.length ? [...recent, ...older] : recent;
     let visible = viewer ? rows.filter((r) => this.canViewMessageRow(r, viewer)) : rows;
     // `mine` (the default) narrows the visible set to what's ADDRESSED to the viewer, so owner/admin
     // aren't flooded by every session's cards; `all` is the explicit oversight view (owner/admin only —
@@ -3601,17 +3620,15 @@ export class TerminalManager {
   /**
    * Dismiss every dismissible Activity message the viewer can see, in one shot. Mirrors
    * `dismissMessage`'s rules: only rows the viewer may see, and never an item still waiting on the
-   * human (pending approval/question) — those are left in place. Returns how many were hidden.
+   * human ({@link openDecisionKind}: a pending approval/question, a blocked or proposed task, an open
+   * review card) — those are left in place. Returns how many were hidden.
    */
   dismissAllMessages(viewer: Member, scope: 'mine' | 'all' = 'mine'): number {
     // Reuse the feed (already visibility-scoped + per-member-dismiss filtered) and hide each dismissible
-    // row for THIS viewer. Waiting items (pending approval/question, open notifications) stay put.
+    // row for THIS viewer. Waiting items (open decisions, open notifications) stay put.
     let n = 0;
     for (const m of this.listMessages(viewer, scope)) {
-      const stillWaiting =
-        (m.type === 'approval' && (m.status ?? 'pending') === 'pending') ||
-        (m.type === 'question' && (m.status ?? 'pending') === 'pending') ||
-        m.type === 'notification';
+      const stillWaiting = m.type === 'notification' || openDecisionKind(m) !== null;
       if (stillWaiting) continue;
       this.upsertState(m.id, viewer.id, 'dismissed_at');
       n++;

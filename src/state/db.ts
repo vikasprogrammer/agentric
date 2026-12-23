@@ -1357,6 +1357,13 @@ function migrate(db: Db): void {
   // Ensure it here (addColumn is idempotent) so the index build is safe regardless of ordering.
   addColumn(db, 'term_sessions', 'archived_at', 'INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_messages_feed ON messages(dismissed_at, created_at)');
+  // The feed's second half, open decisions of any age (src/state/open-decisions.ts): one lookup per pending
+  // approval / question / blocked task, and the open review cards by type.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_approval ON messages(approval_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_question ON messages(question_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_type_status ON messages(type, status)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_live ON term_sessions(archived_at, created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_audit_run_type ON audit_events(run_id, type, ts)');
 

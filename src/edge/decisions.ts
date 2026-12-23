@@ -8,7 +8,7 @@
  * not another real-time ping but a standing list: "here is what is still on you, oldest first".
  *
  * What counts is exactly what the console's Inbox "Needs you" shows the person in its `mine` scope (the
- * server-side port of `isActionRequired` in web/src/App.tsx — keep the two in step): an approval they can
+ * server-side twin of `isActionRequired` in web/src/App.tsx, `src/state/open-decisions.ts`): an approval they can
  * clear, an unanswered question, a proposed-task card, a blocked task, an open review card (skill /
  * policy / secret / automation / agent edit …). Live session `notification` cards are left out: they are
  * transient "the TUI is idle" pings, stale by morning.
@@ -28,6 +28,7 @@ import type { AgentOS } from '../kernel';
 import type { FeedMessage, TerminalManager } from '../terminal';
 import { canApprove, type ApprovalLevel, type Member } from '../types';
 import { chatLink, consolePage, type ChatPlatform } from '../governance/chat-links';
+import { openDecisionKind, type OpenDecisionKind } from '../state/open-decisions';
 import { localDayBounds } from './digest';
 import { prWaitsFor } from './waits';
 
@@ -42,13 +43,7 @@ export const STATS_WINDOW_MS = 30 * 24 * 3_600_000;
 /** Most items listed in one message (overflow → "+N more"). */
 const MAX_ITEMS = 10;
 
-/** Review-card kinds that wait on a person — the server twin of the console's `REVIEW_KINDS`. */
-const REVIEW_KINDS = new Set([
-  'skill.proposed', 'skill.request', 'host.proposed', 'connection.request', 'connection.expired', 'policy.proposal',
-  'secret.request', 'automation.proposed', 'agent.update.proposed', 'goal.update.proposed', 'app.proposed',
-]);
-
-export type DecisionKind = 'approval' | 'question' | 'proposed' | 'blocked' | 'review' | 'merge';
+export type DecisionKind = OpenDecisionKind | 'merge';
 
 export interface DecisionItem {
   id: string;
@@ -92,18 +87,11 @@ export function decisionsFor(tm: TerminalManager, member: Member, os?: AgentOS):
 }
 
 function kindOf(m: FeedMessage, member: Member): DecisionKind | null {
-  if (m.type === 'approval') {
-    // Only an approval this person can actually clear is on them; a member sees their run's card for
-    // awareness, but it is waiting on an admin/owner.
-    return m.status === 'pending' && m.level && canApprove(member.role, m.level as ApprovalLevel) ? 'approval' : null;
-  }
-  if (m.type === 'question') return m.status === 'pending' ? 'question' : null;
-  if (m.type === 'task.proposed') return m.status === 'open' ? 'proposed' : null;
-  if (m.type === 'task') {
-    const a = (m.args ?? {}) as { event?: string; taskStatus?: string };
-    return m.status === 'open' && a.event === 'blocked' && a.taskStatus === 'blocked' ? 'blocked' : null;
-  }
-  return m.status === 'open' && REVIEW_KINDS.has(m.type) ? 'review' : null;
+  const kind = openDecisionKind(m);
+  // Only an approval this person can actually clear is on them; a member sees their run's card for
+  // awareness, but it is waiting on an admin/owner.
+  if (kind === 'approval' && !(m.level && canApprove(member.role, m.level as ApprovalLevel))) return null;
+  return kind;
 }
 
 function titleOf(m: FeedMessage, kind: DecisionKind): string {

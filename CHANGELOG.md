@@ -8,6 +8,21 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.516.1] - 2026-12-23
+
+### Fixed
+- **Open decisions no longer drop out of the Inbox on a busy tenant.** The feed took the newest 500 cards of
+  the whole tenant before filtering to the viewer, so at 300+ cards a day a pending approval, question,
+  blocked or proposed task, or review card left the Inbox, the bell and the Decisions digest in under two
+  days. The feed now always adds every open decision, whatever its age; other activity still ages out. On a
+  copy of one tenant's data this brought back 117 cards and lost none. Pinned by
+  `scripts/inbox-open-decisions-test.cjs`.
+  **For users:** Your Inbox now keeps everything still waiting on you, however old, so you may see older items reappear. [Open Inbox](#/inbox)
+- "Dismiss all" on Inbox activity no longer hides blocked tasks, proposed tasks and review cards that are
+  still waiting on you.
+- The Decisions digest counts retro suggestions, as the Inbox does. The two now share one definition
+  (`src/state/open-decisions.ts`).
+
 ## [0.516.0] - 2026-12-22
 
 ### Added
