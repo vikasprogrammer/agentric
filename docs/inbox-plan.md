@@ -291,14 +291,24 @@ human reaching the card later found it dead — fleet, 30 days: 57 of 88 approva
 
 Pinned by `scripts/durable-approval-test.cjs`.
 
+## 5d. Open decisions never age out of the feed (v0.516.1)
+
+`listMessages` reads the newest 500 cards of the whole tenant, then filters to the viewer. On a tenant
+writing 300+ cards a day that window is under two days, so pending approvals, questions, blocked and proposed
+tasks and review cards vanished from the Inbox, the bell and the digest while agents still waited on them.
+The feed is now that window PLUS every open decision of any age (`OPEN_DECISION_IDS_SQL`). Deliberately not
+included: old activity and session `notification` ("Waiting on you") cards, which still age out — many of the
+latter outlive their session. "Dismiss all" leaves every open decision in place. Pinned by
+`scripts/inbox-open-decisions-test.cjs`, which also pins the query plan and the console/server kind lists.
+
 ## 5c. The Decisions digest (v0.502.0)
 
 Every Inbox item is pinged ONCE when raised (approval/question/review DMs) and then sinks; fleet questions
 took 7–35 h to answer and most `partial` outcomes were an agent waiting on a person. `src/edge/decisions.ts`
 sends each person ONE DM a day listing what is still on them.
 
-- **What counts** = the person's `mine` Inbox filtered by the server port of the console's
-  `isActionRequired` (keep the two in step): approvals they can clear (`canApprove`), unanswered questions,
+- **What counts** = the person's `mine` Inbox filtered by `openDecisionKind` (`src/state/open-decisions.ts`),
+  the server twin of the console's `isActionRequired` (keep the two in step): approvals they can clear (`canApprove`), unanswered questions,
   open `task.proposed`, blocked task cards, open review cards. Session `notification` cards are excluded.
 - **When**: hourly upkeep tick, at/after `decisionsDigestHour` (server-local, default 9), once per person
   per day (guard = `decisions.digest.sent` / `.undeliverable` audit). Only if an item has waited ≥4 h and
