@@ -19,7 +19,7 @@ import { clipText } from './state/session-activity';
 import { ProgressPosition } from './state/session-progress';
 import { computeAgentStat } from './state/agent-stats';
 import { metricChanges, parseGoalMetric } from './state/goal-metric';
-import { OPEN_DECISION_IDS_SQL, openDecisionKind } from './state/open-decisions';
+import { decisionFor, isWaitingCard, OPEN_DECISION_IDS_SQL, openDecisionKind, WAITING_TITLE, type OpenDecisionKind } from './state/open-decisions';
 import { agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, claudeMdPatchOf, contentHash, diffStat, readAgentSnapshot, resolveClaudeMd, type ClaudeMdPatch } from './state/agent-edit';
 import { mintToolRouterSessionAsync, COMPOSIO_KEY_HEADER, serviceUserId, type MintOptions } from './connectors/composio';
 import { listConnectedAccounts } from './connectors/composio';
@@ -682,6 +682,11 @@ export interface FeedMessage {
   sessionTitle?: string;
   /** Whether the requesting viewer has marked this read (per-member; absent on the agent's own feed). */
   read?: boolean;
+  /** Feed only: the decision this card is waiting on the VIEWER for ({@link decisionFor}). The one flag the
+   *  bell, the Inbox and the Decisions digest count. */
+  needsYou?: OpenDecisionKind;
+  /** Feed only: a live session waiting for input, as opposed to an alert (both are `notification`). */
+  waiting?: boolean;
   /** Explicit recipient routing: when set, visibility is governed by this Audience rather than the
    *  card's session provenance (the path a session-less card — e.g. a Tasks notification — reaches the
    *  right person). `audienceId` holds the member id / approval level, per `audienceKind`. */
@@ -3535,7 +3540,12 @@ export class TerminalManager {
       .map((m) => (m.args as { taskId?: string }).taskId ?? '').filter(Boolean);
     const runs = blockedIds.length ? this.taskRunStates(blockedIds) : {};
     const waits = blockedIds.length ? this.taskOpenWaits(blockedIds) : {};
-    return msgs.map((m) => (m.type === 'task.proposed' ? this.hydrateTaskProposalCard(m) : m.type === 'task' ? this.hydrateTaskCard(m, runs, waits) : m));
+    return msgs.map((m) => {
+      const card = m.type === 'task.proposed' ? this.hydrateTaskProposalCard(m) : m.type === 'task' ? this.hydrateTaskCard(m, runs, waits) : m;
+      // With no viewer (demo) there is nobody to gate on, so it reads as the owner's.
+      const needsYou = decisionFor(card, viewer?.role ?? 'owner');
+      return needsYou ? { ...card, needsYou } : isWaitingCard(card) ? { ...card, waiting: true } : card;
+    });
   }
 
   /** Mark one message read for a member (per-member; idempotent upsert). Visibility-guarded like the
@@ -4612,6 +4622,7 @@ export class TerminalManager {
     // (0) crash detection on the timer — flip any running row whose pane vanished with no end signal to
     // `crashed` and fire its (always-on) notification NOW, instead of waiting for the next console poll.
     this.sweepCrashed(alive);
+    try { this.sweepStaleWaiting(alive); } catch { /* tidying a card must never stop the reaper */ }
 
     // (0b) …and the inverse. A crash mark is a CLAIM ("the pane is gone"), and unlike a human `stop` it
     // plants no stay-stopped sentinel — deliberately, because a crash should be recoverable. So ttyd's
@@ -9441,16 +9452,35 @@ export class TerminalManager {
     // "Waiting for your input" after a turn is just the reply having landed — and in Messages the reply
     // IS the notice. A permission prompt is different: nothing else would surface it, so it still bells.
     if (kind !== 'permission_prompt' && this.chatHome(sessionId)) return;
+    // A run that already reported is finished, not waiting: its idle prompt would undo the "Finished" card.
+    if (kind === 'idle_prompt' && this.db.prepare("SELECT 1 FROM term_sessions WHERE id = ? AND status = 'done'").get(sessionId)) return;
     const fallback = kind === 'permission_prompt' ? 'Claude needs permission to continue.' : 'Claude is waiting for your input.';
     const body = (message || '').trim() || fallback;
-    this.addMessage({ type: 'notification', sessionId, agent, title: `Waiting — ${agent}`, body, status: 'open', audienceKind: 'sessionOwner', audienceId: sessionId });
+    this.addMessage({ type: 'notification', sessionId, agent, title: `${WAITING_TITLE}${agent}`, body, status: 'open', audienceKind: 'sessionOwner', audienceId: sessionId });
     this.audit(sessionId, agent, 'session.notified', { kind, message });
-    this.fireSessionEvent(sessionId, agent, 'waiting', `Waiting — ${agent}`, body);
+    this.fireSessionEvent(sessionId, agent, 'waiting', `${WAITING_TITLE}${agent}`, body);
   }
 
   /** Drop any open 'waiting' notification for a session — once it reports/ends, the bell is stale. */
   private clearNotifications(sessionId: string): void {
     this.db.prepare("DELETE FROM messages WHERE session_id = ? AND type = 'notification' AND status = 'open'").run(sessionId);
+  }
+
+  /**
+   * Drop the waiting cards of sessions that are over. The normal ends clear their own; a crash, a pane that
+   * went away under a `done` run and a deleted session did not, and each left a "Waiting on you" that could
+   * never be answered. One sweep covers every such path, including ones added later. `alive` null = liveness
+   * unknown, so a `done` session keeps its card.
+   */
+  private sweepStaleWaiting(alive: Set<string> | null): number {
+    const rows = this.db
+      .prepare(`SELECT m.id, s.status, s.tmux FROM messages m LEFT JOIN term_sessions s ON s.id = m.session_id
+                 WHERE m.type = 'notification' AND m.status = 'open' AND m.title LIKE '${WAITING_TITLE}%'`)
+      .all<{ id: string; status: string | null; tmux: string | null }>();
+    const stale = rows.filter((r) => !r.status || r.status === 'stopped' || r.status === 'crashed' || (r.status === 'done' && !!alive && !alive.has(r.tmux ?? '')));
+    const del = this.db.prepare('DELETE FROM messages WHERE id = ?');
+    for (const r of stale) del.run(r.id);
+    return stale.length;
   }
 
   /** Agent self-reports a finished task: emits a 'completed' card with outcome + summary. An optional

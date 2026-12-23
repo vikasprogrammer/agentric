@@ -7,11 +7,9 @@
  * then sank under the day's other pings. Questions took 7–35 h on average to answer. What was missing was
  * not another real-time ping but a standing list: "here is what is still on you, oldest first".
  *
- * What counts is exactly what the console's Inbox "Needs you" shows the person in its `mine` scope (the
- * server-side twin of `isActionRequired` in web/src/App.tsx, `src/state/open-decisions.ts`): an approval they can
- * clear, an unanswered question, a proposed-task card, a blocked task, an open review card (skill /
- * policy / secret / automation / agent edit …). Live session `notification` cards are left out: they are
- * transient "the TUI is idle" pings, stale by morning.
+ * What counts is exactly what the console's bell and Inbox "Needs you" show the person: every card the feed
+ * stamps `needsYou` in their `mine` scope (`src/state/open-decisions.ts`). A session waiting for input is
+ * not one: it is a transient "the TUI is idle" ping, stale by morning.
  *
  * Noise rules (it is a DM to a human — the cost of a wrong one is someone muting the bot):
  *  - sent only when at least one item has waited {@link MIN_WAIT_MS} but less than {@link STALE_MS} (a
@@ -26,9 +24,9 @@
  */
 import type { AgentOS } from '../kernel';
 import type { FeedMessage, TerminalManager } from '../terminal';
-import { canApprove, type ApprovalLevel, type Member } from '../types';
+import type { Member } from '../types';
 import { chatLink, consolePage, type ChatPlatform } from '../governance/chat-links';
-import { openDecisionKind, type OpenDecisionKind } from '../state/open-decisions';
+import type { OpenDecisionKind } from '../state/open-decisions';
 import { localDayBounds } from './digest';
 import { prWaitsFor } from './waits';
 
@@ -70,7 +68,7 @@ export interface TeamLine { member: Member; waiting: number; oldestAt: number; s
 export function decisionsFor(tm: TerminalManager, member: Member, os?: AgentOS): DecisionItem[] {
   const out: DecisionItem[] = [];
   for (const m of tm.listMessages(member, 'mine')) {
-    const kind = kindOf(m, member);
+    const kind = m.needsYou;
     if (!kind) continue;
     out.push({ id: m.id, kind, agent: m.agent || '', title: titleOf(m, kind), createdAt: m.createdAt });
   }
@@ -84,14 +82,6 @@ export function decisionsFor(tm: TerminalManager, member: Member, os?: AgentOS):
     }
   }
   return out.sort((a, b) => a.createdAt - b.createdAt);
-}
-
-function kindOf(m: FeedMessage, member: Member): DecisionKind | null {
-  const kind = openDecisionKind(m);
-  // Only an approval this person can actually clear is on them; a member sees their run's card for
-  // awareness, but it is waiting on an admin/owner.
-  if (kind === 'approval' && !(m.level && canApprove(member.role, m.level as ApprovalLevel))) return null;
-  return kind;
 }
 
 function titleOf(m: FeedMessage, kind: DecisionKind): string {

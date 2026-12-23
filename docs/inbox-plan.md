@@ -291,6 +291,24 @@ human reaching the card later found it dead — fleet, 30 days: 57 of 88 approva
 
 Pinned by `scripts/durable-approval-test.cjs`.
 
+## 5e. One "needs you", and the bell as a preview of the Inbox (v0.517.0)
+
+The bell, the Inbox and the digest each had their own idea of what needs a person, so the bell could read 206
+(all finished runs) while the Inbox listed four decisions the bell never showed. Now:
+
+- **The server decides.** `listMessages` stamps `needsYou` (approval · question · proposed · blocked · review)
+  on each card for the person looking (`decisionFor`, `src/state/open-decisions.ts`). The bell, tab title,
+  sidebar badge, Inbox section and digest all count that flag. An approval you cannot clear is not yours: the
+  member whose run raised it sees it under Activity.
+- **The bell's number is decisions only.** Approvals, questions and blocked tasks are listed first, since an
+  agent is held up on them. Finished runs, waiting sessions and alerts sit under Recent, uncounted. A crash
+  from the last day adds a plain dot until the bell is opened. A click lands on the card (`#/inbox/<id>`).
+- **Waiting sessions and alerts are not decisions.** They share the `notification` type and are told apart by
+  `waiting`; the Inbox lists both in their own dismissable section.
+- **A waiting card ends with its session.** `sweepStaleWaiting` runs with the reaper and covers crashes, lost
+  panes and deleted sessions; a run that already reported no longer posts one when its prompt goes idle.
+- **Prefs** choose what pops in and what Recent lists. They cannot hide a decision.
+
 ## 5d. Open decisions never age out of the feed (v0.516.1)
 
 `listMessages` reads the newest 500 cards of the whole tenant, then filters to the viewer. On a tenant
@@ -307,9 +325,8 @@ Every Inbox item is pinged ONCE when raised (approval/question/review DMs) and t
 took 7–35 h to answer and most `partial` outcomes were an agent waiting on a person. `src/edge/decisions.ts`
 sends each person ONE DM a day listing what is still on them.
 
-- **What counts** = the person's `mine` Inbox filtered by `openDecisionKind` (`src/state/open-decisions.ts`),
-  the server twin of the console's `isActionRequired` (keep the two in step): approvals they can clear (`canApprove`), unanswered questions,
-  open `task.proposed`, blocked task cards, open review cards. Session `notification` cards are excluded.
+- **What counts** = the cards the feed flags `needsYou` for that person (§5e): approvals they can clear,
+  unanswered questions, open `task.proposed`, blocked task cards, open review cards.
 - **When**: hourly upkeep tick, at/after `decisionsDigestHour` (server-local, default 9), once per person
   per day (guard = `decisions.digest.sent` / `.undeliverable` audit). Only if an item has waited ≥4 h and
   <14 d; older items are one "probably stale" footer line and never trigger (live inboxes held cards up to
