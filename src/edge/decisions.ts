@@ -11,8 +11,11 @@
  * stamps `needsYou` in their `mine` scope (`src/state/open-decisions.ts`). A session waiting for input is
  * not one: it is a transient "the TUI is idle" ping, stale by morning.
  *
+ * Below that, **what finished**: tasks (and runs) this person chose to hear about once a day instead of one
+ * DM each. "Task done" is held here by default ({@link finishedFor}). Finished work alone is enough to send.
+ *
  * Noise rules (it is a DM to a human — the cost of a wrong one is someone muting the bot):
- *  - sent only when at least one item has waited {@link MIN_WAIT_MS} but less than {@link STALE_MS} (a
+ *  - decisions trigger it only when at least one has waited {@link MIN_WAIT_MS} but less than {@link STALE_MS} (a
  *    fresh item already got its own ping; an ancient one is backlog, shown as one cleanup line);
  *  - at most once per person per server-local day, at/after `decisionsDigestHour` (guarded on the
  *    `decisions.digest.sent` / `.undeliverable` audit, so a restart never re-sends);
@@ -92,7 +95,54 @@ function titleOf(m: FeedMessage, kind: DecisionKind): string {
     : kind === 'blocked' ? (task ? `Blocked: ${task}` : m.title)
     : kind === 'proposed' ? `${m.title}${m.body ? ` — ${m.body.split('\n')[0]}` : ''}`
     : m.title;
-  const one = raw.replace(/\s+/g, ' ').trim();
+  return oneLine(raw);
+}
+
+export interface FinishedItem { id: string; kind: 'task' | 'run'; title: string; agent: string; at: number }
+
+/** How far back the finished list reaches when the last digest is older than that (or never went out). */
+export const FINISHED_WINDOW_MS = 3 * 24 * 3_600_000;
+const MAX_FINISHED = 8;
+
+/**
+ * Work that finished since this person's last digest and was HELD for it: the notifiers put the member's id
+ * in `daily` on the audit row instead of sending a DM (tenant-registry.ts `byDmChoice`), so this list is
+ * exactly the DMs that didn't go out. Newest first; a task finished twice counts once, and a run that did a
+ * listed task is not listed again.
+ */
+export function finishedFor(os: AgentOS, member: Member, now = Date.now()): FinishedItem[] {
+  const last = os.db
+    .prepare("SELECT MAX(ts) AS ts FROM audit_events WHERE type = 'decisions.digest.sent' AND ts >= ? AND json_extract(data, '$.member') = ?")
+    .get<{ ts: number | null }>(now - FINISHED_WINDOW_MS, member.id)?.ts;
+  const rows = os.db
+    .prepare(`SELECT ts, type, run_id, data FROM audit_events
+              WHERE type IN ('task.notified','session.event.notified') AND ts > ? AND data LIKE ? ORDER BY ts DESC`)
+    .all<{ ts: number; type: string; run_id: string; data: string }>(last ?? now - FINISHED_WINDOW_MS, `%"daily":[%"${member.id}"%`);
+  const taskRow = os.db.prepare('SELECT title, assignee, status FROM tasks WHERE id = ?');
+  const runRow = os.db.prepare('SELECT title, agent, spawned_by FROM term_sessions WHERE id = ?');
+  const out: FinishedItem[] = [];
+  const seen = new Set<string>();
+  const runs: { item: FinishedItem; task?: string }[] = [];
+  for (const r of rows) {
+    if (r.type === 'task.notified') {
+      const id = (JSON.parse(r.data) as { id?: string }).id ?? '';
+      const t = taskRow.get<{ title: string; assignee: string | null; status: string }>(id);
+      if (!t || t.status !== 'done' || seen.has(id)) continue; // reopened since: not finished any more
+      seen.add(id);
+      out.push({ id, kind: 'task', title: oneLine(t.title), agent: t.assignee?.startsWith('agent:') ? t.assignee.slice(6) : '', at: r.ts });
+    } else {
+      const s = runRow.get<{ title: string; agent: string; spawned_by: string | null }>(r.run_id);
+      if (!s || seen.has(r.run_id)) continue;
+      seen.add(r.run_id);
+      runs.push({ item: { id: r.run_id, kind: 'run', title: oneLine(s.title), agent: s.agent, at: r.ts }, task: s.spawned_by?.startsWith('task:') ? s.spawned_by.slice(5) : undefined });
+    }
+  }
+  for (const r of runs) if (!r.task || !seen.has(r.task)) out.push(r.item);
+  return out.sort((a, b) => b.at - a.at);
+}
+
+function oneLine(s: string): string {
+  const one = s.replace(/\s+/g, ' ').trim();
   return one.length > 140 ? `${one.slice(0, 139)}…` : one;
 }
 
@@ -143,11 +193,14 @@ export function renderDecisions(
   team: TeamLine[],
   origin: string,
   now = Date.now(),
+  finished: FinishedItem[] = [],
 ): string {
   const b = (s: string) => (platform === 'slack' ? `*${s}*` : platform === 'discord' ? `**${s}**` : s);
   const stale = items.filter((i) => now - i.createdAt >= STALE_MS);
   items = items.filter((i) => now - i.createdAt < STALE_MS);
   const lines: string[] = [];
+  const done = finishedLines(platform, finished, origin, b);
+  if (!items.length && done.length) return done.join('\n'); // nothing to decide: just the news
   const oldest = items[0] ? ago(now - items[0].createdAt) : '';
   lines.push(`${b(`${items.length} ${items.length === 1 ? 'decision is' : 'decisions are'} waiting on you`)}${oldest ? ` — the oldest for ${oldest}` : ''}.`);
   for (const it of items.slice(0, MAX_ITEMS)) {
@@ -167,15 +220,28 @@ export function renderDecisions(
     }
     if (team.length > 6) lines.push(`• …and ${team.length - 6} more people.`);
   }
+  if (done.length) lines.push('', ...done);
   return lines.join('\n');
+}
+
+function finishedLines(platform: ChatPlatform, finished: FinishedItem[], origin: string, b: (s: string) => string): string[] {
+  if (!finished.length) return [];
+  const tasks = finished.filter((f) => f.kind === 'task').length;
+  const runs = finished.length - tasks;
+  const count = [tasks ? `${tasks} task${tasks === 1 ? '' : 's'}` : '', runs ? `${runs} run${runs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  const lines = [b(`Finished since your last digest: ${count}`)];
+  for (const f of finished.slice(0, MAX_FINISHED)) lines.push(`✅ ${f.title}${f.agent ? ` — ${f.agent}` : ''}`);
+  if (finished.length > MAX_FINISHED) lines.push(`…and ${finished.length - MAX_FINISHED} more.`);
+  lines.push(chatLink(platform, consolePage(origin, tasks ? 'tasks' : 'sessions'), tasks ? 'Open Tasks' : 'Open Sessions'));
+  return lines;
 }
 
 export interface DecisionsSendResult { member: string; outcome: 'sent' | 'undeliverable' | 'nothing' | 'fresh' | 'stale' | 'already' }
 
 /**
  * The scheduled hook (hourly upkeep tick). For every active member, once per server-local day at/after the
- * configured hour: build their list, skip when it is empty or nothing in it has waited {@link MIN_WAIT_MS},
- * otherwise deliver one DM via `deliver` (returns how many platforms it reached). Owners/admins get the
+ * configured hour: build their list, skip when nothing in it has waited {@link MIN_WAIT_MS} and no held
+ * finished work is due, otherwise deliver one DM via `deliver` (returns how many platforms it reached). Owners/admins get the
  * team lines too. Audited per member (`decisions.digest.sent` / `.undeliverable`).
  */
 export async function maybeSendDecisions(
@@ -199,15 +265,18 @@ export async function maybeSendDecisions(
     if (member.status !== 'active') continue;
     if (done.has(member.id)) { out.push({ member: member.id, outcome: 'already' }); continue; }
     const items = decisionsFor(tm, member, os);
-    if (!items.length) { out.push({ member: member.id, outcome: 'nothing' }); continue; }
+    const finished = finishedFor(os, member, t);
     const current = items.filter((i) => t - i.createdAt < STALE_MS);
-    if (!current.length) { out.push({ member: member.id, outcome: 'stale' }); continue; }
-    if (t - current[0].createdAt < MIN_WAIT_MS) { out.push({ member: member.id, outcome: 'fresh' }); continue; }
+    if (!finished.length) {
+      if (!items.length) { out.push({ member: member.id, outcome: 'nothing' }); continue; }
+      if (!current.length) { out.push({ member: member.id, outcome: 'stale' }); continue; }
+      if (t - current[0].createdAt < MIN_WAIT_MS) { out.push({ member: member.id, outcome: 'fresh' }); continue; }
+    }
     const stats = decisionStats(os, member, t);
     const team = member.role === 'owner' || member.role === 'admin' ? teamLines(os, tm, member, t) : [];
     let reached = 0;
-    try { reached = await deliver(member, (p) => renderDecisions(p, items, stats, team, origin, t)); } catch { reached = 0; }
-    const data = { member: member.id, iso, items: current.length, stale: items.length - current.length, oldestHours: Math.round((t - current[0].createdAt) / 3_600_000), byKind: countKinds(current), medianHours: stats.medianHours };
+    try { reached = await deliver(member, (p) => renderDecisions(p, items, stats, team, origin, t, finished)); } catch { reached = 0; }
+    const data = { member: member.id, iso, items: current.length, stale: items.length - current.length, finished: finished.length, oldestHours: current[0] ? Math.round((t - current[0].createdAt) / 3_600_000) : 0, byKind: countKinds(current), medianHours: stats.medianHours };
     os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: 'system', type: reached ? 'decisions.digest.sent' : 'decisions.digest.undeliverable', data });
     out.push({ member: member.id, outcome: reached ? 'sent' : 'undeliverable' });
   }

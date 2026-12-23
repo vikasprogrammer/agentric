@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -10240,6 +10240,17 @@ function StandingSuggestionsPanel({ suggestions, context, onAdd }: { suggestions
   )
 }
 
+/** Profile → Notifications → which routine news is DM'd. Mirrors DM_CHOICES in src/types.ts. */
+const DM_META: { kind: DmKind; label: string; choices: DmWhen[]; adminOnly?: boolean }[] = [
+  { kind: 'taskDone', label: 'A task of mine is done', choices: ['now', 'daily', 'off'] },
+  { kind: 'finished', label: 'My session finished', choices: ['now', 'daily', 'off'] },
+  { kind: 'waiting', label: 'My session is waiting for me', choices: ['now', 'off'] },
+  { kind: 'started', label: 'An agent started a run for me', choices: ['now', 'off'] },
+  { kind: 'reviews', label: 'An agent asks for a review (secret, skill, automation…)', choices: ['now', 'daily'], adminOnly: true },
+  { kind: 'alerts', label: 'Fleet alerts', choices: ['now', 'off'], adminOnly: true },
+]
+const DM_WHEN_LABEL: Record<DmWhen, string> = { now: 'Right away', daily: 'Once a day', off: 'Never' }
+
 function ProfilePage({ me, prefs, onSavePrefs, onProfileChange }: {
   me: Member
   prefs: NotificationPrefs
@@ -10391,7 +10402,23 @@ function ProfilePage({ me, prefs, onSavePrefs, onProfileChange }: {
         <div className="grid gap-1.5 sm:grid-cols-2">
           <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={prefs.toasts} onChange={() => onSavePrefs({ ...prefs, toasts: !prefs.toasts })} /><span>Show pop-in toasts</span></label>
           <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={prefs.sound} onChange={() => onSavePrefs({ ...prefs, sound: !prefs.sound })} /><span>Play a sound</span></label>
-          <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={prefs.dm} onChange={() => onSavePrefs({ ...prefs, dm: !prefs.dm })} /><span>Also DM me on Slack/Discord</span></label>
+        </div>
+        <div className="my-1 border-t" />
+        <div className="text-sm font-medium">Direct messages (Slack, Discord, Telegram)</div>
+        <p className="text-xs text-muted-foreground">Approvals, questions, blocked tasks, crashes and messages sent to you always arrive right away. "Once a day" adds the item to your daily digest. If your workspace has the digest off, it only shows in the Inbox, and reviews arrive right away.</p>
+        <div className="space-y-1.5">
+          {DM_META.filter((d) => !d.adminOnly || me.role !== 'member').map((d) => (
+            <label key={d.kind} className="flex items-center justify-between gap-3 text-sm">
+              <span className="min-w-0">{d.label}</span>
+              <select
+                className="h-8 shrink-0 rounded-md border bg-background px-2 text-sm"
+                value={prefs.dms[d.kind]}
+                onChange={(e) => onSavePrefs({ ...prefs, dms: { ...prefs.dms, [d.kind]: e.target.value as DmWhen } })}
+              >
+                {d.choices.map((c) => <option key={c} value={c}>{DM_WHEN_LABEL[c]}</option>)}
+              </select>
+            </label>
+          ))}
         </div>
       </section>
 

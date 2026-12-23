@@ -341,6 +341,25 @@ Pinned by `scripts/decisions-digest-test.cjs`.
 waiting on a merge" signal the digest had no source for. Each open PR wait becomes ONE `merge` item (🔀,
 "merge or close", with the PR link) for the run-as member, or owners/admins when the run had none.
 
+**What finished (v0.518.0)** — the digest also lists tasks (and runs) the person chose to hear about once a day.
+The notifiers put the member's id in `daily` on the `task.notified` / `session.event.notified` audit row instead
+of sending; `finishedFor` reads those rows since that person's last digest (at most 3 days), so it lists exactly
+the DMs that were held. Finished work alone triggers a digest; a stale backlog still never does.
+
+**DM choices (v0.518.0)** — `NotificationPrefs.dms`, one of `now | daily | off` per kind (`DM_CHOICES` in
+`src/types.ts`; the console mirrors it, pinned by the test):
+
+| Kind | Default | Choices |
+|---|---|---|
+| `taskDone` | daily | now, daily, off |
+| `finished` / `waiting` / `started` (own sessions) | off | now, off (`finished` also daily) |
+| `reviews` | now | now, daily (they are in the digest while open; with the digest off, sent now) |
+| `alerts` | now | now, off |
+
+Everything that asks for something is not configurable: approvals, questions, tasks blocked on a person, task
+assignments, crashes, hand-offs, `notify`. The pre-0.518 `dm: true` switch reads as `now` for the three session
+kinds. Pinned by `scripts/dm-choices-test.cjs`.
+
 ## 5d. Event-driven waits (v0.503.0)
 
 The other side of a human gate: what the AGENT does while it waits. Before this it could end and hope

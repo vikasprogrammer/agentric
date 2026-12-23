@@ -1148,19 +1148,21 @@ export interface Msg {
 }
 
 /** Per-member notification preferences (mirrors src/types.ts NotificationPrefs). Which session events
- *  ping ME in the console bell + toast, and whether they also chime / DM me on Slack/Discord. */
+ *  ping ME in the console bell + toast, and which routine news is DM'd to me. */
+export type DmWhen = 'now' | 'daily' | 'off'
+export type DmKind = 'taskDone' | 'finished' | 'waiting' | 'started' | 'reviews' | 'alerts'
 export interface NotificationPrefs {
   events: { completed: boolean; waiting: boolean; crashed: boolean; approval: boolean; question: boolean }
   toasts: boolean
   sound: boolean
-  dm: boolean
+  dms: Record<DmKind, DmWhen>
 }
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   events: { completed: true, waiting: true, crashed: true, approval: true, question: true },
   toasts: true,
   sound: false,
-  dm: false,
+  dms: { taskDone: 'daily', finished: 'off', waiting: 'off', started: 'off', reviews: 'now', alerts: 'now' },
 }
 
 export type ExecMode = 'interactive' | 'headless'

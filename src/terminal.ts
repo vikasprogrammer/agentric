@@ -1046,7 +1046,7 @@ export interface SessionEventNotice {
 /** What the transfer sink receives when a session is handed off to another member ({@link
  *  TerminalManager.transferSession}). The new owner inherits accountability for a run they didn't start,
  *  so the registry DMs them out-of-band on their linked Slack/Discord — a hand-off nobody sees is a
- *  hand-off nobody picks up. Always-on (not gated on the `dm` pref): a deliberate person-to-person
+ *  hand-off nobody picks up. Always-on (not one of the DM choices): a deliberate person-to-person
  *  reassignment is a direct ask, not a lifecycle beat. */
 export interface TransferNotice {
   sessionId: string;
@@ -1247,7 +1247,7 @@ export class TerminalManager {
   private reviewNotifier?: (notice: ReviewNotice) => void;
   setReviewNotifier(fn: (notice: ReviewNotice) => void): void { this.reviewNotifier = fn; }
   /** Optional sink notified when one of a member's sessions starts waiting / finishes / crashes, so the
-   *  registry can DM the run's owner out-of-band (gated on their `dm` preference). Set by the registry
+   *  registry can DM the run's owner out-of-band (per their DM choices). Set by the registry
    *  once the chat sockets exist; absent = no push (the inbox card is always written regardless). */
   private sessionEventNotifier?: (notice: SessionEventNotice) => void;
   setSessionEventNotifier(fn: (notice: SessionEventNotice) => void): void { this.sessionEventNotifier = fn; }
@@ -3743,7 +3743,7 @@ export class TerminalManager {
 
     // "Picked up" beat for a DELEGATED, unattended run (automation/task provenance): its owner isn't
     // watching the console, so without this they learn nothing until it finishes, asks, or crashes. Fire a
-    // `started` lifecycle event → an opt-in DM to the run's owner (gated on their `dm` pref; no inbox card,
+    // `started` lifecycle event → an opt-in DM to the run's owner (their `dms.started` choice; no inbox card,
     // to keep the feed agent-authored). Deliberately scoped: a console-spawned run (the operator is right
     // there) and a chat run (its thread already gets an "on it" ack) skip this, so it's a signal, not noise.
     if (spawnedBy && (spawnedBy.startsWith('automation:') || spawnedBy.startsWith('task:'))) {

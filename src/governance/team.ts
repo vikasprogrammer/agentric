@@ -110,8 +110,11 @@ export class TeamStore {
   /** Persist a member's notification prefs (sanitized over the defaults) and return the resolved set.
    *  Spreads over the existing blob so a sibling key (navPins) survives. */
   setNotificationPrefs(memberId: string, prefs: unknown): NotificationPrefs {
-    const clean = sanitizeNotificationPrefs(prefs);
-    this.writeRawPrefs(memberId, { ...this.rawPrefs(memberId), ...clean });
+    // Over the stored blob, not the defaults: a tab opened before `dms` existed saves without it, and that
+    // must not reset the member's choices.
+    const raw = this.rawPrefs(memberId);
+    const clean = sanitizeNotificationPrefs({ ...raw, ...(prefs && typeof prefs === 'object' ? prefs : {}) });
+    this.writeRawPrefs(memberId, { ...raw, ...clean });
     return clean;
   }
 
