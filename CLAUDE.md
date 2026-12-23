@@ -946,6 +946,12 @@ drift and prints the one-line fix.
   keys out of other sessions' `connectors/*.mcp.json`), so expect denials where a prompt relied on it.
   `~/.ssh`/`~/.aws` are deliberately NOT in the shell list (infra agents use keys by design). Obfuscation
   beats any intent check; the real wall is `AOS_UID_ISOLATION`.
+- **An agent's `pkill` can take down every tenant on the box.** Agents share the server's OS user, and BSD
+  `pkill` treats anything after the first pattern as MORE patterns: `pkill -f "next-server" -u $USER -n` matched
+  every process under the home folder and killed three tenants' servers plus every tmux server, twice in an hour
+  (northwind, 2026-12-23). `src/governance/process-kill.ts` denies a kill that would reach our own processes.
+  When many sessions "crash" at the same second, check whether the SERVER restarted at that second too, then
+  `log show … process == "launchd"` for `sent by pkill`.
 - **The box owner's `~/.claude` is an undeclared input to every agent.** A session runs as the same OS user
   as the human who owns the machine, so it loads their user-scope `settings.json` — `enabledPlugins` above
   all, which drags in a plugin's subagent types, skills, slash commands and **SessionStart prompt hooks**.

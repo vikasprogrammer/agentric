@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.517.1] - 2026-12-23
+
+### Fixed
+- **An agent can no longer kill the server and every session with a loose `pkill`.** On a Mac tenant an agent
+  stopping its dev server ran `pkill -f "next-server" -u $USER -n`; macOS reads options after the first pattern
+  as more patterns, so the user name matched every tenant's server and tmux, and every live run was reported as
+  crashed. The gate now denies a `pkill`, `killall`, `pgrep | kill`, `kill -1` or `tmux kill-server` that would
+  reach Agentric's own processes, on every tenant, and tells the agent how to stop only what it started.
+  Replayed over 30 days of real commands on four tenants (1,712), it denies only that line. Pinned by
+  `scripts/process-kill-test.cjs`.
+
 ## [0.517.0] - 2026-12-23
 
 ### Changed
