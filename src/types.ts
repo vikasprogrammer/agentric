@@ -39,14 +39,29 @@ export interface Member {
   avatar?: string;
 }
 
+/** When a kind of news reaches a person's chat: straight away, in the once-a-day digest, or never. */
+export type DmWhen = 'now' | 'daily' | 'off';
+
+/** The DM kinds a member can tune, each with the choices that make sense for it (first = strongest). A
+ *  "waiting" ping is stale by morning, so it has no `daily`; an open review is always in the digest while
+ *  it waits, so the quietest it gets is `daily`. */
+export const DM_CHOICES = {
+  taskDone: ['now', 'daily', 'off'],
+  finished: ['now', 'daily', 'off'],
+  waiting: ['now', 'off'],
+  started: ['now', 'off'],
+  reviews: ['now', 'daily'],
+  alerts: ['now', 'off'],
+} as const satisfies Record<string, readonly DmWhen[]>;
+export type DmKind = keyof typeof DM_CHOICES;
+
 /**
  * Per-member notification preferences — which session events raise an in-app notification for THIS
  * person, and through which channels. The inbox card itself is always written (audience-scoped as
  * before); these prefs only decide what pings the member: the console bell/toast counts (client-side
- * filtering) and whether the same event also DMs them on Slack/Discord (server-side, read by the
- * session-event notifier). Stored per member in `member_prefs`; every field defaults ON except the DM
- * push and sound, which are opt-in to avoid noise. Approvals/questions already DM their approver/owner
- * regardless — the `dm` toggle here governs the newer complete/waiting pushes.
+ * filtering) and which routine news is DM'd to them (`dms`, server-side, read by the notifiers). Stored
+ * per member in `member_prefs`. Asks are not configurable: an approval, a question, a task blocked on
+ * them, a crash, a hand-off or a message an agent sends them by name is always a DM.
  */
 export interface NotificationPrefs {
   /** Which event kinds count toward this member's bell + surface a toast. */
@@ -61,15 +76,16 @@ export interface NotificationPrefs {
   toasts: boolean;
   /** Play a short chime alongside a new toast. */
   sound: boolean;
-  /** Also DM this member on Slack/Discord when one of their sessions completes or starts waiting. */
-  dm: boolean;
+  /** Per kind of routine news: DM now, hold for the daily digest, or only show it in the console. */
+  dms: Record<DmKind, DmWhen>;
 }
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   events: { completed: true, waiting: true, crashed: true, approval: true, question: true },
   toasts: true,
   sound: false,
-  dm: false,
+  // "Task done" was 631 of ~3,600 DMs in 14 days on globex, none of them asking for anything (2026-12-23).
+  dms: { taskDone: 'daily', finished: 'off', waiting: 'off', started: 'off', reviews: 'now', alerts: 'now' },
 };
 
 /** Merge a partial (possibly untrusted JSON) prefs object over the defaults so a stored row that
@@ -79,6 +95,14 @@ export function sanitizeNotificationPrefs(input: unknown): NotificationPrefs {
   const e = (p.events && typeof p.events === 'object' ? p.events : {}) as Partial<NotificationPrefs['events']>;
   const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
   const d = DEFAULT_NOTIFICATION_PREFS;
+  const given = (p.dms && typeof p.dms === 'object' ? p.dms : {}) as Record<string, unknown>;
+  // Before v0.518.0 one `dm` switch covered every session event. Someone who turned it on asked for those.
+  const legacyOn = (p as { dm?: unknown }).dm === true;
+  const dms = { ...d.dms };
+  for (const k of Object.keys(DM_CHOICES) as DmKind[]) {
+    if (legacyOn && (k === 'finished' || k === 'waiting' || k === 'started')) dms[k] = 'now';
+    if ((DM_CHOICES[k] as readonly unknown[]).includes(given[k])) dms[k] = given[k] as DmWhen;
+  }
   return {
     events: {
       completed: bool(e.completed, d.events.completed),
@@ -89,7 +113,7 @@ export function sanitizeNotificationPrefs(input: unknown): NotificationPrefs {
     },
     toasts: bool(p.toasts, d.toasts),
     sound: bool(p.sound, d.sound),
-    dm: bool(p.dm, d.dm),
+    dms,
   };
 }
 

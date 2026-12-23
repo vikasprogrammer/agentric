@@ -8,6 +8,19 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.518.0] - 2026-12-23
+
+### Changed
+- **"Task done" no longer sends a DM each time; the daily digest lists it.** Over 14 days one tenant sent about
+  3,600 DMs, 631 of them "Task done". The digest now ends with what finished since the last one, and goes out for
+  that alone when no decision is due. The Inbox card is unchanged.
+  **For users:** Finished tasks now arrive once a day in your digest instead of one message each. You can change this, and what else is sent to you, in your profile. [Open Profile](#/profile)
+- **Choose which DMs you get, per type**: task done, session finished, session waiting, run started, and (for
+  owners and admins) review requests and fleet alerts, each right away, once a day or never. This replaces the
+  single "Also DM me" switch; anyone who had it on keeps their session DMs. Approvals, questions, blocked tasks,
+  crashes, hand-offs and messages an agent sends you by name always arrive right away. Pinned by
+  `scripts/dm-choices-test.cjs`.
+
 ## [0.517.1] - 2026-12-23
 
 ### Fixed

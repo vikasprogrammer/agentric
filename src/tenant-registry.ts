@@ -25,7 +25,7 @@ import { ClickupIngress } from './edge/clickup-ingress';
 import { DiscordSocket } from './edge/discord-socket';
 import { TelegramSocket } from './edge/telegram-socket';
 import { sendMessage as telegramSend, telegramDmKey } from './connectors/telegram';
-import { Member, Task } from './types';
+import { DmKind, Member, Task } from './types';
 import { TaskNotice } from './state/tasks';
 import { GoalNotice } from './state/goals';
 import { Audience, approvalAudience, resolveRecipients } from './governance/recipients';
@@ -622,6 +622,16 @@ export async function notifyTaskOverdue(os: AgentOS, slack: Pick<SlackSocket, 'd
   os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: 'system', type: 'task.overdue.notified', data: { id: task.id, targets: targets.length, dms } });
 }
 
+/**
+ * Split recipients of one kind of routine news by what each chose ({@link NotificationPrefs}.dms). `daily`
+ * goes on the audit row as `daily: [member ids]`, which is what the digest reads back (edge/decisions.ts
+ * `finishedFor`), so exactly the DMs that were held are the ones it lists.
+ */
+function byDmChoice(os: AgentOS, members: Member[], kind: DmKind): { now: Member[]; daily: string[] } {
+  const when = (m: Member) => os.team.notificationPrefs(m.id).dms[kind];
+  return { now: members.filter((m) => when(m) === 'now'), daily: members.filter((m) => when(m) === 'daily').map((m) => m.id) };
+}
+
 /** Is `who` a human teammate (a member id) rather than an agent (`agent:<id>`) or nobody? */
 function isHumanMember(who: string | undefined): who is string {
   return !!who && !who.startsWith('agent:');
@@ -734,6 +744,9 @@ export async function notifyTaskEvent(os: AgentOS, tm: Pick<TerminalManager, 'po
     os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: 'system', type: 'task.notified', data: { id: t.id, event: card.event, recipients: recipients.length, dms: 0, quiet: true } });
     return;
   }
+  // "Task done" is news, not an ask: by default it waits for the daily digest. Everything else here is
+  // someone's work arriving or stopping, and goes out now.
+  const split = card.event === 'done' ? byDmChoice(os, recipients, 'taskDone') : { now: recipients, daily: [] };
   // Deep-link straight to the task's permalink (`#/tasks/<id>`), so the DM is one tap from the board.
   const url = consolePage(consoleOrigin, 'tasks', t.id);
   const isAsk = blocking && t.blockedOn === 'human';
@@ -745,12 +758,12 @@ export async function notifyTaskEvent(os: AgentOS, tm: Pick<TerminalManager, 'po
     (isAsk
       ? `\n\n*Reply to this message to unblock it* — ${choices ? 'just the number, or your own words' : 'your reply'} is filed as a comment and the task goes back on the board. Or open it in the ${chatLink(p, url, 'Agentric console')}.`
       : `\nOpen it in the ${chatLink(p, url, 'Agentric console')}.`);
-  const dms = await deliverDM(slack, discord, os, recipients, text, { kind: 'task', id: t.id });
+  const dms = split.now.length ? await deliverDM(slack, discord, os, split.now, text, { kind: 'task', id: t.id }) : 0;
   // Bind the task to each recipient's DM so their reply UNBLOCKS it (see TerminalManager.unblockTaskFromChat).
   // Only for a human-blocked task: that is the one case where a reply has an unambiguous meaning. AFTER
   // `deliverDM`, for the same auto-link reason as the question/approval binds.
   if (isAsk) bindDmRecipients(os, recipients, (provider, externalId, memberId) => tm.bindTaskDm(t.id, provider, externalId, memberId));
-  os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: 'system', type: 'task.notified', data: { id: t.id, event: card.event, recipients: recipients.length, dms } });
+  os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: 'system', type: 'task.notified', data: { id: t.id, event: card.event, recipients: recipients.length, dms, ...(split.daily.length ? { daily: split.daily } : {}) } });
 }
 
 /** An ask (or a task comment) is written for the console, not for a DM — clip it so one verbose note
@@ -907,7 +920,7 @@ export function deliverDecisionsDM(os: AgentOS, slack: Pick<SlackSocket, 'dmUser
 }
 
 export async function notifyInsightAlert(os: AgentOS, slack: Pick<SlackSocket, 'dmUser' | 'userIdForEmail'>, discord: Pick<DiscordSocket, 'dmUser'>, consoleOrigin: string, alert: InsightAlert): Promise<void> {
-  const recipients = resolveRecipients(os, { kind: 'admins' });
+  const recipients = byDmChoice(os, resolveRecipients(os, { kind: 'admins' }), 'alerts').now;
   if (!recipients.length) return;
   const url = consolePage(consoleOrigin, 'insights');
   const icon = alert.severity === 'high' ? '🚨' : '⚠️';
@@ -961,7 +974,10 @@ const REVIEW_PRESENTATION: Record<ReviewNotice['kind'], { icon: string; page: st
  * falls back to the `admins` tier via {@link resolveRecipients}. Best-effort, audited once.
  */
 export async function notifyReview(os: AgentOS, slack: Pick<SlackSocket, 'dmUser' | 'userIdForEmail'>, discord: Pick<DiscordSocket, 'dmUser'>, consoleOrigin: string, notice: ReviewNotice): Promise<void> {
-  const recipients = resolveRecipients(os, notice.audience ?? { kind: 'admins' });
+  // Someone who chose `daily` finds it in the digest, which lists open reviews; with the digest off there
+  // is no other push, so it still goes out now.
+  const everyone = resolveRecipients(os, notice.audience ?? { kind: 'admins' });
+  const recipients = os.settings.decisionsDigestEnabled() ? byDmChoice(os, everyone, 'reviews').now : everyone;
   if (!recipients.length) return;
   const { icon, page } = REVIEW_PRESENTATION[notice.kind];
   // A notice about ONE named object carries its own deep-link (an `agent.update.proposed` → that agent's
@@ -981,19 +997,23 @@ export async function notifyReview(os: AgentOS, slack: Pick<SlackSocket, 'dmUser
 /**
  * DM the owner of a session that just changed state (started waiting / finished / crashed), on their
  * linked Slack/Discord — the lifecycle twin of {@link notifyMember}. Two tiers by kind:
- * - **waiting / completed** are routine beats: OPT-IN and owner-only (fire only if the run's owner set
- *   their `dm` pref), since the inbox bell already surfaces them and DMing every finish would flood.
+ * - **started / waiting / completed** are routine beats: owner-only and OPT-IN per kind (`dms.started` /
+ *   `.waiting` / `.finished`), since the console already shows them and DMing every finish would flood.
  * - **crashed** is a FAILURE signal, so it's always-on and escalates — like an unanswered question. The
- *   owner hears it regardless of their `dm` pref, and a run with NO human owner (a pure automation/task)
+ *   owner hears it whatever their DM choices, and a run with NO human owner (a pure automation/task)
  *   falls back to the `admins` tier, so an unattended agent that dies at 3am still reaches a person
  *   instead of failing silently (the largest silent class before this).
  * Best-effort, audited.
  */
 export async function notifySessionEvent(os: AgentOS, tm: Pick<TerminalManager, 'bindSessionDm'>, slack: Pick<SlackSocket, 'dmUser' | 'userIdForEmail'>, discord: Pick<DiscordSocket, 'dmUser'>, consoleOrigin: string, notice: SessionEventNotice): Promise<void> {
   const owner = resolveRecipients(os, { kind: 'sessionOwner', id: notice.sessionId });
-  const targets = notice.kind === 'crashed'
-    ? (owner.length ? owner : resolveRecipients(os, { kind: 'admins' }))
-    : owner.filter((m) => os.team.notificationPrefs(m.id).dm);
+  const split = notice.kind === 'crashed'
+    ? { now: owner.length ? owner : resolveRecipients(os, { kind: 'admins' }), daily: [] }
+    : byDmChoice(os, owner, notice.kind === 'completed' ? 'finished' : notice.kind);
+  const targets = split.now;
+  if (split.daily.length) {
+    os.audit.append({ ts: Date.now(), runId: notice.sessionId, tenant: os.tenant, principal: 'system', type: 'session.event.notified', data: { kind: notice.kind, agent: notice.agent, targets: 0, dms: 0, daily: split.daily } });
+  }
   if (!targets.length) return;
   const icon = notice.kind === 'waiting' ? '🔔' : notice.kind === 'crashed' ? '💥' : notice.kind === 'started' ? '🚀' : '✅';
   const url = consolePage(consoleOrigin, 'sessions');
@@ -1007,7 +1027,7 @@ export async function notifySessionEvent(os: AgentOS, tm: Pick<TerminalManager, 
 
 /**
  * DM the member a session was just handed off to. Always-on (unlike the routine session-event beats,
- * which respect the `dm` pref): a transfer is one person deliberately making another accountable for a
+ * which follow the DM choices): a transfer is one person deliberately making another accountable for a
  * run, so it's an ask, not a lifecycle notification. Single named recipient — never a broadcast; the
  * previous owner isn't notified (they performed or authorised the hand-off). The DM is bound to the
  * session so the new owner can reply straight into the conversation they just inherited. Best-effort,
