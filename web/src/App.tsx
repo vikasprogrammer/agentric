@@ -4454,18 +4454,18 @@ function ChainStrip({ group, runs, onOpen, className = '', nowrap = false }: {
   return (
     <div className={`flex items-center gap-1 ${nowrap ? 'flex-nowrap' : 'flex-wrap'} ${className}`}>
       {kids.length > 0 && (
-        <span className="flex items-center gap-0.5 rounded-full border border-foreground/20 px-1.5 text-[10px] font-medium text-foreground/70"
+        <span className="flex shrink-0 items-center gap-0.5 rounded-full border border-foreground/20 px-1.5 text-[10px] font-medium text-foreground/70"
           title={`${kids.length} hand-off${kids.length === 1 ? '' : 's'} — ${kids.map((k) => k.rep.agent).join(', ')}`}>
           <GitBranch className="h-2.5 w-2.5 shrink-0" />{kids.length}
         </span>
       )}
       {runs > 1 && (
-        <span className="rounded-full border px-1.5 text-[10px] text-muted-foreground" title={`${runs} runs — this conversation was resumed (poke-backs / continuations)`}>
+        <span className="shrink-0 whitespace-nowrap rounded-full border px-1.5 text-[10px] text-muted-foreground" title={`${runs} runs — this conversation was resumed (poke-backs / continuations)`}>
           {runs} runs
         </span>
       )}
       {kids.slice(0, MAX_CHAIN_CHIPS).map((k, i) => (
-        <span key={k.rep.id} className="flex items-center gap-1">
+        <span key={k.rep.id} className="flex shrink-0 items-center gap-1">
           {i > 0 && <span className="text-[10px] text-muted-foreground/50">·</span>}
           <button
             onClick={(e) => { e.stopPropagation(); onOpen(k.rep.tmux, `${k.rep.agent} · ${k.rep.id}`) }}
@@ -4477,7 +4477,7 @@ function ChainStrip({ group, runs, onOpen, className = '', nowrap = false }: {
         </span>
       ))}
       {kids.length > MAX_CHAIN_CHIPS && (
-        <span className="text-[10px] text-muted-foreground" title={kids.slice(MAX_CHAIN_CHIPS).map((k) => k.rep.agent).join(', ')}>
+        <span className="shrink-0 text-[10px] text-muted-foreground" title={kids.slice(MAX_CHAIN_CHIPS).map((k) => k.rep.agent).join(', ')}>
           +{kids.length - MAX_CHAIN_CHIPS}
         </span>
       )}
@@ -5198,25 +5198,6 @@ function SessionsPage({
   }
   return (
     <div className="space-y-3">
-      {archived.length > 0 && (
-        <div className="rounded-lg border bg-muted/20 p-2 text-xs">
-          <button onClick={() => setShowArchived((v) => !v)} className="flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground">
-            <Package className="h-3.5 w-3.5" />{archived.length} archived {showArchived ? '▾' : '▸'}
-          </button>
-          {showArchived && (
-            <ul className="mt-2 space-y-1">
-              {archived.slice(0, 50).map((s) => (
-                <li key={s.id} className="flex items-center gap-2">
-                  <span className="truncate text-muted-foreground">{s.title}</span>
-                  <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{s.agent} · {s.status}</span>
-                  <button onClick={() => restoreSession(s.id)} className="shrink-0 text-[11px] text-primary underline underline-offset-2">Restore</button>
-                </li>
-              ))}
-              {archived.length > 50 && <li className="text-[10px] text-muted-foreground">+{archived.length - 50} more…</li>}
-            </ul>
-          )}
-        </div>
-      )}
       {/* header: select-all + count (or bulk toolbar) · grid/list view toggle */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -5229,6 +5210,13 @@ function SessionsPage({
               : `${filtersActive ? `${filtered.length} of ${sessions.length}` : sessions.length} session${sessions.length === 1 ? '' : 's'}`
                 + (groups.length !== filtered.length ? ` · ${groups.length} conversations` : '')}
           </label>
+          {archived.length > 0 && sel.size === 0 && (
+            <button onClick={() => setShowArchived((v) => !v)} aria-expanded={showArchived} title={showArchived ? 'hide archived sessions' : 'show archived sessions'}
+              className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+              <Package className="h-3.5 w-3.5" />{archived.length} archived
+              <ChevronDown className={`h-3 w-3 transition-transform ${showArchived ? '' : '-rotate-90'}`} />
+            </button>
+          )}
           {sel.size > 0 && (
             <div className="flex items-center gap-1">
               {selectedRunning.length > 0 && (
@@ -5252,6 +5240,19 @@ function SessionsPage({
           </button>
         </div>
       </div>
+
+      {showArchived && archived.length > 0 && (
+        <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
+          {archived.slice(0, 50).map((s) => (
+            <li key={s.id} className="flex items-center gap-2">
+              <span className="truncate text-muted-foreground">{s.title}</span>
+              <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{s.agent} · {s.status}</span>
+              <button onClick={() => restoreSession(s.id)} className="shrink-0 text-[11px] text-primary underline underline-offset-2">Restore</button>
+            </li>
+          ))}
+          {archived.length > 50 && <li className="text-[10px] text-muted-foreground">+{archived.length - 50} more…</li>}
+        </ul>
+      )}
 
       {/* filters: free-text search + status/agent/source narrowers, applied client-side over the list */}
       <div className="flex flex-wrap items-center gap-2">
@@ -5387,31 +5388,34 @@ function SessionsPage({
           )})}
         </div>
       ) : (
-        <div className="divide-y overflow-hidden rounded-lg border">
+        <div className="@container divide-y overflow-hidden rounded-lg border">
           {/* column headings — click to sort; each mirrors its row column's width/visibility classes.
-              Column set widens with the viewport so the flex title never gets squeezed to zero:
-              always → Session/Started/Mode/Updated/Result; lg adds Took·Cost; 2xl adds ID+Activity.
+              Column set widens with the TABLE's own width (container queries — the sidebar makes the
+              viewport a poor proxy) so the title never gets squeezed to nothing: always →
+              Session/Updated/Result; @3xl adds Took·Cost; @5xl Started by/Run; 90rem ID+Activity. The session cell is the ONLY flexible one and may shrink to nothing
+              (`min-w-0`): anything unshrinkable beside it pushes that one row's columns out of line.
               The trailing spacer matches the row's inline rating cell (the hover actions overlay
               absolutely, so they reserve no width).
 
               Two fixed columns used to sit here and no longer do, because on a real workspace they
-              were mostly empty and the title paid for them. `Agent` moved INTO the title cell (it's a
-              short, low-variance token that reads fine as a chip, and it cost 7rem the title needed —
-              on instawp every row truncated). `Took` merged into the metrics cell: engaged time and
+              were mostly empty and the title paid for them. `Agent` moved INTO the session cell, on a
+              second line with the run count and hand-off chips, so the title gets the full width. `Took` merged into the metrics cell: engaged time and
               cost are one "what did this run consume" thought, and neither is recorded for ~60% of
               sessions, so two separate mostly-`—` columns were pure overhead. Sorting by agent is now
               the "All agents" filter's job; duration sort folded into cost. */}
-          <div className="flex items-center gap-3 bg-muted/40 px-3 py-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          <div className="flex items-center gap-3 bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
             <span className="h-3.5 w-3.5 shrink-0" aria-hidden />
             <div className="flex min-w-0 flex-1 items-center gap-3">
-              <span className="h-2 w-2 shrink-0" aria-hidden />
-              {sortHead('title', 'Session', 'min-w-[7rem] flex-1')}
-              {sortHead('id', 'ID', 'hidden w-20 shrink-0 2xl:flex')}
-              {sortHead('startedBy', 'Started by', 'w-28 shrink-0')}
-              <span className="w-8 shrink-0 text-center" title="mode">Run</span>
+              {/* the rows' chain expander + status glyph */}
+              <span className="w-[1.125rem] shrink-0" aria-hidden />
+              <span className="w-3.5 shrink-0" aria-hidden />
+              {sortHead('title', 'Session', 'min-w-0 flex-1')}
+              {sortHead('id', 'ID', 'hidden w-20 shrink-0 @min-[90rem]:flex')}
+              {sortHead('startedBy', 'Started by', 'hidden w-28 shrink-0 @5xl:flex @7xl:w-44')}
+              <span className="hidden w-8 shrink-0 text-center @5xl:block" title="mode">Run</span>
               {sortHead('updated', 'Updated', 'w-16 shrink-0')}
-              <span className="hidden w-32 shrink-0 2xl:block">Activity</span>
-              {sortHead('cost', spendHeader(metrics), `hidden ${metrics === 'both' ? 'w-28' : 'w-20'} shrink-0 justify-end lg:flex`)}
+              <span className="hidden w-32 shrink-0 @min-[90rem]:block">Activity</span>
+              {sortHead('cost', spendHeader(metrics), `hidden ${metrics === 'both' ? 'w-36' : 'w-24'} shrink-0 justify-end @3xl:flex`)}
               {sortHead('status', 'Result', 'w-16 shrink-0')}
             </div>
             <span className="w-20 shrink-0" aria-hidden />
@@ -5442,34 +5446,33 @@ function SessionsPage({
                     onClick={(e) => { e.stopPropagation(); toggleExpand(threadOf(s)) }}
                     onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleExpand(threadOf(s)) } }}
                     title={isOpen ? 'collapse the chain' : `show ${kids} hand-off${kids === 1 ? '' : 's'}`}
-                    className="-ml-1 shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground">
+                    className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground">
                     <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isOpen ? '' : '-rotate-90'}`} />
                   </span>
                 ) : (
                   <span className="w-[1.125rem] shrink-0" aria-hidden />
                 )}
                 <SessionStatus s={s} />
-                <span className="min-w-[7rem] flex-1 truncate text-sm font-medium">{s.title}</span>
-                {/* The agent that RAN this entry, inline rather than in a fixed column. ChainStrip
-                    below names only the children, so without this the root's own agent would be the
-                    one thing a chained row didn't say. */}
-                <span className="max-w-[8rem] shrink-0 truncate text-xs text-muted-foreground" title={`agent ${s.agent}`}>{s.agent}</span>
-                {/* Capped, because the strip is `shrink-0` and the title is the flexible cell: without a
-                    ceiling a 4-agent chain eats the title down to a few characters, which is exactly the
-                    row you most want to read. Past the cap the chips clip; the `+N` and the expander
-                    still say there's more. */}
-                {!isOpen && <ChainStrip group={g} runs={g.runs.length} onOpen={onOpen} nowrap className="max-w-[18rem] shrink-0 overflow-hidden" />}
-                <span className="hidden w-20 shrink-0 truncate font-mono text-xs text-muted-foreground 2xl:block" title={s.id}>{s.id}</span>
-                <OriginBadge s={s} members={members} className="w-28 shrink-0" />
-                <span className="flex w-8 shrink-0 justify-center"><ModeBadge headless={s.headless} iconOnly /></span>
+                {/* Title on its own line; who ran it, how many runs and what it handed off underneath.
+                    Every row has the second line, so a chained row is no taller than its neighbours. */}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium" title={s.title}>{s.title}</div>
+                  <div className="mt-0.5 flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 truncate text-xs text-muted-foreground" title={`agent ${s.agent}`}>{s.agent}</span>
+                    {!isOpen && <ChainStrip group={g} runs={g.runs.length} onOpen={onOpen} nowrap className="max-w-[75%] shrink-0 overflow-hidden" />}
+                  </div>
+                </div>
+                <span className="hidden w-20 shrink-0 truncate font-mono text-xs text-muted-foreground @min-[90rem]:block" title={s.id}>{s.id}</span>
+                <OriginBadge s={s} members={members} className="hidden w-28 shrink-0 @5xl:flex @7xl:w-44" />
+                <span className="hidden w-8 shrink-0 justify-center @5xl:flex"><ModeBadge headless={s.headless} iconOnly /></span>
                 <span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground" title={new Date(s.updatedAt).toLocaleString()}>{timeAgo(s.updatedAt)} ago</span>
-                <SessionInsights s={s} chain={kids} className="hidden w-32 shrink-0 overflow-hidden 2xl:flex" />
+                <SessionInsights s={s} chain={kids} className="hidden w-32 shrink-0 overflow-hidden @min-[90rem]:flex" />
                 {/* What the run consumed: engaged time then money, in one cell. Engaged time is not
                     wall-clock — the tooltip spells out the difference, which is often hours for an
                     interactive session that sat idle between turns. The money half follows the
                     workspace preference: cost, tokens, or both (tokens dim). Either half renders `—`
                     on its own when only the other was recorded. */}
-                <span className={`hidden ${metrics === 'both' ? 'w-28' : 'w-20'} shrink-0 items-baseline justify-end gap-1 text-right text-xs tabular-nums text-muted-foreground lg:flex`} title={spendTitle(s)}>
+                <span className={`hidden ${metrics === 'both' ? 'w-36' : 'w-24'} shrink-0 items-baseline justify-end gap-1 text-right text-xs tabular-nums text-muted-foreground @3xl:flex`} title={spendTitle(s)}>
                   <span className={s.activeMs == null ? 'opacity-40' : ''}>{formatDuration(s.activeMs)}</span>
                   <span className="opacity-30">·</span>
                   <MetricsValue s={s} m={metrics} />

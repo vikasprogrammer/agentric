@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.518.1] - 2026-12-24
+
+### Fixed
+- **The Sessions list keeps its columns in line, and titles get the full width.** A run that handed work off
+  put its chips beside the title in a cell that could not shrink, so that row's columns slid right and its title
+  was cut to a few letters. The agent, run count and hand-off chips now sit on a second line under the title in
+  every row; columns drop out by the table's own width, not the window's; and the archived count moved into the
+  header line instead of a full-width box.
+  **For users:** The Sessions list is easier to scan: titles get much more room, and who ran each one and who it handed off to sit underneath. [Open Sessions](#/sessions)
+
 ## [0.518.0] - 2026-12-23
 
 ### Changed
