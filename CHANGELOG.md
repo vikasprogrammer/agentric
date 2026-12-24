@@ -8,6 +8,20 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.520.2] - 2026-12-24
+
+### Fixed
+- **Two more harmless commands are no longer refused as destructive.** A Python heredoc that only edits files
+  had its string literals scanned as executed code whenever the TEXT it was editing mentioned `sqlite3` (a
+  Dockerfile's apt-get line) or `importlib` (a Python one-liner inside a Go string): those words read as a DB
+  driver or an importer, so the `rm -rf /var/lib/apt/lists/*` or `DELETE FROM invoices` being written into a
+  file was denied. The executor check now reads the script's code, not its strings. And `git rm -rqf .` (emptying
+  a fresh orphan branch) was refused because `git rm` is exempt from the `rm -rf` path check, which then found no
+  delete to vouch for; a recursive `rm` that is only a `git`/`docker`/`incus` subcommand no longer triggers it.
+  Replayed over 15.5k real shell commands from one tenant's last 3 days: 7 changed, all less flagged (one
+  destructive, six risky, every one a Python file edit). Of the 21 commands still refused there after 0.520.1,
+  5 now pass; the other 16 (real deletes and force pushes) stay refused.
+
 ## [0.520.1] - 2026-12-24
 
 ### Fixed

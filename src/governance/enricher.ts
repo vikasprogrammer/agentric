@@ -191,11 +191,18 @@ function stripInertInterpreterStrings(command: string): string {
       const py = toks.some((t) => /^python[0-9.]*$/.test(t));
       const node = !py && toks.some((t) => t === 'node');
       if (!py && !node) return full;
-      if ((py ? PY_EXECUTOR : NODE_EXECUTOR).test(body)) return full;
       const lit = py
         ? /[rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|#[^\n]*/g
         : /`(?:[^`\\]|\\.)*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
-      return `${nl}${opener}\n${body.replace(lit, '""')}\n${close}`;
+      const stripped = body.replace(lit, '""');
+      // Python: look for an executor in the CODE, not in its strings. A file edit whose text mentions
+      // `sqlite3` (an apt-get line in a Dockerfile) or `importlib` (a Python one-liner inside a Go
+      // string) imports nothing, yet read as a DB driver and kept every `rm -rf`/`DELETE FROM` in its
+      // literals live (4 instapods denies, 2026-12). Python names a module in code (`import x`,
+      // `__import__`, `importlib`), so stripping literals hides none. Node keeps the raw test: its
+      // `require('child_process')` names the module INSIDE a string.
+      if (py ? PY_EXECUTOR.test(stripped) : NODE_EXECUTOR.test(body)) return full;
+      return `${nl}${opener}\n${stripped}\n${close}`;
     },
   );
 }
@@ -322,6 +329,17 @@ function isSafeDeletePath(target: string, workdir?: string): boolean {
 /** Parent commands whose `rm` subcommand is not a filesystem delete (`docker rm`, `git rm`, `docker
  *  network rm`, `incus rm`) — their operands are containers/index entries, never paths to judge. */
 const RM_SUBCOMMAND_PARENT = /^(docker|podman|nerdctl|network|volume|container|image|compose|incus|lxc|git|worktree|stash|branch|remote|npm|pnpm|yarn|brew|pip3?|cargo|snap|wp|tmux)$/;
+/** Is there a recursive `rm` that is a real file delete (not `git rm -r`, `docker rm -f`, …)? The rm-target
+ *  check only judges those, and found nothing to vouch for when the sole match was `git rm -rqf .` (an
+ *  orphan branch being emptied), so it refused a command that deletes no file outside git. */
+function hasFileRmRf(text: string): boolean {
+  for (const m of text.matchAll(new RegExp(RM_RF.source, 'gi'))) {
+    const pos = m.index ?? 0;
+    const prev = text.slice(Math.max(0, pos - 40), pos).match(/(\S+)\s+$/)?.[1];
+    if (!(prev && RM_SUBCOMMAND_PARENT.test(prev))) return true;
+  }
+  return false;
+}
 /** Shell variables that hold the session's own scratch dir. The launcher points TMPDIR/TMP/TEMP at a
  *  per-session folder under `/tmp/aos-runs` (or leaves the system temp), so `rm -rf "$TMPDIR/x"` is a
  *  scratch delete — unless the command reassigns it, which the assignment lookup sees first. */
@@ -579,7 +597,7 @@ export function enrichArgs(
     // scratch/tmp/relative delete is routine agent work, not an irreversible world effect. Targets are
     // read from the command WITHOUT the data-line blanking, which would turn `"$x"` into `""`.
     const dangerousRm =
-      RM_RF.test(classifyText) &&
+      hasFileRmRf(classifyText) &&
       !rmTargetsAllSafe(isShell ? sanitizeForIntent(command, { keepDataLines: true }) : classifyText, workdir, shellCwd);
     const scriptDestructive = !!scriptText && SCRIPT_DESTRUCTIVE.some((re) => re.test(scriptText));
     destructive = otherDestructive || dangerousRm || scriptDestructive;
