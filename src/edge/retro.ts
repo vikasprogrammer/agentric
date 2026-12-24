@@ -57,6 +57,17 @@ const NON_SUCCESS: ReadonlySet<RunVerdict> = new Set<RunVerdict>(['failure', 'pa
  */
 const INFRA_BASES: ReadonlySet<OutcomeBasis> = new Set<OutcomeBasis>(['crashed', 'died-early', 'runtime-death']);
 const isInfra = (c: { verdict: RunVerdict; basis: OutcomeBasis }): boolean => NON_SUCCESS.has(c.verdict) && INFRA_BASES.has(c.basis);
+/**
+ * The only verdict that counts as a failure COMING BACK. Wider than this and recurrence measures the
+ * agent's ordinary day, not the failure a finding fixed: on the first live week an agent whose prompt
+ * says "open the PR, then wait for the human's go to merge" ended a quarter of its runs `partial` by
+ * design, every one counted against every fix it had, and its retros were told "DID NOT HOLD 20×" and
+ * rewrote the same merge-go section three nights running. `partial`/`noop`/`incomplete` still put a
+ * conversation in front of the retro (NON_SUCCESS); they are just not evidence that a fix failed.
+ */
+const RECUR_VERDICTS: ReadonlySet<RunVerdict> = new Set<RunVerdict>(['failure']);
+/** How many of the recurring runs the next retro is shown, so it can open them before rewriting anything. */
+const MAX_RECUR_RUNS = 3;
 /** A trigger that is ONLY prompt size fires at most this often: it asks the same question every time. */
 const BUDGET_TRIGGER_EVERY_MS = 7 * DAY;
 
@@ -96,7 +107,8 @@ export interface PackConversation {
   at: number;
 }
 
-export interface PackFriction { capability: string; count: number; runs: string[] }
+/** `reason` = the gate's reason for a denial, with paths and numbers blanked so one rule groups as one. */
+export interface PackFriction { capability: string; reason?: string; count: number; runs: string[] }
 
 export interface PackNote { id: string; at: number; session: string | null; summary: string }
 
@@ -161,6 +173,8 @@ export interface Recurrence {
   after: number;
   /** Of those, how many matched the finding's signature (plus matching denials). */
   recurrences: number;
+  /** A few of the runs that recurred, newest first, for the next retro to open. */
+  runs?: string[];
 }
 
 export interface Finding {
@@ -203,7 +217,9 @@ export interface RetroRunRow {
   createdAt: number;
 }
 
-interface Signature { bases: OutcomeBasis[]; caps: string[] }
+/** What recurrence is judged against. `fixes` = the cited runs whose failure/denial the finding says it
+ *  prevents. Absent on findings filed before it existed: those are `untracked` (see {@link recurrence}). */
+interface Signature { bases: OutcomeBasis[]; caps: string[]; fixes?: string[] }
 
 interface FindingRow {
   id: string; retro_id: string; agent: string; title: string; reason: string; evidence: string; action: string;
@@ -236,13 +252,14 @@ function inChunks<T>(ids: string[], fn: (chunk: string[], ph: string) => T[]): T
   return out;
 }
 
-function frictionOf(rows: Array<{ run_id: string; capability: string }>): PackFriction[] {
+function frictionOf(rows: Array<{ run_id: string; capability: string; reason?: string }>): PackFriction[] {
   const by = new Map<string, PackFriction>();
   for (const r of rows) {
-    const f = by.get(r.capability) ?? { capability: r.capability, count: 0, runs: [] };
+    const key = frictionKey(r);
+    const f = by.get(key) ?? { capability: r.capability, ...(r.reason ? { reason: r.reason } : {}), count: 0, runs: [] };
     f.count++;
     if (!f.runs.includes(r.run_id)) f.runs.push(r.run_id);
-    by.set(r.capability, f);
+    by.set(key, f);
   }
   return [...by.values()].sort((a, b) => b.count - a.count);
 }
@@ -253,11 +270,24 @@ function retroSessionIds(os: AgentOS, agent: string): Set<string> {
 }
 
 /** Denied gate decisions on these runs, by capability. */
+/** One denial RULE, not one capability: `shell.exec` covers every command an agent runs, so a fix for one
+ *  denied command used to be scored against every other one (live: a CI-wait fix "did not hold" because a
+ *  `git grep` tripped the destructive-command rule and another run read a protected path). */
+const frictionKey = (f: { capability: string; reason?: string }): string => `${f.capability}\u0000${f.reason ?? ''}`;
+const normReason = (s: unknown): string | undefined => {
+  if (typeof s !== 'string' || !s.trim()) return undefined;
+  return clip(s.replace(/(?:~|\/)[^\s'"`,;)]+/g, '<path>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim(), 100);
+};
+
 function denialsOn(os: AgentOS, runIds: string[]): PackFriction[] {
   const rows = inChunks(runIds, (c, ph) => os.db
     .prepare(`SELECT run_id, data FROM audit_events WHERE type = 'gate.decision' AND run_id IN (${ph}) AND data LIKE '%"effect":"deny"%'`)
     .all<{ run_id: string; data: string }>(...c));
-  return frictionOf(rows.map((r) => ({ run_id: r.run_id, capability: String(json<{ capability?: unknown }>(r.data, {}).capability ?? 'unknown') })));
+  return frictionOf(rows.map((r) => {
+    const d = json<{ capability?: unknown; decision?: { reason?: unknown } }>(r.data, {});
+    const reason = normReason(d.decision?.reason);
+    return { run_id: r.run_id, capability: String(d.capability ?? 'unknown'), ...(reason ? { reason } : {}) };
+  }));
 }
 
 function rejectionsOn(os: AgentOS, runIds: string[]): PackFriction[] {
@@ -430,7 +460,8 @@ function toFinding(r: FindingRow): Finding {
 
 /**
  * Did the problem a finding cited come back after it was applied? Counts conversations since `decided_at`
- * whose verdict is non-success with a basis in the finding's signature, plus denials of its capabilities.
+ * that FAILED ({@link RECUR_VERDICTS}) with a basis in the finding's signature, plus denials under the
+ * same gate RULE as one of the runs it fixes. A `partial` is not a failure coming back (RECUR_VERDICTS).
  * Events, not rates: "it failed the same way twice since" is checkable; a rate hides behind a moving
  * denominator. A finding whose cited runs carried no failure (a prune, a clarification) is `untracked`:
  * there is nothing whose return could be counted, and inventing a verdict would be worse than saying so.
@@ -438,20 +469,35 @@ function toFinding(r: FindingRow): Finding {
 export function recurrence(os: AgentOS, agent: string, rows: Array<{ id: string; decidedAt: number; signature: Signature }>, now = Date.now()): Map<string, Recurrence> {
   const out = new Map<string, Recurrence>();
   if (!rows.length) return out;
-  const from = Math.min(...rows.map((r) => r.decidedAt));
+  // A finding is judged only against the runs it said it FIXES. One filed before `fixes` existed never said,
+  // so it is untracked: on the first live week every verdict guessed from its whole evidence was a false
+  // alarm (a CI-wait fix "did not hold" because a run it cited for context also tripped a denial).
+  const tracked = rows.filter((r) => Array.isArray(r.signature.fixes) && r.signature.fixes.length && (r.signature.bases.length || r.signature.caps.length));
+  for (const r of rows) if (!tracked.includes(r)) out.set(r.id, { verdict: 'untracked', after: 0, recurrences: 0 });
+  if (!tracked.length) return out;
+  const citedIds = [...new Set(tracked.flatMap((r) => r.signature.fixes!))];
+  const citedAt = inChunks(citedIds, (c, ph) => os.db.prepare(`SELECT created_at FROM term_sessions WHERE id IN (${ph})`).all<{ created_at: number }>(...c)).map((r) => r.created_at);
+  const from = Math.min(...tracked.map((r) => r.decidedAt), ...citedAt);
   const convos = conversationsOf(os, agent, from, now);
   const denials = denialsOn(os, convos.flatMap((c) => c.runs));
   const runAt = new Map<string, number>();
   for (const c of convos) for (const r of c.runs) runAt.set(r, c.at);
-  for (const r of rows) {
-    if (!r.signature.bases.length && !r.signature.caps.length) { out.set(r.id, { verdict: 'untracked', after: 0, recurrences: 0 }); continue; }
+  for (const r of tracked) {
+    const cited = new Set(r.signature.fixes);
+    const bases = r.signature.bases;
+    // The stored signature names capabilities; the denial RULE is re-read from the cited runs themselves.
+    const keys = new Set(denials.filter((d) => r.signature.caps.includes(d.capability) && d.runs.some((id) => cited.has(id))).map(frictionKey));
     const after = convos.filter((c) => c.at >= r.decidedAt && c.verdict !== 'abandoned');
-    let hits = after.filter((c) => NON_SUCCESS.has(c.verdict) && r.signature.bases.includes(c.basis)).length;
+    const failed = after.filter((c) => RECUR_VERDICTS.has(c.verdict) && bases.includes(c.basis));
+    const hitRuns: Array<[number, string]> = failed.map((c) => [c.at, c.runs[c.runs.length - 1]!]);
     for (const d of denials) {
-      if (r.signature.caps.includes(d.capability)) hits += d.runs.filter((id) => (runAt.get(id) ?? 0) >= r.decidedAt).length;
+      if (!keys.has(frictionKey(d))) continue;
+      for (const id of d.runs) { const at = runAt.get(id) ?? 0; if (at >= r.decidedAt) hitRuns.push([at, id]); }
     }
+    const hits = hitRuns.length;
     const verdict: Recurrence['verdict'] = hits > 0 ? 'ongoing' : after.length < MIN_AFTER ? 'too-early' : 'resolved';
-    out.set(r.id, { verdict, after: after.length, recurrences: hits });
+    const runs = [...new Set(hitRuns.sort((a, b) => b[0] - a[0]).map(([, id]) => id))].slice(0, MAX_RECUR_RUNS);
+    out.set(r.id, { verdict, after: after.length, recurrences: hits, ...(runs.length ? { runs } : {}) });
   }
   return out;
 }
@@ -531,7 +577,9 @@ export function buildTask(p: RetroPack, day: string): string {
   }
   L.push(`${p.open.length ? 6 : 5}. **File each change with \`retro_propose\`** (at most ${MAX_FINDINGS}). Read your prompt first with \`agent_get\`, and express the`);
   L.push('   change as an anchored patch (`claudeMdEdits` with an exact, unique `oldString`, or `claudeMdAppend`). Cite the');
-  L.push('   session ids that show the problem in `evidence`. Zero findings is a fine answer when nothing needs to change.');
+  L.push('   session ids that show the problem in `evidence`, and in `fixes` only those whose FAILURE or gate DENIAL this');
+  L.push('   change prevents: if that comes back after approval, your next retro is told the fix did not hold. A prune or a');
+  L.push('   clarification fixes no failure, so it has no `fixes`. Zero findings is a fine answer when nothing needs to change.');
   L.push(`${p.open.length ? 7 : 6}. **Finish with \`report\`**: what you looked at, what you proposed, and any memory/skill/KB/automation change you`);
   L.push('   think is warranted but could not file.');
   L.push('');
@@ -548,7 +596,7 @@ export function buildTask(p: RetroPack, day: string): string {
     L.push('');
   }
   if (p.denials.length) {
-    L.push('**Denied by the gate:** ' + p.denials.map((d) => `${d.capability} ×${d.count} (${d.runs.slice(0, 3).join(', ')})`).join('; '));
+    L.push('**Denied by the gate:** ' + p.denials.map((d) => `${d.capability}${d.reason ? ` "${d.reason}"` : ''} ×${d.count} (${d.runs.slice(0, 3).join(', ')})`).join('; '));
     L.push('');
   }
   if (p.rejections.length) {
@@ -588,7 +636,7 @@ export function buildTask(p: RetroPack, day: string): string {
   if (p.prior.length) {
     L.push('**Your earlier findings:**');
     for (const f of p.prior) {
-      const rec = f.recurrence ? ` · ${f.recurrence.verdict === 'ongoing' ? `DID NOT HOLD: the same failure came back ${f.recurrence.recurrences}× in ${f.recurrence.after} conversations since` : f.recurrence.verdict === 'resolved' ? `held: no recurrence in ${f.recurrence.after} conversations` : f.recurrence.verdict}` : '';
+      const rec = f.recurrence ? ` · ${f.recurrence.verdict === 'ongoing' ? `DID NOT HOLD: ${f.recurrence.recurrences} failure${f.recurrence.recurrences === 1 ? '' : 's'} of the same kind in ${f.recurrence.after} conversations since${f.recurrence.runs?.length ? ` (${f.recurrence.runs.join(', ')}); open them and check it is the SAME failure before changing that text again` : ''}` : f.recurrence.verdict === 'resolved' ? `held: no recurrence in ${f.recurrence.after} conversations` : f.recurrence.verdict}` : '';
       L.push(`- "${f.title}": ${f.status}${rec}`);
     }
     L.push('');
@@ -725,6 +773,9 @@ export class Retro {
     const citable = new Set([...pack.sessionIds, ...(replaced ? json<string[]>(replaced.evidence, []) : [])]);
     const bad = evidence.filter((id) => !citable.has(id));
     if (bad.length) return refuse(`these ids are not runs from this retro's window: ${bad.slice(0, 5).join(', ')}. Cite session ids listed in your evidence (or other runs of yours from the same window).`);
+    const fixes = Array.isArray(body.fixes) ? [...new Set(body.fixes.map((x) => String(x).trim()).filter(Boolean))] : [];
+    const notCited = fixes.filter((id) => !evidence.includes(id));
+    if (notCited.length) return refuse(`fixes must be a subset of evidence; not cited: ${notCited.slice(0, 5).join(', ')}`);
     if (body.claudeMd !== undefined) return refuse('a full CLAUDE.md rewrite cannot be a finding; express the change as claudeMdEdits (exact, unique oldString → newString) or claudeMdAppend');
     const patch: ClaudeMdPatch = {};
     if (Array.isArray(body.claudeMdEdits) && body.claudeMdEdits.length) {
@@ -759,16 +810,19 @@ export class Retro {
     if (clash) return refuse(`this change touches the same text as your open finding "${clash.title}" (${clash.id}). Revise that one instead: pass replaces: "${clash.id}"`);
     if (existing.filter((f) => f.retro_id === run.id).length >= MAX_FINDINGS) return refuse(`a retro files at most ${MAX_FINDINGS} findings; keep the ones that matter most`);
 
-    // What recurrence will be counted against: the failure bases + denied capabilities of the cited runs.
-    const cited = new Set(evidence);
-    const bases = [...new Set(pack.conversations.filter((c) => NON_SUCCESS.has(c.verdict) && c.runs.some((r) => cited.has(r))).map((c) => c.basis))];
+    // What recurrence will be counted against: the failure bases + denied capabilities of the runs the
+    // finding says it FIXES, not everything it cites: evidence is often context (live: a prune citing a run
+    // that also tripped an unrelated denial read "did not hold" every time that denial recurred). Only FAILED
+    // runs give a basis, so a `partial` is not scored against every partial run that follows it.
+    const cited = new Set(fixes);
+    const bases = [...new Set(pack.conversations.filter((c) => RECUR_VERDICTS.has(c.verdict) && c.runs.some((r) => cited.has(r))).map((c) => c.basis))];
     const caps = [...new Set([...pack.denials, ...pack.rejections].filter((d) => d.runs.some((r) => cited.has(r))).map((d) => d.capability))];
 
     const approval = approvalFor('claude_md.edit');
     const id = newId('retroFinding');
     this.os.db
       .prepare('INSERT INTO retro_findings (id, retro_id, agent, title, reason, evidence, action, placement, payload, base_hash, bytes_before, bytes_after, approval, status, signature, replaces, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, run.id, agent, title, clip(reason, 4000), JSON.stringify(evidence), 'claude_md.edit', clip(placement, 1000), JSON.stringify(patch), contentHash(current), risk.bytesBefore, risk.bytesAfter, approval, 'proposed', JSON.stringify({ bases, caps }), replaced?.id ?? null, Date.now());
+      .run(id, run.id, agent, title, clip(reason, 4000), JSON.stringify(evidence), 'claude_md.edit', clip(placement, 1000), JSON.stringify(patch), contentHash(current), risk.bytesBefore, risk.bytesAfter, approval, 'proposed', JSON.stringify({ bases, caps, fixes }), replaced?.id ?? null, Date.now());
     if (replaced) {
       this.os.db.prepare("UPDATE retro_findings SET status = 'superseded', decided_by = ?, decided_at = ?, note = ? WHERE id = ? AND status = 'proposed'").run(`retro:${run.id}`, Date.now(), `revised by ${id}`, replaced.id);
       this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.finding.superseded', data: { agent, retroId: run.id, findingId: replaced.id, by: id } });
