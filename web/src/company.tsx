@@ -1,10 +1,11 @@
-// MOCKUP — the "company" view: a goal that runs itself, on sample data. Nothing here calls the API and
-// nothing here changes anything; buttons only move local state. Reachable at #/company (owner only, no
-// sidebar entry). The "What's behind this" switch labels every block with the Agentric primitive that
+// The "company" view. Overview is live and read-only (company-live.tsx). The other two tabs are a MOCKUP on
+// sample data: they call no API and their buttons only move local state. Reachable at #/company (owner only,
+// no sidebar entry). The "What's behind this" switch labels every block with the Agentric primitive that
 // would power it and how much of that exists today, so the page doubles as the build map.
 
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { Activity, ArrowRight, Check, FlaskConical, Gauge, ListChecks, Pause, Play, Scale, Search, Shuffle, Target } from 'lucide-react'
+import { CompanyLive } from '@/company-live'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -311,25 +312,26 @@ function GoalAndLimits() {
 export function CompanyPage({ tab, onTab }: { tab: string; onTab: (t: string) => void }) {
   const [behind, setBehind] = useState(false)
   const [paused, setPaused] = useState(false)
-  const goal = tab === 'goal'
+  const cur = tab === 'mockup' || tab === 'goal' ? tab : ''
+  const goal = cur === 'goal'
   return (
     <BehindCtx.Provider value={behind}>
       <div className="mx-auto max-w-6xl space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex gap-0.5 rounded-md bg-muted p-0.5">
-            {[['', 'Overview'], ['goal', 'Goal and limits']].map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={goal === (id === 'goal')} onClick={() => onTab(id)}
-                      className={`rounded px-3 py-1 text-xs font-medium ${goal === (id === 'goal') ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{label}</button>
+            {[['', 'Overview'], ['mockup', 'Mockup: overview'], ['goal', 'Mockup: goal and limits']].map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={cur === id} onClick={() => onTab(id)}
+                      className={`rounded px-3 py-1 text-xs font-medium ${cur === id ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{label}</button>
             ))}
           </div>
-          <span className="rounded bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-700 dark:text-amber-400">Mockup with sample data. Nothing here is connected.</span>
+          {cur && <><span className="rounded bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-700 dark:text-amber-400">Mockup with sample data. Nothing here is connected.</span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Button size="sm" variant={behind ? 'default' : 'outline'} aria-pressed={behind} onClick={() => setBehind((b) => !b)}>{behind && <Check className="mr-1 h-3.5 w-3.5" />}What's behind this</Button>
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Activity className={`h-3.5 w-3.5 ${paused ? 'text-amber-500' : 'text-emerald-500'}`} aria-hidden />{paused ? 'Paused' : 'Running for 41 days'}</span>
             <Button size="sm" variant="outline" onClick={() => setPaused((p) => !p)}>{paused ? <Play className="mr-1 h-3.5 w-3.5" /> : <Pause className="mr-1 h-3.5 w-3.5" />}{paused ? 'Resume' : 'Pause company'}</Button>
-          </div>
+          </div></>}
         </div>
-        {goal ? <GoalAndLimits /> : <Overview paused={paused} />}
+        {!cur ? <CompanyLive /> : goal ? <GoalAndLimits /> : <Overview paused={paused} />}
       </div>
     </BehindCtx.Provider>
   )
