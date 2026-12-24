@@ -98,8 +98,20 @@ deny('a real DELETE after a git grep on the same line', 'git grep -n foo; psql -
 deny('a real DELETE after a plain grep on the same line', 'grep -c x log && psql -d app -c "delete from deployment_key"');
 deny('an echoed DROP piped into a SQL client', 'echo "DROP TABLE users" | psql -d app');
 allow('a grep pattern piped onward, not executed', 'grep -rn "delete from" src | head -5');
+// A Python file edit whose STRINGS name sqlite3/importlib is not an executor (4 live instapods denies, 2026-12).
+allow('rm -rf in a Dockerfile string, sqlite3 only in the text', "python3 - <<'EOF'\np='Dockerfile'\ns=open(p).read()\ns=s.replace('''RUN apt-get install -y sqlite3 && \\\\\n    rm -rf /var/lib/apt/lists/*\n''','')\nopen(p,'w').write(s)\nEOF");
+allow('DELETE FROM in a Go string, importlib only in the text', "python3 - <<'E'\ns=open('a.go').read()\ns=s.replace('x','''db.Exec(\"DELETE FROM invoices\") // python -c 'import importlib' ''')\nopen('a.go','w').write(s)\nE");
+deny('python that imports sqlite3 in code and runs DROP', "python3 - <<'EOF'\nimport sqlite3 as q\nq.connect('a.db').cursor().executescript('DROP TABLE t')\nEOF");
+deny('python os.system rm -rf on an absolute path', "python3 - <<'EOF'\nimport os\nos.system('rm -rf /var/lib/app')\nEOF");
+deny('python __import__ of subprocess', "python3 - <<'EOF'\n__import__('subprocess').run('psql -c \"DROP TABLE t\"', shell=True)\nEOF");
 deny('a mysql heredoc', "mysql app <<'SQL'\nDROP TABLE users;\nSQL");
 deny('cat heredoc piped into python', "cat <<'EOF' | python3\nimport os\nos.system('mysql -e \"DROP TABLE t\"')\nEOF");
+
+// ── git rm is an index operation, not a file delete outside git ─────────────────────────────────────
+allow('git rm -rqf . on an orphan branch', 'cd /tmp/wt && git checkout -q --orphan assets && git rm -rqf . && mkdir -p shots');
+allow('git rm -r --cached', 'git rm -r --cached node_modules');
+deny('git rm beside a real rm -rf of an absolute path', 'git rm -rqf . && rm -rf /var/lib/app');
+deny('docker rm beside a real rm -rf of home', 'docker rm -f c1; rm -rf ~/data');
 
 // ── dd ──────────────────────────────────────────────────────────────────────────────────────────────
 allow('dd to a file', 'dd if=/dev/zero of=/var/lib/x/.ddtest bs=1M count=600 conv=fdatasync');
