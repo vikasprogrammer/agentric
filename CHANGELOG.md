@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.519.0] - 2026-12-24
+
+### Added
+- **A Company page: one goal, the numbers that drive it, and the work behind each** (owner only, read-only, at
+  `#/company`; not in the sidebar yet). It picks the top-level goal that has a target, a date and measured goals
+  under it, then draws a straight-line forecast to the due date from the last 90 days of readings. No forecast is
+  shown until three readings cover four weeks. Each driver lists its linked goals and live bets, and says when a
+  goal has no number. Two further tabs are a labelled mockup on sample data of what would come next: they call no
+  API and change nothing.
+  **For admins:** Owners can now see whether the company goal is on track, and what is being done about each number behind it. [Open Company](#/company)
+
 ## [0.518.1] - 2026-12-24
 
 ### Fixed
