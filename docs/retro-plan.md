@@ -142,8 +142,10 @@ are audited (`retro.finding.superseded` / `.withdrawn`) and both update the card
 the original; a card whose findings were all revised or withdrawn resolves as `superseded`.
 
 A finding stores the patch, the `baseHash` it was written against, the bytes before/after, and a
-**signature** (the outcome bases + denied capabilities of the runs it cites). The signature is what
-recurrence is counted against.
+**signature**: the outcome bases + denied capabilities of the runs it names in `fixes` (a subset of
+`evidence`: the runs whose failure or denial the change prevents, as opposed to runs cited for context).
+Only a FAILED run gives a basis. A prune or a clarification has no `fixes`, so its signature is empty. The
+signature is what recurrence is counted against.
 
 ### 3d. Review
 
@@ -166,12 +168,22 @@ recurrence is counted against.
 
 ### 3e. Measurement (Insights Step 4's rule: measure the card, not our clicks)
 
-For each applied finding, count conversations after `decided_at` whose verdict is non-success and
-whose basis is in the finding's signature, plus denials of its capabilities. The verdict is one of:
+For each applied finding, count conversations after `decided_at` whose verdict is `failure` and whose
+basis is in the finding's signature, plus denials under the same gate RULE (capability + reason, paths
+and numbers blanked) as one of the runs it fixes. The verdict is one of:
 
+- `untracked`: the finding names no `fixes` (a prune, a clarification, or filed before `fixes` existed);
 - `too-early`: fewer than 3 scorable conversations since, and no recurrence;
 - `resolved`: 0 recurrences;
-- `ongoing`: it came back. This goes into the next pack as an explicit "your fix didn't hold".
+- `ongoing`: it came back. This goes into the next pack as "DID NOT HOLD", naming up to 3 of the runs
+  so the retro can open them and check it is the same failure before touching that text again.
+
+Why so narrow (v0.519.1, from the first live week on one tenant): counting every non-success run made
+`partial` (by design for an agent told to wait for a human's go before merging) a recurrence of every
+fix it had, and counting every `shell.exec` denial scored a CI-wait fix against an unrelated
+protected-path read. 28 of 91 findings read "did not hold", the next packs said so, and that agent
+rewrote the same two sections three nights each. A `partial` still puts a conversation in front of the
+retro; it is just not evidence that a fix failed.
 
 The other failure mode, the prompt growing back, is tracked by prompt bytes over revisions, which
 `agent_revisions` already records.
