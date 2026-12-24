@@ -222,7 +222,7 @@ function stripInertInterpreterStrings(command: string): string {
  *   - `git commit -q -F - <<'MSG'` — no `cat`/`tee`, no redirect, so not a sink: the whole COMMIT
  *     MESSAGE was scanned as code and the word "prod" in a prose paragraph tripped the gate.
  */
-export function sanitizeForIntent(command: string, opts: { keepDataLines?: boolean } = {}): string {
+export function sanitizeForIntent(command: string, opts: { keepDataLines?: boolean; dataScope?: 'line' | 'segment' } = {}): string {
   let s = stripInertInterpreterStrings(command);
   // (a) Heredoc bodies whose opener is a file sink (cat/tee or a `>`/`>>` redirect) and NOT an
   //     interpreter — drop the body, keep the opener + tag so surrounding code still scans.
@@ -262,15 +262,37 @@ export function sanitizeForIntent(command: string, opts: { keepDataLines?: boole
   // `keepDataLines` skips (d): the rm-target check reads a delete's OPERANDS, and blanking `"$x"` on an
   // `echo …; rm -rf "$x"` line to `""` turned a resolvable target into an unknown one (8 fleet denies).
   if (opts.keepDataLines) return s;
-  const DATA_CMD = /(?:^|[\n;&|]|\bthen\b|\bdo\b)\s*(?:sudo\s+|env\s+|[A-Za-z_]\w*=\S*\s+)*(?:echo|printf|e?grep|fgrep|rg|ag)\b/;
+  // `git grep` counts too, with any `-C <dir>` / `-c <k=v>` before the subcommand: its pattern is DATA
+  // exactly like grep's (live: `git grep -n "…\\|DELETE FROM mcp_requests\\|…"` was denied as a table wipe).
+  const DATA_CMD = /(?:^|[\n;&|]|\bthen\b|\bdo\b)\s*(?:sudo\s+|env\s+|[A-Za-z_]\w*=\S*\s+)*(?:echo|printf|e?grep|fgrep|rg|ag|git(?:\s+-[Cc]\s+\S+)*\s+grep)\b/;
   const EXEC_STR = /\b(?:sh|bash|zsh|dash|ksh|python[0-9.]*|node|ruby|perl|php)\s+-\w*c\b|\b(?:eval|xargs)\b/;
+  // `echo "…" | sh` executes the string it echoes, with no `-c` for EXEC_STR to see: a data segment piped
+  // into one of these keeps its strings (segment scope only; tested on the segment AFTER the `|`).
+  const INTERPRETER = /^\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python[0-9.]*|node|ruby|perl|php|psql|mysql|sqlite3)\b/;
+  // `dataScope: 'segment'` blanks only the data command's OWN segment of the line (split at unquoted `;` `&`
+  // `|`). The destructive check uses it: blanking the whole line let `grep foo; psql -c "delete from t"` hide a
+  // real DELETE behind a grep that merely shared its line. The risky check keeps 'line' (the default): on a
+  // live replay, segment scope made 121 of 15.5k instapods commands newly risky, nearly all a quoted
+  // `--workflow "Deploy to Production"` beside a grep, and risky only asks, it never refuses.
+  const QUOTED = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g;
   s = s
     .split('\n')
-    .map((line) =>
-      DATA_CMD.test(line) && !EXEC_STR.test(line)
-        ? line.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, '""')
-        : line,
-    )
+    .map((line) => {
+      if (!DATA_CMD.test(line) || EXEC_STR.test(line)) return line;
+      if (opts.dataScope !== 'segment') return line.replace(QUOTED, '""');
+      // Alternating [segment, separator, segment, …], split at unquoted `;` `&` `|`.
+      const parts = line.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[;&|]+|[^'";&|]+|['"]/g) ?? [line];
+      const segs: string[] = [''];
+      for (const t of parts) {
+        if (/^[;&|]+$/.test(t)) segs.push(t, '');
+        else segs[segs.length - 1] += t;
+      }
+      for (let i = 0; i < segs.length; i += 2) {
+        const pipedToInterpreter = segs[i + 1] === '|' && INTERPRETER.test(segs[i + 2] ?? '');
+        if (DATA_CMD.test(segs[i]!) && !pipedToInterpreter) segs[i] = segs[i]!.replace(QUOTED, '""');
+      }
+      return segs.join('');
+    })
     .join('\n');
   return s;
 }
@@ -539,6 +561,8 @@ export function enrichArgs(
   const scriptText = isShell && scripts.length ? scripts.map((sc) => sanitizeForIntent(sc.body)).join('\n') : '';
   const commandIntent = isShell ? sanitizeForIntent(command) : command;
   const classifyText = isShell ? commandIntent : haystack;
+  // The destructive (`never`) check blanks only each data command's own segment (see sanitizeForIntent).
+  const destructiveText = isShell ? sanitizeForIntent(command, { dataScope: 'segment' }) : haystack;
 
   // The shell's working directory as the RUNTIME reports it (gate-hook forwards the hook event's
   // `cwd`). Absolute only; anything else is ignored.
@@ -547,9 +571,9 @@ export function enrichArgs(
   if (!destructive && !isFileWrite) {
     // A connector's prose fields (a task description, a doc body) are text, not a query: the SQL
     // patterns read only its other values. Shell commands and non-SQL patterns see everything.
-    const connectorQueryText = isShell ? classifyText : `${command}\n${scan(Object.fromEntries(entries.filter(([k]) => !PROSE_KEY.test(k)))).text}`;
+    const connectorQueryText = isShell ? destructiveText : `${command}\n${scan(Object.fromEntries(entries.filter(([k]) => !PROSE_KEY.test(k)))).text}`;
     const otherDestructive =
-      DESTRUCTIVE.some((re) => re.test(SQL_DESTRUCTIVE.has(re) ? connectorQueryText : classifyText)) ||
+      DESTRUCTIVE.some((re) => re.test(SQL_DESTRUCTIVE.has(re) ? connectorQueryText : destructiveText)) ||
       (!!tool && DESTRUCTIVE_TOOL.test(tool));
     // `rm -rf` is destructive only when a target is a real system/absolute path (or unresolvable) — a
     // scratch/tmp/relative delete is routine agent work, not an irreversible world effect. Targets are

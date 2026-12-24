@@ -91,6 +91,13 @@ allow('re.compile is not an executor', "python3 - <<'EOF'\nimport re\nR=re.compi
 deny('DROP DATABASE via mysql -e', 'docker exec db mysql -uroot -e "DROP DATABASE IF EXISTS app"');
 deny('DROP TABLE in python that executes SQL', "python3 - <<'EOF'\nimport sqlite3\nsqlite3.connect('a.db').execute('DROP TABLE t')\nEOF");
 deny('DELETE FROM with no WHERE', 'psql -d app -c "delete from deployment_key"');
+// `git grep`'s pattern is data, like grep's (live instapods deny, 2026-12-24).
+allow('DELETE FROM in a git grep pattern', 'cd /tmp/x && git grep -n "PruneMCP\\|DELETE FROM mcp_requests\\|DeleteOldMCP" -- internal cmd | head -20');
+allow('DROP TABLE in a git -C <dir> grep pattern', "git -C /tmp/repo grep -n 'DROP TABLE users'");
+deny('a real DELETE after a git grep on the same line', 'git grep -n foo; psql -d app -c "delete from deployment_key"');
+deny('a real DELETE after a plain grep on the same line', 'grep -c x log && psql -d app -c "delete from deployment_key"');
+deny('an echoed DROP piped into a SQL client', 'echo "DROP TABLE users" | psql -d app');
+allow('a grep pattern piped onward, not executed', 'grep -rn "delete from" src | head -5');
 deny('a mysql heredoc', "mysql app <<'SQL'\nDROP TABLE users;\nSQL");
 deny('cat heredoc piped into python', "cat <<'EOF' | python3\nimport os\nos.system('mysql -e \"DROP TABLE t\"')\nEOF");
 

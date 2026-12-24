@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.520.1] - 2026-12-24
+
+### Fixed
+- **`git grep` for a SQL statement is no longer refused as a table wipe.** A search pattern is data, and the
+  gate already blanked quoted patterns for `grep`/`rg`/`echo`, but not for `git grep`: an agent searching a repo
+  for `"DELETE FROM mcp_requests"` was denied outright under the destructive rule. `git grep` (with any `-C dir`
+  / `-c k=v`) now counts as a data command. The destructive check also blanks only the data command's own part of
+  the line, so `grep foo; psql -c "delete from t"` no longer hides a real DELETE behind a grep on the same line,
+  and a pattern piped into `sh`/`psql`/`python` keeps its text. Replayed over 15.5k real shell commands from one
+  tenant's last 3 days: 10 changed, all `git grep` searches that were wrongly flagged, none newly flagged.
+
 ## [0.520.0] - 2026-12-24
 
 ### Changed
