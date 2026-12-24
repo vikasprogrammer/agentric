@@ -45,7 +45,7 @@ Three design choices make it robust:
 | `skill.proposed` | `skill_propose` MCP tool | no | review (in Skills) |
 | `task` | Tasks lifecycle (`TaskStore` notifier) + legacy start rows | no | no (deep-links to the board) |
 
-The first three are **"Needs you"**; the rest are **"Activity"**, shown in an archive that is closed by default (v0.519.0).
+The first three are **"Needs you"**; the rest are **"Activity"**, shown in an archive that is closed by default (v0.520.0).
 
 **Open review cards are "Needs you" too (v0.380.0).** `skill.proposed`/`skill.request`,
 `agent.update.proposed`, `goal.update.proposed`, `automation.proposed`, `policy.proposal`,
