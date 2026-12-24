@@ -7141,11 +7141,16 @@ function InboxPage({ messages: propMessages, focusId, me, members, agents, onOpe
   // the feed re-polls every 1.5s and must not keep pulling the page back.
   const focused = useRef<string | undefined>(undefined)
   const focusReady = !!focusId && messages.some((m) => m.id === focusId)
+  // Everything already dealt with, plus plain news, sits in an archive that starts closed on every visit,
+  // so the page is only what still needs someone. A link to an archived card opens it.
+  const [showArchive, setShowArchive] = useState(false)
+  const focusArchived = !!focusId && activity.some((m) => m.id === focusId)
   useEffect(() => {
     if (!focusReady || focused.current === focusId) return
+    if (focusArchived && !showArchive) { setShowArchive(true); return } // re-runs once the row is rendered
     focused.current = focusId
     document.getElementById(`inbox-${focusId}`)?.scrollIntoView({ block: 'center' })
-  }, [focusId, focusReady])
+  }, [focusId, focusReady, focusArchived, showArchive])
   const card = (m: Msg) => (
     <div key={m.id} id={`inbox-${m.id}`} className={m.id === focusId ? 'rounded-lg ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}>
       <ActionItem m={m} me={me} members={members} agents={agents} onOpen={onOpen} onDismiss={dismiss} />
@@ -7180,7 +7185,7 @@ function InboxPage({ messages: propMessages, focusId, me, members, agents, onOpe
   // The My/All scope toggle — owner/admin only (a member's feed is already just their own).
   const scopeToggle = isOverseer ? (
     <div className="inline-flex overflow-hidden rounded-md border text-[11px]">
-      <button onClick={() => setScope('mine')} className={`px-2.5 py-1 ${scope === 'mine' ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground'}`} title="only cards addressed to you">My activity</button>
+      <button onClick={() => setScope('mine')} className={`px-2.5 py-1 ${scope === 'mine' ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground'}`} title="only cards addressed to you">Mine</button>
       <button onClick={() => setScope('all')} className={`border-l px-2.5 py-1 ${scope === 'all' ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground'}`} title="every session's cards across the workspace">All</button>
     </div>
   ) : null
@@ -7221,22 +7226,32 @@ function InboxPage({ messages: propMessages, focusId, me, members, agents, onOpe
         </section>
       )}
 
-      <section>
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Activity{unread > 0 ? ` · ${unread} new` : ''}</span>
-          <div className="flex items-center gap-3">
-            {unread > 0 && <button className="text-[11px] text-muted-foreground underline hover:text-foreground" onClick={markRead}>mark all read</button>}
-            {activity.length > 0 && <button className="text-[11px] text-muted-foreground underline hover:text-foreground" onClick={dismissAll}>dismiss all</button>}
+      {activity.length > 0 && (
+        <section>
+          <div className="flex items-center justify-between">
+            <button onClick={() => setShowArchive((v) => !v)} aria-expanded={showArchive} title={showArchive ? 'hide the archive' : 'show handled items and past updates'}
+              className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground">
+              <Package className="h-3.5 w-3.5" />{activity.length} archived
+              <ChevronDown className={`h-3 w-3 transition-transform ${showArchive ? '' : '-rotate-90'}`} />
+            </button>
+            {showArchive && (
+              <div className="flex items-center gap-3">
+                {unread > 0 && <button className="text-[11px] text-muted-foreground underline hover:text-foreground" onClick={markRead}>mark all read</button>}
+                <button className="text-[11px] text-muted-foreground underline hover:text-foreground" onClick={dismissAll}>dismiss all</button>
+              </div>
+            )}
           </div>
-        </div>
-        {activity.length === 0 ? (
-          <div className="rounded-lg border border-dashed p-3 text-center text-xs text-muted-foreground">No activity yet.</div>
-        ) : (
-          <div className="divide-y divide-border/60 overflow-hidden rounded-lg border">
-            {activity.map((m) => <FeedItem key={m.id} m={m} members={members} onOpen={onOpen} onOpenArtifact={onOpenArtifact} onOpenTask={onOpenTask} onOpenGoal={onOpenGoal} onDismiss={dismiss} unread={isUnread(m)} />)}
-          </div>
-        )}
-      </section>
+          {showArchive && (
+            <div className="mt-2 divide-y divide-border/60 overflow-hidden rounded-lg border">
+              {activity.map((m) => (
+                <div key={m.id} id={`inbox-${m.id}`} className={m.id === focusId ? 'bg-primary/5' : ''}>
+                  <FeedItem m={m} members={members} onOpen={onOpen} onOpenArtifact={onOpenArtifact} onOpenTask={onOpenTask} onOpenGoal={onOpenGoal} onDismiss={dismiss} unread={isUnread(m)} />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }
