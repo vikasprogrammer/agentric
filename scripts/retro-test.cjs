@@ -34,7 +34,7 @@ const cleanup = () => {
 let pass = 0, fail = 0;
 const assert = (c, name, d) => c ? (pass++, console.log(`  \x1b[32m✓\x1b[0m ${name}`)) : (fail++, console.log(`  \x1b[31m✗ ${name}\x1b[0m${d !== undefined ? ' — ' + JSON.stringify(d).slice(0, 500) : ''}`));
 
-const { buildPack, buildTask, skipReason, listFindings } = require(path.join(ROOT, 'dist/edge/retro.js'));
+const { buildPack, buildTask, skipReason, listFindings, recurrence } = require(path.join(ROOT, 'dist/edge/retro.js'));
 
 const PROMPT = [
   '# Support drafter',
@@ -80,7 +80,7 @@ const PROMPT = [
       .run(id, agent, title, `aos-${id}`, `convo-${id}`, rating, at, at + 60_000);
     return id;
   };
-  const deny = (runId, capability) => aos.audit.append({ ts: Date.now(), runId, tenant: aos.tenant, principal: 'agent:x', type: 'gate.decision', data: { capability, decision: { effect: 'deny' }, effect: 'deny' } });
+  const deny = (runId, capability, reason) => aos.audit.append({ ts: Date.now(), runId, tenant: aos.tenant, principal: 'agent:x', type: 'gate.decision', data: { capability, decision: { effect: 'deny', ...(reason ? { reason } : {}) }, effect: 'deny' } });
 
   const AGENT = mk('support-drafter', PROMPT);
   const QUIET = mk('quiet-bot', '# Quiet\n\nDo the thing.\n');
@@ -153,10 +153,15 @@ const PROMPT = [
     title: 'Check ticket status before drafting',
     reason: 'Both down-rated runs drafted replies to tickets a human had already closed.',
     evidence: [bad1, bad2],
+    fixes: [bad1, bad2],
     placement: 'Every run drafts a reply, so every run needs the check first.',
     claudeMdEdits: [{ oldString: 'Read the ticket, draft a reply, save it as a draft.', newString: 'Read the ticket; if it is already closed, stop. Otherwise draft a reply and save it as a draft.' }],
   };
   let r = await propose({ ...good, evidence: ['ses_notmine'] });
+  assert(!r.ok, 'evidence outside the pack is refused');
+  r = await propose({ ...good, fixes: [bad1, good1] });
+  assert(!r.ok && /subset of evidence/.test(r.error), 'fixes must be among the cited evidence', r);
+  r = await propose({ ...good, evidence: ['ses_notmine'] });
   assert(!r.ok && /not runs from this retro/.test(r.error), 'evidence outside the pack is refused', r);
   r = await propose({ ...good, claudeMd: 'everything new' });
   assert(!r.ok && /full CLAUDE.md rewrite/.test(r.error), 'a full rewrite cannot be a finding', r);
@@ -212,6 +217,9 @@ const PROMPT = [
     claudeMdEdits: [{ oldString: 'On 2026-11-02 the billing API returned 502 for an hour and I retried forty times before giving up.', newString: 'Stop after 3 retries on a 5xx.' }],
   });
   assert(prune.ok && prune.bytesAfter < prune.bytesBefore, 'a deletion is a first-class finding (bytes go down)', prune);
+  const sigOf = (id) => JSON.parse(db.prepare('SELECT signature FROM retro_findings WHERE id = ?').get(id).signature);
+  const pruneSig = sigOf(prune.findingId ?? prune.id);
+  assert(!pruneSig.bases.length && !pruneSig.caps.length, 'a prune names no fixes, so nothing will score it', pruneSig);
 
   const other = mk('other-bot', '# Other\n');
   const otherRun = tm.createSession(other, 'not a retro', 'task');
@@ -303,6 +311,45 @@ const PROMPT = [
   assert(f.recurrence.verdict === 'ongoing' && f.recurrence.recurrences === 1, 'the same failure basis after it was applied: ongoing', f.recurrence);
   const nextPack = buildPack(aos, AGENT, now, Date.now() + 120_000);
   assert(nextPack.triggers.some((t) => /did not hold/.test(t)), 'and the next retro is told its fix did not hold', nextPack.triggers);
+  assert(f.recurrence.runs && f.recurrence.runs.length === 1, 'and is shown which run recurred, to open before rewriting', f.recurrence);
+  assert(/DID NOT HOLD: 1 failure of the same kind .*ses_synthetic/.test(buildTask(nextPack, 'today')), 'the pack names that run', '');
+
+  console.log('\n\x1b[1m7) a partial run is not a failure coming back\x1b[0m');
+  // Live, week one: an agent told to "wait for the human's go before merging" ends many runs `partial` by
+  // design. Counted as recurrence, every fix it had read DID NOT HOLD and its retros rewrote the same text.
+  const PARTIAL = mk('pr-shipper', '# PR shipper\n\nOpen the PR, then wait for the go.\n');
+  const reported = (outcome, at) => { const id = run(PARTIAL, null, at); db.prepare('UPDATE term_sessions SET outcome = ? WHERE id = ?').run(outcome, id); return id; };
+  const decidedAt = Date.now() - 10 * 60_000;
+  for (let i = 0; i < 4; i++) reported('partial', decidedAt + (i + 1) * 60_000);
+  const fixedRun = reported('blocked', decidedAt - 60 * 60_000);
+  const sig = { bases: ['reported'], caps: [], fixes: [fixedRun] };
+  let rec = recurrence(aos, PARTIAL, [{ id: 'f1', decidedAt, signature: sig }]).get('f1');
+  assert(rec.verdict === 'resolved' && rec.recurrences === 0 && rec.after === 4, '4 partial runs since: held, not "came back 4×"', rec);
+  const failedRun = reported('blocked', decidedAt + 6 * 60_000);
+  rec = recurrence(aos, PARTIAL, [{ id: 'f1', decidedAt, signature: sig }]).get('f1');
+  assert(rec.verdict === 'ongoing' && rec.recurrences === 1 && rec.runs[0] === failedRun, 'a reported failure with the same basis still counts', rec);
+  rec = recurrence(aos, PARTIAL, [{ id: 'f2', decidedAt, signature: { bases: [], caps: [], fixes: [] } }]).get('f2');
+  assert(rec.verdict === 'untracked', 'a finding that cited no failure (a prune) gets no verdict', rec);
+  // Filed before `fixes` existed, a finding never said what it fixed; guessing from its evidence produced
+  // only false alarms live, so it is untracked.
+  rec = recurrence(aos, PARTIAL, [{ id: 'f3', decidedAt, signature: { bases: ['reported'], caps: ['shell.exec'] } }]).get('f3');
+  assert(rec.verdict === 'untracked', 'a finding with no `fixes` (filed before it existed) is untracked', rec);
+
+  console.log('\n\x1b[1m8) a denial recurs only under the same rule\x1b[0m');
+  const citedDenied = reported('success', decidedAt - 30 * 60_000);
+  deny(citedDenied, 'shell.exec', 'any action: destructive');
+  const otherRule = reported('success', decidedAt + 7 * 60_000);
+  deny(otherRule, 'shell.exec', 'Agentric: /Users/x/home/runtime-accounts is a protected path');
+  const capsOnly = { bases: [], caps: ['shell.exec'], fixes: [citedDenied] };
+  rec = recurrence(aos, PARTIAL, [{ id: 'f4', decidedAt, signature: capsOnly }]).get('f4');
+  assert(rec.verdict !== 'ongoing', 'a shell.exec denial under a DIFFERENT rule is not the cited one coming back', rec);
+  const sameRule = reported('success', decidedAt + 8 * 60_000);
+  deny(sameRule, 'shell.exec', 'any action: destructive');
+  rec = recurrence(aos, PARTIAL, [{ id: 'f4', decidedAt, signature: capsOnly }]).get('f4');
+  assert(rec.verdict === 'ongoing' && rec.recurrences === 1 && rec.runs[0] === sameRule, 'the same rule denying again is', rec);
+  const p2 = buildPack(aos, PARTIAL, decidedAt - 2 * H, Date.now() + 1);
+  assert(p2.denials.length === 2 && p2.denials.every((d) => d.capability === 'shell.exec' && d.reason), 'the pack lists denials per rule, with the reason', p2.denials);
+  assert(/protected path/.test(buildTask(p2, 'today')) && !/\/Users\/x/.test(buildTask(p2, 'today')), 'reasons are shown with paths blanked', '');
 
   server.close();
   try { registry.stopAll?.(); } catch { /* best effort */ }

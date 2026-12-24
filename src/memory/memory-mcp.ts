@@ -226,6 +226,7 @@ const RETRO_PROPOSE_TOOL = {
       title: { type: 'string', description: 'What changes, in a few words (≤120 chars). E.g. "Check the ticket status before drafting a reply".' },
       reason: { type: 'string', description: 'What went wrong (or what is redundant) in the cited runs, and how this change prevents it. Concrete: name the behaviour, not a virtue.' },
       evidence: { type: 'array', items: { type: 'string' }, description: 'Session ids (ses_…) from your retro evidence that show the problem.' },
+      fixes: { type: 'array', items: { type: 'string' }, description: 'Of your evidence, only the session ids whose FAILURE or gate DENIAL this change prevents. If that comes back after approval, your next retro is told the fix did not hold. Omit for a prune or a clarification: it fixes no failure, so there is nothing to judge it by.' },
       placement: { type: 'string', description: 'Why this belongs in CLAUDE.md (re-read on EVERY run) rather than a skill, a KB page or a memory.' },
       action: { type: 'string', enum: ['claude_md.edit'], description: 'The kind of change. Only claude_md.edit is supported for now.' },
       claudeMdEdits: {

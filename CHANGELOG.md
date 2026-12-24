@@ -15,6 +15,19 @@ new version heading in the same commit.
   other news) is now an archive below the open items, closed on every visit. A link to an archived card opens it.
   **For users:** Your Inbox now shows only what still needs you. Handled items and past updates are tucked into an archive at the bottom, one click away. [Open Inbox](#/inbox)
 
+## [0.519.1] - 2026-12-24
+
+### Fixed
+- **A retro is told its fix "did not hold" only when the failure it fixed actually came back.** The check
+  counted every run that ended `partial` and every denied shell command as the cited failure returning. In the
+  first live week, an agent that by design ends many runs "PR ready, waiting for your go to merge" saw 20×
+  "DID NOT HOLD" against every fix it had, and its retros rewrote the same two prompt sections three nights each.
+  Now only a FAILED run or a denial under the same gate rule counts, and only against the runs a finding names
+  in the new `fixes` field of `retro_propose` (a prune or a clarification names none and gets no verdict).
+  Findings filed before this read *untracked*. The next retro is shown which runs recurred, so it can check
+  before rewriting, and the pack lists denials per rule with their reason.
+  **For admins:** A retro finding's "came back" badge now means the failure it fixed really returned, not that the agent had an ordinary partial run. [Open Insights](#/insights)
+
 ## [0.519.0] - 2026-12-24
 
 ### Added
