@@ -8,6 +8,13 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.520.0] - 2026-12-24
+
+### Changed
+- **The Inbox shows only what still needs you.** The Activity list (decisions already taken, finished runs,
+  other news) is now an archive below the open items, closed on every visit. A link to an archived card opens it.
+  **For users:** Your Inbox now shows only what still needs you. Handled items and past updates are tucked into an archive at the bottom, one click away. [Open Inbox](#/inbox)
+
 ## [0.519.1] - 2026-12-24
 
 ### Fixed

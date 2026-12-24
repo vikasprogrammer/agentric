@@ -45,7 +45,7 @@ Three design choices make it robust:
 | `skill.proposed` | `skill_propose` MCP tool | no | review (in Skills) |
 | `task` | Tasks lifecycle (`TaskStore` notifier) + legacy start rows | no | no (deep-links to the board) |
 
-The first three are **"Needs you"**; the rest are **"Activity"**.
+The first three are **"Needs you"**; the rest are **"Activity"**, shown in an archive that is closed by default (v0.520.0).
 
 **Open review cards are "Needs you" too (v0.380.0).** `skill.proposed`/`skill.request`,
 `agent.update.proposed`, `goal.update.proposed`, `automation.proposed`, `policy.proposal`,
@@ -299,7 +299,7 @@ The bell, the Inbox and the digest each had their own idea of what needs a perso
 - **The server decides.** `listMessages` stamps `needsYou` (approval · question · proposed · blocked · review)
   on each card for the person looking (`decisionFor`, `src/state/open-decisions.ts`). The bell, tab title,
   sidebar badge, Inbox section and digest all count that flag. An approval you cannot clear is not yours: the
-  member whose run raised it sees it under Activity.
+  member whose run raised it sees it in the archive (Activity).
 - **The bell's number is decisions only.** Approvals, questions and blocked tasks are listed first, since an
   agent is held up on them. Finished runs, waiting sessions and alerts sit under Recent, uncounted. A crash
   from the last day adds a plain dot until the bell is opened. A click lands on the card (`#/inbox/<id>`).
