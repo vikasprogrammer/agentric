@@ -89,6 +89,8 @@ const DAY = 86_400_000;
   await ask('/api/agent/bets/propose', { ...good, title: 'Two' });
   const cards = () => aos.db.prepare("SELECT COUNT(*) n FROM messages WHERE session_id=? AND status IN ('open','pending')").get(`system:bets-proposed-${down.id}`).n;
   ok(cards() === 1, 'one inbox card for the whole ask', cards());
+  const needs = (g) => tm.listMessages(owner).find((m) => m.sessionId === `system:bets-proposed-${g.id}` && m.status === 'open');
+  ok(needs(down)?.needsYou === 'review' && needs(down).args.goalId === down.id && !needs(down).body.includes('**'), 'and it is a decision under "Needs you", not an alert', needs(down));
   await ask('/api/agent/bets/propose', { ...good, title: 'Three' });
   ok(/already wait/.test((await ask('/api/agent/bets/propose', { ...good, title: 'Four' })).error), 'at most three wait at once');
   const other = as(session(worker, 'automation:x'));
@@ -111,6 +113,17 @@ const DAY = 86_400_000;
   ok((await other('/api/agent/bets/update', { betId: no[0].id, state: 'running' })).status === 403 && aos.bets.get(no[0].id).state === 'killed', 'an agent cannot revive a declined bet');
   const own = await other('/api/agent/bets/propose', { goalId: enough.id, title: 'Own', expectedLift: 1 });
   ok(own.bet?.state === 'running', "an agent's own bet still starts as before", own);
+
+  const held = await other('/api/agent/bets/propose', { goalId: enough.id, title: 'Held', expectedLift: 1, start: false });
+  ok(held.bet?.state === 'proposed' && needs(enough)?.needsYou === 'review', 'a bet any agent leaves for a person asks for that person', needs(enough));
+  await other('/api/agent/bets/update', { betId: held.bet.id, state: 'killed', lesson: 'not needed' });
+  ok(!needs(enough), 'and the card goes when the agent withdraws it');
+  const { TerminalManager } = require(path.join(ROOT, 'dist/terminal.js'));
+  const boot = () => new TerminalManager(aos, 'http://127.0.0.1:0', path.join(HOME, 'heal.sock'));
+  const late = aos.bets.create({ tenant: aos.tenant, goalId: third.id, title: 'Late', createdBy: 'agent:x', start: false });
+  for (const g of [third, enough]) tm.postSystemCard({ topic: `bets-proposed-${g.id}`, type: 'notification', title: 'old', body: 'x', audience: { kind: 'member', id: owner.id }, args: { goalId: g.id }, notify: false });
+  boot();
+  ok(needs(third)?.needsYou === 'review' && !needs(enough), 'a restart moves an old alert to "Needs you", and closes one with nothing left to decide', { late: late.id, third: needs(third), enough: needs(enough) });
 
   console.log('Suggesting a goal for an Overview area');
   const areas = [{ id: 'trust', name: 'Trust', goalId: null }, { id: 'money', name: 'Money', goalId: short.id }];

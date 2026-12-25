@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.526.2] - 2026-12-25
+
+### Fixed
+- **Bets waiting for your yes or no are now under "Needs you".** The card for new proposed bets was filed as a plain
+  alert whose only button was Dismiss, with no way to the bets, and it was missing from the bell count and the daily
+  decisions DM. It is now a review card (`bet.proposed`) that opens the goal's Bets tab. Any agent's proposed bet posts
+  one, where only the strategist's did, and withdrawing the last proposal closes it. Open cards move over on restart.
+- **Bold text in Inbox cards shows as bold**, not as `**stars**`.
+  **For users:** When an agent proposes a bet, the Inbox now asks you under "Needs you", with a button that opens it. [Open Inbox](#/inbox)
+
 ## [0.526.1] - 2026-12-25
 
 ### Fixed

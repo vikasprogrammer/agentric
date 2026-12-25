@@ -5514,6 +5514,7 @@ const REVIEW_KINDS: Record<string, { page: Route; detail?: string; label: string
   'retro.findings': { page: 'insights', label: 'Insights' },
   'goal.update.proposed': { page: 'goals', label: 'Goals' },
   'app.proposed': { page: 'apps', label: 'Apps' },
+  'bet.proposed': { page: 'goals', label: 'Goals' },
 }
 
 /** Where an open review card is acted on. An `agent.update.proposed` names its TARGET, so it deep-links to
@@ -5526,6 +5527,8 @@ function reviewTarget(m: Msg): { page: Route; detail?: string; label: string } |
   // A retro's findings are reviewed on the agent's own page (the Retro findings card sits at the top).
   const ra = (m.args as { agent?: string } | undefined)?.agent
   if (m.type === 'retro.findings' && ra) return { page: 'insights', detail: ra, label: `${ra}’s retro suggestions` }
+  const goal = (m.args as { goalId?: string } | undefined)?.goalId
+  if (m.type === 'bet.proposed' && goal) return { page: 'goals', detail: `${goal}/bets`, label: 'Bets' }
   return r
 }
 
@@ -7483,7 +7486,7 @@ const REVIEW_ICON: Record<string, LucideIcon> = {
   'host.proposed': Server, 'connection.request': Plug, 'connection.expired': Plug,
   'policy.proposal': Shield, 'secret.request': KeyRound,
   'automation.proposed': Zap, 'agent.update.proposed': Pencil, 'retro.findings': Lightbulb,
-  'goal.update.proposed': Target, 'app.proposed': Package,
+  'goal.update.proposed': Target, 'app.proposed': Package, 'bet.proposed': Target,
 }
 
 /** An action-required item (approval · question · waiting-notification · open review card) — a compact,
@@ -7882,14 +7885,15 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
   // A goal card ('goal.proposed' — an agent's draft; 'goal.ready' — its work all finished;
   // 'goal.update.proposed' — an agent's proposed edit awaiting review) deep-links to the Goals page for
   // that goal (no session backs a goal), where the owner review card lives.
-  const goGoal = (m.type === 'goal.proposed' || m.type === 'goal.ready' || m.type === 'goal.update.proposed') && meta.goalId && onOpenGoal ? () => onOpenGoal(meta.goalId!) : null
+  const goGoal = (m.type === 'goal.proposed' || m.type === 'goal.ready' || m.type === 'goal.update.proposed') && meta.goalId && onOpenGoal ? () => onOpenGoal(meta.goalId!)
+    : m.type === 'bet.proposed' && meta.goalId && onOpenGoal ? () => onOpenGoal(`${meta.goalId}/bets`) : null
   // An 'agent.update.proposed' card deep-links to the TARGET agent's page, where the owner review
   // card lives — not the proposer's session terminal. Hash routing, so setting the hash routes in place.
   const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : m.type === 'retro.findings' && meta.agent ? () => { window.location.hash = navHref('insights', meta.agent!) } : null
   const rowAction = goArtifact ?? goTask ?? goGoal ?? goAgentEdit ?? open
   // The new-tab target mirrors the click action — each deep-links fully (artifact by id, task by
   // id, goal by id, agent edit by target, else the session terminal).
-  const rowHref = goArtifact ? navHref('artifacts', meta.artifactId!) : goTask ? navHref('tasks', meta.taskId!) : goGoal ? navHref('goals', meta.goalId!) : goAgentEdit ? navHref('agent', (meta.target ?? meta.agent)!) : navHref('sessions', 'aos-' + m.sessionId)
+  const rowHref = goArtifact ? navHref('artifacts', meta.artifactId!) : goTask ? navHref('tasks', meta.taskId!) : goGoal ? navHref('goals', m.type === 'bet.proposed' ? `${meta.goalId}/bets` : meta.goalId!) : goAgentEdit ? navHref('agent', (meta.target ?? meta.agent)!) : navHref('sessions', 'aos-' + m.sessionId)
 
   let Icon = Clock
   let iconCls = 'text-muted-foreground'
@@ -7977,6 +7981,10 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
     Icon = Target; iconCls = 'text-emerald-600'; highlight = m.status === 'open'
     verb = m.title; detail = m.body
     badge = <Badge variant="outline" className="border-emerald-300 px-1.5 py-0 text-[10px] font-normal text-emerald-700">Ready to close</Badge>
+  } else if (m.type === 'bet.proposed') {
+    Icon = Target; iconCls = 'text-indigo-600'; highlight = m.status === 'open'
+    verb = m.title; detail = m.body
+    badge = <Badge variant="outline" className="border-indigo-300 px-1.5 py-0 text-[10px] font-normal text-indigo-700">{m.status === 'open' ? 'review in Bets' : 'decided'}</Badge>
   } else if (m.type === 'goal.update.proposed') {
     Icon = Target; iconCls = 'text-indigo-600'; highlight = m.status === 'open'
     const resolved = m.status === 'approved' ? 'applied' : m.status === 'rejected' ? 'rejected' : ''
@@ -8502,7 +8510,7 @@ function InlineLinks({ text }: { text?: string | null }): ReactNode {
   INLINE_LINK_RE.lastIndex = 0
   let m: RegExpExecArray | null
   while ((m = INLINE_LINK_RE.exec(text))) {
-    if (m.index > last) parts.push(text.slice(last, m.index))
+    if (m.index > last) parts.push(...boldRuns(text.slice(last, m.index), `b${key++}`))
     let href = m[0], label = m[0]
     if (m[1] !== undefined) { label = m[1]; href = m[2] }                                   // [txt](url)
     else if (m[3] !== undefined) { const [t, l] = m[3].split('|'); href = wikiHref(t); label = (l ?? t).trim() }  // [[wiki]]
@@ -8516,9 +8524,13 @@ function InlineLinks({ text }: { text?: string | null }): ReactNode {
     )
     last = m.index + m[0].length
   }
-  if (last < text.length) parts.push(text.slice(last))
+  if (last < text.length) parts.push(...boldRuns(text.slice(last), `b${key++}`))
   return <>{parts}</>
 }
+
+/** `**bold**` in a card body as bold text; the odd pieces of the split are the ones between the stars. */
+const boldRuns = (text: string, key: string): ReactNode[] =>
+  text.split(/\*\*(\S(?:[^*\n]*\S)?)\*\*/).map((t, i) => (i % 2 ? <strong key={`${key}-${i}`} className="font-medium">{t}</strong> : t))
 
 /** Tailwind has no typography plugin here, so map Markdown elements to readable styled ones. */
 const mdComponents = {
