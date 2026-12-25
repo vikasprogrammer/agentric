@@ -7,6 +7,7 @@
  * Governance over a real terminal = the agent-runner / Claude PreToolUse hook calls
  * POST /api/gate before each effect; risky ones become inbox approval cards and BLOCK.
  */
+import { goalsForPrompt } from './state/overview';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6506,14 +6507,25 @@ export class TerminalManager {
       // sign-off, not direction for the fleet. Left in, a finished goal keeps steering every agent's work
       // indefinitely (it stays `active` until someone flips it). `goal_list` still shows them live.
       const complete = new Set(this.os.goals.readyToClose(this.os.tenant).map((g) => g.id));
-      const active = this.os.goals.active(this.os.tenant).filter((g) => !complete.has(g.id)).slice(0, 12);
+      const open = this.os.goals.active(this.os.tenant).filter((g) => !complete.has(g.id));
+      const active = goalsForPrompt(open, this.os.settings.overview(), 12);
+      const hasMain = active[0]?.role === 'MAIN GOAL';
+      // Where the main number stands, so "are we winning" needs no lookup.
+      const progress = (g: (typeof active)[number]['goal']): string => {
+        const st = this.os.goals.metricStatus(g.id);
+        if (!st?.latest) return '';
+        const unit = st.metric.unit ? ` ${st.metric.unit}` : '';
+        const due = g.dueAt ? ` by ${new Date(g.dueAt).toISOString().slice(0, 10)}` : '';
+        return `\n  ${st.metric.name}: ${st.latest.value}${unit} on ${new Date(st.latest.at).toISOString().slice(0, 10)}${st.metric.target !== undefined ? `, target ${st.metric.target}${unit}${due}` : ''}`;
+      };
       if (active.length) {
         goalsSection =
           '# Company goals — the direction your work serves\n\n' +
           'The active goals the whole fleet is working toward right now (see the Goals & Tasks note above ' +
-          'for how to link work and propose new ones). Prefer work that advances one:\n\n' +
+          'for how to link work and propose new ones). Prefer work that advances one' +
+          (hasMain ? '. When two goals compete for the same work, the main goal comes first' : '') + ':\n\n' +
           active
-            .map((g) => `- ${g.title}${g.target ? ` — target: ${g.target}` : ''}${g.body ? `\n  ${g.body.replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''}`)
+            .map(({ goal: g, role }) => `- ${role === 'MAIN GOAL' ? 'MAIN GOAL: ' : ''}${g.title}${role && role !== 'MAIN GOAL' ? ` (${role})` : ''}${g.target ? ` — target: ${g.target}` : ''}${g.body ? `\n  ${g.body.replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''}${role === 'MAIN GOAL' ? progress(g) : ''}`)
             .join('\n');
       }
     }
