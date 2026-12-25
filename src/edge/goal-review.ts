@@ -10,8 +10,10 @@
  *   - **It spawns nothing.** A review that costs a session every tick would bill a tenant for the
  *     privilege of being told nothing changed. The judgement here is arithmetic; the RESPONSE (re-plan,
  *     retire, adjust the target) is the human's, and reaches an agent through the existing Plan button.
- *   - **One card per goal, superseded, and only on a CHANGE of verdict.** A goal that has been flat for
- *     a month is one standing card, not thirty. The guard is the `goal.reviewed` audit event, so a
+ *   - **One card per goal, superseded, and only on a CHANGE of verdict.** A card closes when its goal
+ *     recovers, and a verdict about movement holds for a week before another one about movement replaces
+ *     it, so a number sitting on the line between "flat" and "falling" is not a card a day. A goal that has
+ *     been flat for a month is one standing card, not thirty. The guard is the `goal.reviewed` audit event, so a
  *     restart never re-alarms and the history of a goal's verdicts is queryable after the fact.
  *   - **It never claims a goal is failing on thin evidence.** Every "not working" verdict needs a
  *     sample and a time span (see MIN_READINGS / FLAT_BAND in the store); "nobody is measuring this"
@@ -22,6 +24,9 @@ import type { TerminalManager } from '../terminal';
 import type { Goal, GoalMetricStatus } from '../types';
 import { heartbeat, heartbeatLines, heartbeatTitle, type Heartbeat } from './goal-heartbeat';
 
+/** Verdicts read off the direction of a moving window, so the ones a wobbling number can flip between. */
+const MOVEMENT = new Set<string>(['measuring', 'flat', 'regressing']);
+const HOLD_MS = 7 * 86_400_000;
 /** Verdicts worth a human's attention. `measuring` and `new` are the quiet, healthy states. */
 const ACTIONABLE = new Set<GoalMetricStatus['verdict']>(['flat', 'regressing', 'unmeasured', 'achieved']);
 
@@ -35,7 +40,7 @@ function compose(goal: Goal, st: GoalMetricStatus, hb?: Heartbeat): { title: str
   const unit = m.unit ? ` ${m.unit}` : '';
   const now = st.latest ? `${fmt(st.latest.value)}${unit}` : '—';
   const target = m.target !== undefined ? `${fmt(m.target)}${unit}` : 'no target set';
-  const since = st.moved !== undefined ? `${st.moved >= 0 ? '+' : ''}${fmt(st.moved)}${unit} since the first reading` : 'no movement to compare';
+  const since = st.recent?.days ? `${st.recent.change >= 0 ? '+' : ''}${fmt(st.recent.change)}${unit} in the last ${st.recent.days} day${st.recent.days === 1 ? '' : 's'}` : 'no movement to compare';
 
   switch (st.verdict) {
     case 'unmeasured': {
@@ -79,14 +84,14 @@ function compose(goal: Goal, st: GoalMetricStatus, hb?: Heartbeat): { title: str
 /** The verdict + cause this goal was last carded with, from the audit trail (the once-guard). A stall
  *  whose CAUSE changes (expired login → parked session) re-cards: the verdict is the same but the fix
  *  is not, and the owner acted on the old one. */
-function lastCarded(os: AgentOS, goalId: string): string | undefined {
+function lastCarded(os: AgentOS, goalId: string): { key: string; at: number } | undefined {
   const row = os.db
-    .prepare("SELECT data FROM audit_events WHERE tenant = ? AND type = 'goal.reviewed' AND data LIKE ? ORDER BY ts DESC, id DESC LIMIT 1")
-    .get<{ data: string }>(os.tenant, `%"goalId":"${goalId}"%`);
+    .prepare("SELECT data, ts FROM audit_events WHERE tenant = ? AND type = 'goal.reviewed' AND data LIKE ? ORDER BY ts DESC, id DESC LIMIT 1")
+    .get<{ data: string; ts: number }>(os.tenant, `%"goalId":"${goalId}"%`);
   if (!row) return undefined;
   try {
     const d = JSON.parse(row.data) as { verdict?: unknown; cause?: unknown };
-    return `${String(d.verdict ?? '')}${d.cause ? `:${String(d.cause)}` : ''}`;
+    return { key: `${String(d.verdict ?? '')}${d.cause ? `:${String(d.cause)}` : ''}`, at: row.ts };
   } catch { return undefined; }
 }
 
@@ -117,7 +122,19 @@ export function reviewGoals(os: AgentOS, tm: TerminalManager, now = Date.now()):
     const key = `${verdict}${hb ? `:${hb.cause}` : ''}`;
     // Re-card only when the verdict (or a stall's cause) CHANGES. A goal that recovers and lapses again
     // is worth saying twice; a goal that has been flat since last month is not.
-    if (ACTIONABLE.has(verdict) && lastCarded(os, goal.id) !== key) {
+    const last = lastCarded(os, goal.id);
+    const held = !!last && MOVEMENT.has(last.key) && MOVEMENT.has(verdict) && now - last.at < HOLD_MS;
+    const record = (): void => {
+      os.audit.append({
+        ts: now, runId: '-', tenant: os.tenant, principal: 'system', type: 'goal.reviewed',
+        data: { goalId: goal.id, title: goal.title, verdict, value: st.latest?.value ?? null, readings: st.readings, moved: st.moved ?? null, recent: st.recent ?? null, ...(hb ? { cause: hb.cause, runner: hb.runner ?? null, evidence: hb.evidence } : {}) },
+      });
+    };
+    if (verdict === 'measuring' && last && last.key !== key && !held) {
+      // Recovered: the open card is no longer true, and recording it is what lets a later fall card again.
+      tm.closeSystemCards(`goal-review-${goal.id}`, 'cancelled');
+      record();
+    } else if (ACTIONABLE.has(verdict) && last?.key !== key && !held) {
       try {
         const { title, body } = compose(goal, st, hb);
         const id = tm.postSystemCard({
@@ -134,10 +151,7 @@ export function reviewGoals(os: AgentOS, tm: TerminalManager, now = Date.now()):
         tm.closeSystemCards(`goal-review-${goal.id}`, 'cancelled', id);
         carded = true;
       } catch { /* a card is a convenience; the audit row below is the record */ }
-      os.audit.append({
-        ts: now, runId: '-', tenant: os.tenant, principal: 'system', type: 'goal.reviewed',
-        data: { goalId: goal.id, title: goal.title, verdict, value: st.latest?.value ?? null, readings: st.readings, moved: st.moved ?? null, ...(hb ? { cause: hb.cause, runner: hb.runner ?? null, evidence: hb.evidence } : {}) },
-      });
+      record();
     }
     out.push({ goalId: goal.id, title: goal.title, verdict, carded, ...(hb ? { cause: hb.cause } : {}) });
   }

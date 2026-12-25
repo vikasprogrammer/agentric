@@ -1267,10 +1267,12 @@ export interface GoalMetricStatus {
   readings: number;
   /** Signed movement in metric units from the first reading (or baseline) to the latest. */
   moved?: number;
+  /** Signed movement over the last 30 days (less when there is less history). This decides the verdict. */
+  recent?: { days: number; change: number };
   /** 0-100 toward target, direction-aware; undefined when there's no target or nothing to measure from. */
   percent?: number;
   /** `measuring` = readings are arriving and moving the right way. `flat` = enough readings over enough
-   *  time with no meaningful movement. `regressing` = moving the wrong way. `achieved` = target reached.
+   *  time with no meaningful movement. `regressing` = moving the wrong way lately. `achieved` = target reached.
    *  `unmeasured` = a metric is defined but nobody has taken a reading lately. `new` = too early to say. */
   verdict: 'new' | 'measuring' | 'flat' | 'regressing' | 'achieved' | 'unmeasured';
   /** Days since the latest reading; undefined when there has never been one. */

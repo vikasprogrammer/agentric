@@ -11599,7 +11599,7 @@ function GoalMetricPanel({ goal, status, readings, isAdmin, nameOf, editing, set
           </div>
           <div className="mt-1 text-[11px] text-muted-foreground">
             {goal.metric.target != null ? `target ${fmt(goal.metric.target)}${unitOf}` : 'no target'}
-            {status?.moved != null && ` · ${status.moved >= 0 ? '+' : ''}${fmt(status.moved)}${unitOf} so far`}
+            {!!status?.recent?.days && ` · ${status.recent.change >= 0 ? '+' : ''}${fmt(status.recent.change)}${unitOf} in ${status.recent.days} day${status.recent.days === 1 ? '' : 's'}`}
           </div>
         </div>
         {series.length > 1 && (

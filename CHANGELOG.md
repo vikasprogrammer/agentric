@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.526.4] - 2026-12-25
+
+### Fixed
+- **A goal's status now follows the last 30 days, not the first reading ever taken.** A number that fell for two months
+  and then climbed for one still read "Going backwards" until it passed its oldest value. The verdict, the goal page, the
+  review card and the strategist's prompt now use the recent change (one full interval for numbers read less often than
+  monthly). A review card closes when its goal recovers, a later fall is raised again, and a movement verdict holds for a
+  week so a number on the line does not raise a card a day.
+  **For users:** A goal's status now shows how its number has moved in the last 30 days, so a recovery shows up while it is happening. [Open Goals](#/goals)
+
 ## [0.526.3] - 2026-12-25
 
 ### Fixed

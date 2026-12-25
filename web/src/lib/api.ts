@@ -959,6 +959,7 @@ export interface GoalMetricStatus {
   first?: GoalReading
   readings: number
   moved?: number
+  recent?: { days: number; change: number }
   percent?: number
   verdict: 'new' | 'measuring' | 'flat' | 'regressing' | 'achieved' | 'unmeasured'
   staleDays?: number
