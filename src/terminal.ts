@@ -1354,7 +1354,7 @@ export class TerminalManager {
     const owner = goal.owner ? this.os.team.getMember(goal.owner) : undefined;
     this.postSystemCard({
       topic, type: 'bet.proposed', title: `New bets proposed for "${goal.title}"`,
-      body: `${asked ? 'The bets running on this goal are not enough, so an agent was asked for new ones. The first is' : 'An agent proposed'} "${first.title}".\n\nNothing starts until you start it. Start or decline each one in the goal's Bets tab.`,
+      body: `${asked ? 'The bets running on this goal are not enough, so an agent was asked for new ones. The first is' : 'An agent proposed'} "${first.title}"${!asked && waiting > 1 ? ` and ${waiting - 1} more` : ''}.\n\nNothing starts until you start it. Start or decline each one in the goal's Bets tab.`,
       audience: owner && (owner.role === 'owner' || owner.role === 'admin') ? { kind: 'member', id: owner.id } : { kind: 'admins' },
       args: { goalId, betId: first.id }, link: { page: 'goals', detail: `${goalId}/bets`, label: 'Bets' },
     });
@@ -1366,13 +1366,20 @@ export class TerminalManager {
   }
 
   /** Boot heal: until v0.526.2 the bets card was filed as a plain alert, outside "Needs you", and stayed open
-   *  when an agent withdrew the last bet. */
+   *  when an agent withdrew the last bet. Only the strategist's bets got one, so a goal whose waiting bets
+   *  never had a card gets it here. A goal that ever had one is left alone: its card closed for a reason. */
   private healBetProposalCards(): void {
     try {
       this.db.prepare("UPDATE messages SET type = 'bet.proposed' WHERE session_id LIKE 'system:bets-proposed-%' AND type = 'notification'").run();
       const prefix = 'system:bets-proposed-';
       for (const r of this.db.prepare("SELECT DISTINCT session_id AS s FROM messages WHERE type = 'bet.proposed' AND status = 'open'").all<{ s: string }>()) {
         this.settleBetProposals(r.s.slice(prefix.length));
+      }
+      const hadCard = this.db.prepare('SELECT 1 FROM messages WHERE session_id = ? LIMIT 1');
+      for (const goal of this.os.goals.list({ tenant: this.os.tenant })) {
+        if ((goal.status !== 'active' && goal.status !== 'draft') || hadCard.get(prefix + goal.id)) continue;
+        const [bet] = this.os.bets.list(this.os.tenant, { goalId: goal.id, state: 'proposed' });
+        if (bet) this.postBetProposals(goal.id, bet, false);
       }
     } catch { /* advisory — never block boot on a heal */ }
   }

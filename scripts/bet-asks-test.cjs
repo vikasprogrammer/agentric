@@ -125,6 +125,16 @@ const DAY = 86_400_000;
   boot();
   ok(needs(third)?.needsYou === 'review' && !needs(enough), 'a restart moves an old alert to "Needs you", and closes one with nothing left to decide', { late: late.id, third: needs(third), enough: needs(enough) });
 
+  const topic = `system:bets-proposed-${third.id}`;
+  aos.bets.create({ tenant: aos.tenant, goalId: third.id, title: 'Later', createdBy: 'agent:x', start: false });
+  aos.db.prepare('DELETE FROM messages WHERE session_id = ?').run(topic);
+  boot(); boot();
+  const made = aos.db.prepare('SELECT * FROM messages WHERE session_id = ?').all(topic);
+  ok(made.length === 1 && needs(third)?.needsYou === 'review' && / and 1 more\./.test(made[0].body), 'a restart adds the card that waiting bets never had, once', made);
+  aos.db.prepare("UPDATE messages SET status = 'cancelled' WHERE session_id = ?").run(topic);
+  boot();
+  ok(!needs(third), 'and does not bring back one that was closed');
+
   console.log('Suggesting a goal for an Overview area');
   const areas = [{ id: 'trust', name: 'Trust', goalId: null }, { id: 'money', name: 'Money', goalId: short.id }];
   ok(!tm.buildCompanyMd('x').includes('no goal watches yet'), 'agents are told nothing until the owner sets the page up');

@@ -8,6 +8,13 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.526.3] - 2026-12-25
+
+### Fixed
+- **Older proposed bets get their "Needs you" card too.** Before v0.526.2 only the strategist's proposals posted one, so
+  bets from other agents waited with nothing asking for a decision. A restart now adds the missing card, one per open
+  goal, and never brings back a card that was closed.
+
 ## [0.526.2] - 2026-12-25
 
 ### Fixed
