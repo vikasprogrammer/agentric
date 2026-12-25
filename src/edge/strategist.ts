@@ -345,6 +345,7 @@ export function metricBrief(os: AgentOS, goal: Goal): string[] {
   if (st.latest) {
     out.push(`Latest reading: ${st.latest.value}${unit}, ${Math.max(0, st.staleDays ?? 0)} day(s) ago, measured by ${st.latest.source}.`);
     if (st.moved !== undefined) out.push(`Movement since the first reading: ${st.moved >= 0 ? '+' : ''}${st.moved}${unit} over ${st.readings} reading(s).`);
+    if (st.recent && st.recent.days > 0) out.push(`Movement in the last ${st.recent.days} day(s), which the verdict is based on: ${st.recent.change >= 0 ? '+' : ''}${Number(st.recent.change.toFixed(2))}${unit}.`);
   } else {
     out.push('No readings have ever been taken.');
   }

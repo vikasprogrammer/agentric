@@ -12,6 +12,7 @@
  * DB-only, like TaskStore: a goal is structured state, not a document to co-author on disk, so there's
  * no `<home>/…` markdown mirror and the constructor is just `(db)`.
  */
+import { recentChange } from './trend';
 import { newId } from '../id';
 import { Db } from './db';
 import { DEFAULT_EVERY_DAYS, describeMetric, metricChanges, metricOf } from './goal-metric';
@@ -33,6 +34,8 @@ export const MIN_READINGS = 3;
 /** Movement smaller than this share of the distance to target reads as no movement. Real metrics wobble;
  *  exact equality would never fire and a 1-unit threshold would fire on noise. */
 export const FLAT_BAND = 0.05;
+/** How far back a verdict looks. */
+const RECENT_DAYS = 30;
 
 /** The metric columns, in the order {@link metricColumns} fills them. */
 const METRIC_COLUMNS = [
@@ -508,6 +511,10 @@ export class GoalStore {
    * to target (or of the baseline when there's no target) — never exact equality, which real numbers
    * essentially never satisfy.
    *
+   * Movement is judged on the last 30 days (or one interval, for a number read less often), not since the
+   * first reading: a number that fell for two months and has climbed for one is moving the right way, and
+   * calling it failing until it passes its oldest value hides the work that turned it round.
+   *
    * `unmeasured` outranks the movement verdicts: if nobody has taken a reading lately, no claim about
    * whether the work is working can be honest.
    */
@@ -527,6 +534,7 @@ export class GoalStore {
     const staleDays = Math.floor((now - latest.at) / 86_400_000);
     const from = first?.value ?? metric.baseline;
     const moved = from !== undefined ? latest.value - from : undefined;
+    const recent = rows.length > 1 ? recentChange(rows, Math.max(RECENT_DAYS, metric.everyDays)) : undefined;
     const better = (a: number, b: number) => (metric.direction === 'down' ? a < b : a > b);
 
     let percent: number | undefined;
@@ -536,18 +544,18 @@ export class GoalStore {
     }
 
     // Target reached wins outright — a hit goal is not "flat" just because it stopped climbing.
-    if (metric.target !== undefined && !better(metric.target, latest.value)) return { ...base, moved, percent, staleDays, verdict: 'achieved' };
+    if (metric.target !== undefined && !better(metric.target, latest.value)) return { ...base, moved, recent, percent, staleDays, verdict: 'achieved' };
     // Nobody is measuring: say that rather than guessing at movement from a stale number.
-    if (staleDays > metric.everyDays * 2) return { ...base, moved, percent, staleDays, verdict: 'unmeasured' };
-    if (rows.length < MIN_READINGS || moved === undefined) return { ...base, moved, percent, staleDays, verdict: 'new' };
+    if (staleDays > metric.everyDays * 2) return { ...base, moved, recent, percent, staleDays, verdict: 'unmeasured' };
+    if (rows.length < MIN_READINGS || !recent) return { ...base, moved, recent, percent, staleDays, verdict: 'new' };
     // Enough readings, but do they span enough TIME? Three readings in one afternoon prove nothing.
     const spanDays = (latest.at - (first?.at ?? latest.at)) / 86_400_000;
-    if (spanDays < metric.everyDays) return { ...base, moved, percent, staleDays, verdict: 'new' };
+    if (spanDays < metric.everyDays) return { ...base, moved, recent, percent, staleDays, verdict: 'new' };
 
     const scale = Math.abs((metric.target !== undefined && anchor !== undefined ? metric.target - anchor : anchor ?? latest.value)) || Math.abs(latest.value) || 1;
     const band = scale * FLAT_BAND;
-    if (Math.abs(moved) < band) return { ...base, moved, percent, staleDays, verdict: 'flat' };
-    return { ...base, moved, percent, staleDays, verdict: better(latest.value, from!) ? 'measuring' : 'regressing' };
+    if (Math.abs(recent.change) < band) return { ...base, moved, recent, percent, staleDays, verdict: 'flat' };
+    return { ...base, moved, recent, percent, staleDays, verdict: better(recent.change, 0) ? 'measuring' : 'regressing' };
   }
 
   /** Active goals WITH a metric — the review sweep's input. */

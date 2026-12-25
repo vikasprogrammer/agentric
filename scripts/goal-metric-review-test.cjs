@@ -95,6 +95,31 @@ const DAY = 86_400_000;
   feed(hit, [[14, 8], [0, 2.4]]);
   assert(aos.goals.metricStatus(hit.id, NOW).verdict === 'achieved', 'passing a lower target is ACHIEVED, not regression');
 
+  console.log('\n\x1b[1m5b) The verdict follows the last 30 days, not the first reading ever\x1b[0m');
+  const back = mkGoal('Organic clicks back to 50', { name: 'clicks / day', target: 50, baseline: 36, everyDays: 1 });
+  feed(back, [[85, 57], [60, 45], [30, 29], [20, 31], [10, 34], [0, 36]]);
+  const backSt = aos.goals.metricStatus(back.id, NOW);
+  assert(backSt.verdict === 'measuring', 'fell for two months, climbed for one: moving the right way', backSt);
+  assert(backSt.moved === -21 && backSt.recent.days === 30 && Math.abs(backSt.recent.change - 7) < 0.01, 'both movements are reported', backSt);
+  const drop = mkGoal('Signups', { name: 'signups', target: 100, baseline: 40, everyDays: 7 });
+  feed(drop, [[85, 40], [30, 80], [15, 70], [0, 60]]);
+  assert(aos.goals.metricStatus(drop.id, NOW).verdict === 'regressing', 'above where it began but falling for a month: going backwards');
+  const slow = mkGoal('Quarterly NPS', { name: 'nps', target: 60, baseline: 40, everyDays: 90 });
+  feed(slow, [[180, 40], [90, 40], [0, 43]]);
+  assert(aos.goals.metricStatus(slow.id, NOW).recent.days === 90, 'a quarterly number is judged over a quarter');
+
+  console.log('\n\x1b[1m5c) Cards follow a goal down, up and down again, without flapping\x1b[0m');
+  const last = (r) => r.find((x) => x.goalId === drop.id);
+  assert(last(reviewGoals(aos, tm, NOW)).carded && /in the last 30 days/.test(aos.db.prepare("SELECT body FROM messages WHERE session_id = ? AND status = 'open'").get(`system:goal-review-${drop.id}`).body), 'falling raises a card that names the window');
+  aos.goals.addReading(drop.id, 90, 'agent:analytics', { at: NOW + DAY });
+  reviewGoals(aos, tm, NOW + DAY);
+  assert(openCards(drop.id).length === 1, 'one good day does not close it: a movement verdict holds for a week');
+  aos.goals.addReading(drop.id, 90, 'agent:analytics', { at: NOW + 8 * DAY });
+  reviewGoals(aos, tm, NOW + 8 * DAY);
+  assert(openCards(drop.id).length === 0, 'a real recovery closes the card');
+  aos.goals.addReading(drop.id, 50, 'agent:analytics', { at: NOW + 20 * DAY });
+  assert(last(reviewGoals(aos, tm, NOW + 20 * DAY)).carded && openCards(drop.id).length === 1, 'and falling again is said again');
+
   console.log('\n\x1b[1m6) "Nobody is measuring this" is its own finding\x1b[0m');
   const stale = mkGoal('Grow newsletter', { name: 'subscribers', target: 5000, baseline: 1000, everyDays: 7 });
   feed(stale, [[40, 1000], [30, 1200], [25, 1300]]);
