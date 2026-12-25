@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -6686,6 +6686,7 @@ function provenanceHint(spawnedBy: string | null): string | null {
   if (spawnedBy.startsWith('task:')) return 'via task'
   if (spawnedBy.startsWith('chat:')) return 'via chat'
   if (spawnedBy.startsWith('ask:')) return 'via delegation'
+  if (spawnedBy.startsWith('bets:')) return 'new bets'
   return null
 }
 
@@ -11186,10 +11187,13 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
   const [hint, setHint] = useState<Record<string, string>>({})
   const [cap, setCap] = useState<{ cap: number; live: number; ceiling: number } | null>(null)
   const [capHint, setCapHint] = useState('')
+  const [ask, setAsk] = useState<{ gap?: BetGap; blocked?: string; at?: number }>({})
+  const [askHint, setAskHint] = useState('')
 
   const load = useCallback(async () => {
     const r = await api.bets(goalId)
     setBets(r.bets ?? []); setCounts(r.counts ?? {}); setCanEdit(!!r.canEdit); setLoaded(true)
+    setAsk({ gap: r.gap, blocked: r.askBlocked, at: r.askedAt })
     setCap(r.cap != null && r.live != null ? { cap: r.cap, live: r.live, ceiling: r.capCeiling ?? r.cap } : null)
     onCount?.((r.bets ?? []).length)
   }, [goalId, onCount])
@@ -11212,6 +11216,14 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
     setBusy('')
     if (!r.ok) return say(id, r.error || 'could not record the decision')
     setLesson((m) => ({ ...m, [id]: '' }))
+    await load()
+  }
+
+  const askNow = async () => {
+    setBusy('ask'); setAskHint('')
+    const r = await api.askForBets(goalId)
+    setBusy('')
+    if (!r.ok) setAskHint(r.error || 'could not ask for bets')
     await load()
   }
 
@@ -11308,6 +11320,16 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
           </div>
         )}
 
+        {/* A proposed bet is a question, so it carries its answer. Starting also hands the work over, and says to whom. */}
+        {canEdit && b.state === 'proposed' && (
+          <div className="space-y-1.5 border-t pt-1.5">
+            <p className="text-[11px] text-muted-foreground">{b.runBy ? `Start gives the work to ${b.runBy} now.` : 'Start begins the window. No agent is set to do the work.'}</p>
+            <div className="flex gap-1">
+              <Button size="sm" className="h-6 flex-1 text-[11px]" disabled={busy === b.id} onClick={() => decide(b.id, 'running')}><Play className="mr-1 h-3 w-3" />Start</Button>
+              <Button size="sm" variant="outline" className="h-6 flex-1 text-[11px]" disabled={busy === b.id} onClick={() => decide(b.id, 'killed')}><X className="mr-1 h-3 w-3" />Decline</Button>
+            </div>
+          </div>
+        )}
         {canEdit && b.state === 'running' && (
           <Button size="sm" variant="outline" className="h-6 w-full text-[11px]" disabled={busy === b.id} onClick={() => judge(b.id)}>
             <Gauge className="mr-1 h-3 w-3" />Judge now
@@ -11334,6 +11356,19 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
   }
 
   if (!loaded) return null
+  const gap = ask.gap
+  const askBar = canEdit && metric && gap && (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3">
+      <p className="min-w-48 flex-1 text-xs">
+        {gap.reason === 'short' ? <>If every running bet works, they add about {fmt(gap.promised)} of the {fmt(gap.missing)} still missing.</>
+          : gap.reason === 'worse' ? <>This number is getting worse and no bet is running.</>
+          : 'Want more ideas for this goal?'}
+        <span className="mt-0.5 block text-muted-foreground">{ask.blocked ?? `An agent looks for new bets. You start or decline each one.${ask.at ? ` Last asked ${day(ask.at)}.` : ''}`}</span>
+        {askHint && <span className="mt-0.5 block text-destructive">{askHint}</span>}
+      </p>
+      <Button size="sm" variant={gap.reason ? 'default' : 'outline'} className="h-7 text-xs" disabled={busy === 'ask' || !!ask.blocked} onClick={() => void askNow()}>Ask for bigger bets</Button>
+    </div>
+  )
   // A goal with no bets gets a sentence, not an empty four-column skeleton: four empty lanes read as a
   // broken board, one line reads as the invitation it is.
   if (bets.length === 0) {
@@ -11344,6 +11379,7 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
           <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Bets</div>
           <p className="mt-1 text-xs text-muted-foreground">No bets have been opened on this goal yet.</p>
         </div>
+        {askBar}
       </div>
     )
   }
@@ -11355,6 +11391,7 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
     // moment it is given the room.
     <div className="@container space-y-3">
       {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={bets} redefined={redefined} />}
+      {askBar}
       <div className="rounded-md border p-3">
       <div className="flex items-baseline justify-between gap-2">
         <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Bets</div>
@@ -11637,6 +11674,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   const [metrics, setMetrics] = useState<Record<string, GoalMetricStatus>>({})
   const [q, setQ] = useState('')
   const [fStatus, setFStatus] = useState<GoalStatus | ''>('') // '' = all
+  const [askBets, setAskBets] = useState(false) // scheduler asks for new bets when a goal's cannot close its gap
   const [autoPlan, setAutoPlan] = useState(false) // scheduler auto-plans stuck goals (owner/admin toggle)
   // Selection is URL-driven (#/goals/<id>[/<tab>]) so a goal — and the tab you're on — is a shareable
   // permalink. Same scheme as the task room, which this page's detail view mirrors.
@@ -11712,8 +11750,14 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     setProgress(r.progress ?? {})
     setMetrics(r.metrics ?? {})
     if (typeof r.autoPlan === 'boolean') setAutoPlan(r.autoPlan)
+    setAskBets(!!r.askForBets)
   }
   // Owner/admin toggle: let the scheduler auto-draft plans for stuck goals. Optimistic — revert on error.
+  const toggleAskBets = async (next: boolean) => {
+    setHint(''); setAskBets(next)
+    const r = await api.setAskForBets(next)
+    if (r.error) { setAskBets(!next); setHint('⚠ ' + r.error) }
+  }
   const toggleAutoPlan = async (next: boolean) => {
     setHint(''); setAutoPlan(next)
     const r = await api.setAutoPlanGoals(next)
@@ -12311,7 +12355,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     <div className="space-y-4">
       {detail ? roomView() : (<>
       <div className="flex flex-wrap items-center gap-2">
-        <p className="mr-auto max-w-xl text-sm text-muted-foreground">
+        <p className="mr-auto max-w-md text-sm text-muted-foreground">
           The top of the strategy→task ladder. Frame the outcomes the fleet is working toward; agents propose
           goals for you to review, and each one grounds the tasks beneath it.
         </p>
@@ -12322,6 +12366,15 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
           >
             <input type="checkbox" checked={autoPlan} onChange={(e) => toggleAutoPlan(e.target.checked)} />
             Auto-plan
+          </label>
+        )}
+        {isAdmin && (
+          <label
+            className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground"
+            title="When a goal's running bets add up to too little, or its number gets worse with no bet running, ask an agent to propose new bets. At most two goals a day, and one ask per goal every two weeks. You start or decline every bet. Each ask is an agent run. Off by default."
+          >
+            <input type="checkbox" checked={askBets} onChange={(e) => toggleAskBets(e.target.checked)} />
+            Ask for bigger bets
           </label>
         )}
         <div className="relative">

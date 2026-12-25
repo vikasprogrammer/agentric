@@ -77,7 +77,7 @@ interface BetRow {
   id: string; tenant: string; goal_id: string; title: string; hypothesis: string; lever: string | null;
   state: string; expected_lift: number | null; window_days: number; baseline: number | null;
   observed_lift: number | null; verdict: string | null; verdict_note: string | null; lesson: string | null;
-  started_at: number | null; judge_at: number | null; judged_at: number | null; parent_id: string | null;
+  started_at: number | null; judge_at: number | null; judged_at: number | null; parent_id: string | null; runner: string | null;
   created_by: string; created_at: number; updated_at: number;
 }
 
@@ -103,6 +103,7 @@ function toBet(r: BetRow): Bet {
     ...(r.judge_at !== null ? { judgeAt: r.judge_at } : {}),
     ...(r.judged_at !== null ? { judgedAt: r.judged_at } : {}),
     ...(r.parent_id ? { parentId: r.parent_id } : {}),
+    ...(r.runner ? { runner: r.runner } : {}),
   };
 }
 
@@ -130,6 +131,7 @@ export interface BetCreateInput {
   windowDays?: number;
   baseline?: number;
   parentId?: string;
+  runner?: string;
   createdBy: string;
   /** Start it now (the default) or leave it `proposed` for a human to green-light. */
   start?: boolean;
@@ -198,14 +200,14 @@ export class BetStore {
     const start = input.start !== false;
     const id = newId('bet');
     this.db
-      .prepare(`INSERT INTO bets (id, tenant, goal_id, title, hypothesis, lever, state, expected_lift, window_days, baseline, parent_id, started_at, judge_at, created_by, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .prepare(`INSERT INTO bets (id, tenant, goal_id, title, hypothesis, lever, state, expected_lift, window_days, baseline, parent_id, runner, started_at, judge_at, created_by, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, input.tenant, input.goalId, title, (input.hypothesis ?? '').trim(), input.lever?.trim() || null,
         start ? 'running' : 'proposed',
         Number.isFinite(input.expectedLift as number) ? input.expectedLift! : null,
         windowDays,
         Number.isFinite(input.baseline as number) ? input.baseline! : null,
-        input.parentId ?? null,
+        input.parentId ?? null, input.runner ?? null,
         start ? now : null, start ? now + windowDays * DAY : null,
         input.createdBy, now, now);
     return this.get(id)!;

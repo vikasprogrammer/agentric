@@ -1205,6 +1205,7 @@ function migrate(db: Db): void {
   // it. Routes the wake-up: `human` cards the owner only, since waking the caller agent for a decision it
   // cannot make just spends a resumed run. NULL on older rows = unstated = wake the caller, as before.
   addColumn(db, 'tasks', 'blocked_on', 'TEXT');
+  addColumn(db, 'bets', 'runner', 'TEXT'); // the agent that gets the work when a person starts a proposed bet
   // Durable approvals (see TerminalManager.carryPendingApprovals): an approval raised by an UNATTENDED run
   // outlives it. `carried_at` = the run ended with it still pending; `action_key` = the exact action (so a
   // later run asking the same thing joins the open card, and an approval grants exactly that action once);

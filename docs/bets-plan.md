@@ -74,7 +74,20 @@ publishing problem, not evidence against the hypothesis. Only then does `met` ap
 | assets per bet | 60 | enough for a page family, few enough that "measure them all" stays cheap |
 | re-lengthening a window | judge date re-stamped off the **original** start | otherwise a bet postpones its own judgement forever |
 
-## 6. Still to come
+## 6. Asking for bigger bets
+
+`src/edge/bet-asks.ts`. `betGap` is the one copy of the sum: running bets promise less than what is missing (`short`),
+or the number is getting worse and no bet runs on the goal or below it (`worse`). A goal with no bets and a steady or
+rising number is left alone, and so is one whose number is stale. With **Ask for bigger bets** on (Goals page, off by
+default) the scheduler asks the strategist for new ones: one goal per hourly sweep, two a day, one ask per goal per
+fortnight, never while proposed bets wait. The Bets tab has the same ask as a button.
+
+- **Only a person starts a bet.** The strategist's bets are saved `proposed` whatever it passes, and no agent can move a
+  bet that never ran to anything but `killed`. The agent route enforces both.
+- **Starting hands over the work.** A proposed bet has a `runner` (else the agent that proposed it). Start files one
+  dispatched task for it, owned by the person who pressed Start. Decline keeps the bet as `killed`, so the next ask sees it.
+
+## 7. Still to come
 
 1. **The board UI** — `GET /api/bets?goal=` already returns bets with their assets and per-state
    counts; the Goals page needs the Proposed / Running / Kept / Killed columns and the chart markers

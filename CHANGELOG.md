@@ -8,6 +8,24 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.526.0] - 2026-12-25
+
+### Added
+- **Agentric asks for bigger bets.** The Overview could say that a goal's running bets would never close its gap, but
+  nothing followed. With "Ask for bigger bets" on (Goals page, off by default), an agent is asked to propose new ones
+  when the running bets add up to too little, or when a number gets worse with no bet running. At most two goals a day
+  and one ask per goal every two weeks (`src/edge/bet-asks.ts`). The Bets tab has the same ask as a button.
+  **For admins:** Agentric can now ask an agent for bigger bets when a goal's running ones cannot close the gap. You start or decline each one. [Open Goals](#/goals)
+- **Proposed bets can be started or declined in the console.** There was no button for either. Start also gives the work
+  to the agent named on the bet, as one task.
+  **For admins:** A proposed bet now has Start and Decline buttons, and Start hands the work to an agent.
+- **Agents can suggest a goal for an empty Overview area.** They see which areas have no goal and can suggest one with
+  `goal_propose` or `goal_update`; the owner accepts or declines it on the area's card.
+  **For admins:** When an Overview area has no goal, agents can now suggest one for you to accept. [Open Overview](#/overview)
+
+### Changed
+- An agent can no longer start a bet that is waiting for a person. It can only withdraw it.
+
 ## [0.525.0] - 2026-12-25
 
 ### Added

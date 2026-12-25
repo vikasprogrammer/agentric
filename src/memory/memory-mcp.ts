@@ -1692,7 +1692,8 @@ const TOOLS = [
         baseline: { type: 'number', description: 'What those assets earn before the bet starts (0 for new ones). Lift is measured against this, not against the whole goal.' },
         windowDays: { type: 'number', description: 'How long before it is judged (7-60, clamped). Pick the time the effect actually needs.' },
         parentId: { type: 'string', description: 'Optional. The bet this one expands, when you are doubling down on something that worked.' },
-        start: { type: 'boolean', description: 'Optional. false leaves it `proposed` for a human to green-light instead of starting the clock now.' },
+        runner: { type: 'string', description: 'Optional. The agent id that does the work once a person starts a proposed bet. Leave out when that is you.' },
+        start: { type: 'boolean', description: 'Optional. false leaves it `proposed`: a person starts or declines it, and you cannot start it yourself.' },
       },
       required: ['goalId', 'title'],
     },
@@ -1802,6 +1803,7 @@ const TOOLS = [
         target: { type: 'string', description: 'Optional free-text target caption, e.g. "20% MoM signup growth".' },
         metric: METRIC_SCHEMA,
         due: { type: 'string', description: 'Optional date the goal should be reached by, `YYYY-MM-DD`.' },
+        area: { type: 'string', description: 'Optional. The id of an Overview area with no goal (goal_list shows them). Suggests this goal as the one that watches it; the owner decides.' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Optional freeform labels.' },
       },
       required: ['title'],
@@ -1832,6 +1834,7 @@ const TOOLS = [
         metric: { ...METRIC_SCHEMA, description: 'Suggest the number this goal is judged by, or a correction to it. On a goal that already has one, pass ONLY the fields to change. Always waits for a human.' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Replace the goal\'s labels.' },
         dueAt: { type: ['number', 'null'], description: 'New soft deadline (epoch ms), or null to clear it.' },
+        area: { type: 'string', description: 'Optional. The id of an Overview area with no goal (goal_list shows them). Suggests this goal as the one that watches it; the owner decides.' },
         note: { type: 'string', description: 'A comment to append to the goal\'s activity timeline.' },
         dryRun: { type: 'boolean', description: 'Preview the lane (apply now vs wait for approval) without writing anything.' },
       },
@@ -3478,12 +3481,15 @@ async function goalList(args: Record<string, unknown>): Promise<string> {
   if (args.query) u.searchParams.set('q', String(args.query));
   if (typeof args.limit === 'number') u.searchParams.set('limit', String(args.limit));
   const res = await fetch(u, { headers: H() });
-  const data = (await res.json()) as { goals?: Array<{ id: string; title: string; status: string; target?: string }> };
+  type Area = { id: string; name: string; goalId?: string | null };
+  const data = (await res.json()) as { goals?: Array<{ id: string; title: string; status: string; target?: string }>; overview?: { mainGoalId: string; areas: Area[]; empty: Area[] } };
+  const ov = data.overview;
+  const role = (id: string) => (ov?.mainGoalId === id ? ' [MAIN GOAL]' : ov?.areas.filter((a) => a.goalId === id).map((a) => ` [watches ${a.name}]`).join('') ?? '');
   const goals = data.goals ?? [];
   if (!goals.length) return 'No goals match. If you see a direction worth making explicit, suggest one with goal_propose.';
   return goals
-    .map((g) => `- [${g.status}] ${g.id} — ${g.title}${g.target ? ` (target: ${g.target})` : ''}`)
-    .join('\n') + '\n(Use goal_get <id> for detail.)';
+    .map((g) => `- [${g.status}] ${g.id} — ${g.title}${g.target ? ` (target: ${g.target})` : ''}${role(g.id)}`)
+    .join('\n') + (ov?.empty.length ? `\nOverview areas with no goal: ${ov.empty.map((a) => `${a.name} (area "${a.id}")`).join(', ')}. Suggest one with the \`area\` field of goal_propose or goal_update.` : '') + '\n(Use goal_get <id> for detail.)';
 }
 
 async function goalGet(args: Record<string, unknown>): Promise<string> {
@@ -3554,9 +3560,11 @@ async function betPropose(args: Record<string, unknown>): Promise<string> {
     windowDays: args.windowDays !== undefined ? Number(args.windowDays) : undefined,
     parentId: args.parentId !== undefined ? String(args.parentId) : undefined,
     start: args.start === false ? false : undefined,
+    runner: args.runner !== undefined ? String(args.runner) : undefined,
   });
   if (!d.ok) return `Could not open the bet: ${String(d.error ?? 'unknown error')}`;
   const bet = d.bet as { id: string; state: string; windowDays: number; judgeAt?: number; expectedLift?: number };
+  if (bet.state === 'proposed') return `Bet ${bet.id} is proposed and waits for a person to start or decline it. Its ${bet.windowDays}-day window begins when they start it. Do not begin the work yet.`;
   const when = bet.judgeAt ? new Date(bet.judgeAt).toISOString().slice(0, 10) : `${bet.windowDays} days from its start`;
   return `Bet ${bet.id} is ${bet.state}. It will be judged on ${when} from the assets you record against it`
     + `${bet.expectedLift !== undefined ? `, against the ${bet.expectedLift} you predicted` : ' (no prediction set, so only the measured movement will be reported)'}.`
@@ -3704,6 +3712,7 @@ async function goalPropose(args: Record<string, unknown>): Promise<string> {
       labels: Array.isArray(args.labels) ? args.labels.map(String) : undefined,
       metric: args.metric, // passed through untouched: the server names the field that is wrong
       due: args.due !== undefined ? String(args.due) : undefined,
+      area: args.area ? String(args.area) : undefined,
     }),
   });
   const d = (await res.json()) as { ok?: boolean; id?: string; metric?: string | null; error?: string };
@@ -3729,6 +3738,7 @@ async function goalUpdate(args: Record<string, unknown>): Promise<string> {
       ...(Array.isArray(args.labels) ? { labels: args.labels.map(String) } : {}),
       ...('dueAt' in args ? { dueAt: args.dueAt === null ? null : Number(args.dueAt) } : {}),
       ...(args.note !== undefined ? { note: String(args.note) } : {}),
+      ...(args.area ? { area: String(args.area) } : {}),
       ...(args.dryRun === true ? { dryRun: true } : {}),
     }),
   });

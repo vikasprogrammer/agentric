@@ -21,6 +21,7 @@ import { CodingRuntimeId, isCodingRuntime, Task, TaskDiscussionDelivery, TaskDis
 import { runPrecheck, precheckVerdict, precheckBaseEnv, precheckNote, validatePrecheck, type PrecheckResult, type PrecheckVerdict } from './precheck';
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
+import { askForBets, BET_ASK_BY, goalsToAsk } from './bet-asks';
 import { Retro } from './retro';
 import { autoArchiveSessions } from './session-tidy';
 import { reviewBets } from './bet-review';
@@ -2801,6 +2802,7 @@ export class Automations {
     this.sweepStranded(now, cap > 0 ? Math.max(0, cap - running) : Infinity);
     this.sweepTaskHygiene(now);
     this.sweepStuckGoals(now);
+    this.sweepBetAsks(now);
     this.sweepCompletedGoals();
     this.sweepGoalMetrics(now);
     this.sweepOldSessions(now);
@@ -2844,7 +2846,7 @@ export class Automations {
   private sweepBets(now: Date): void {
     try {
       for (const r of reviewBets(this.os, this.tm, now.getTime())) {
-        const who = r.judgement.bet.createdBy;
+        const who = r.judgement.bet.runner ? `agent:${r.judgement.bet.runner}` : r.judgement.bet.createdBy;
         if (!who.startsWith('agent:')) continue; // a human's bet is judged on the card alone
         const agent = who.slice('agent:'.length);
         const row = this.db
@@ -2891,6 +2893,23 @@ export class Automations {
   private sweepCarriedApprovals(now: Date): void {
     try { this.tm.sweepCarriedApprovals(now.getTime()); } catch { /* never let an approval sweep take down the scheduler */ }
   }
+
+  /**
+   * Ask for bigger bets where the running ones cannot close the gap (see `bet-asks.ts`). Off unless an owner
+   * turns it on, because every ask is an agent run. Hourly: the numbers it reads change once a day at most.
+   */
+  private sweepBetAsks(now: Date): void {
+    if (!this.os.settings.askForBets() || now.getTime() - this.lastBetAskSweep < GOAL_REVIEW_INTERVAL_MS) return;
+    const cap = this.concurrencyCap();
+    if (cap > 0 && this.tm.admissionSessionCount() >= cap) return;
+    this.lastBetAskSweep = now.getTime();
+    try {
+      // One at a time: the next sweep takes the next goal, so an ask never arrives as a burst of sessions.
+      const goal = goalsToAsk(this.os, now.getTime())[0];
+      if (goal) void askForBets(this.os, this.tm, goal, BET_ASK_BY, goal.owner).catch(() => { /* a failed ask must never take down the scheduler */ });
+    } catch { /* nor a bad row */ }
+  }
+  private lastBetAskSweep = 0;
 
   /**
    * Phase 2 — the goal auto-planner. When opted in (Settings), find active goals with no open work that
