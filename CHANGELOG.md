@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.523.0] - 2026-12-25
+
+### Changed
+- **Agents always see the company's main goal first.** Every agent is given up to 12 active goals, and they were
+  picked by last edit alone, so a dozen small edits could push the main goal out. The list now starts with the main
+  goal and its current number, then the goals chosen for Overview's areas, then the goals directly under the main
+  one, then the rest by last edit. Agents are also told that the main goal comes first when two goals compete.
+  With no main goal chosen, nothing changes.
+  **For admins:** Every agent now starts from the main goal you chose on Overview, so small goals can't push it out of sight. [Open Overview](#/overview)
+
 ## [0.522.0] - 2026-12-25
 
 ### Changed
