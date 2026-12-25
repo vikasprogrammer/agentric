@@ -45,6 +45,42 @@ const ok = (c, name, d) => { if (!c) fail++; console.log(`  ${c ? '✓' : '✗'}
   await refuse('refuses more than eight areas', { mainGoalId: null, areas: Array.from({ length: 9 }, (_, i) => ({ id: `a${i}`, name: `A${i}` })) });
   ok((await call('GET')).mainGoalId === goal.id, 'a refused save changes nothing');
   ok((await call('GET', undefined, adminCookie)).status === 403 && (await call('PUT', { mainGoalId: null, areas: [] }, adminCookie)).status === 403, 'an admin can neither read nor change it');
+
+  // How a number is moving. The history below is the live shape that broke the first forecast: monthly
+  // readings that turn daily. A straight-line fit jumped by hundreds when the oldest reading left its window.
+  const { trend, forecast } = require(path.join(ROOT, 'dist/state/trend.js'));
+  const DAY = 86_400_000, T0 = Date.UTC(2026, 0, 1);
+  const series = (...pts) => pts.map(([d, value], i) => ({ id: `r${i}`, goalId: 'g', value, at: T0 + d * DAY, source: 'x', createdAt: i }));
+  const monthly = [[0, 2171], [31, 2079], [61, 2174], [85, 2345], [86, 2364]];
+  const due = T0 + 273 * DAY;
+  let prev = forecast(trend(series(...monthly), 'up'), due), biggest = 0;
+  ok(prev && prev.low < prev.high && prev.low > 2364, 'a forecast is a range', prev);
+  for (let d = 87; d <= 100; d++) {
+    monthly.push([d, 2364]);
+    const next = forecast(trend(series(...monthly), 'up'), due);
+    biggest = Math.max(biggest, next.low - prev.low, next.high - prev.high);
+    prev = next;
+  }
+  ok(biggest <= 60, 'flat readings never make the forecast jump up', biggest);
+  ok(trend(series([0, 1], [1, 2], [2, 3]), 'up').standing === 'early' && forecast(trend(series([0, 1], [1, 2], [2, 3]), 'up'), due) === null, 'three readings in three days are too early to call');
+  ok(trend(series([0, 57], [60, 29], [90, 36]), 'up').standing === 'recovering', 'down over the quarter but up this month reads as recovering');
+  ok(trend(series([0, 300], [31, 400], [61, 470]), 'down').standing === 'worse', 'a rising number is worse when it should go down');
+  ok(trend(series([0, 100], [60, 160], [90, 140]), 'up').standing === 'slipping', 'up over the quarter but down this month reads as slipping');
+  ok(trend(series([0, 100], [45, 101], [90, 102]), 'up').standing === 'flat', 'a 2% move is flat');
+  const fixed = trend([...series([0, 80], [30, 75], [61, 67.4]), { ...series([61, 71.7])[0], createdAt: 99 }], 'up');
+  ok(fixed.value === 71.7, 'a corrected reading replaces the one at the same time', fixed);
+
+  // The endpoint: no forecast for a goal that is closed or that nobody measures any more.
+  const main = aos.goals.create({ tenant: aos.tenant, title: 'MRR', createdBy: owner.id, dueAt: Date.now() + 100 * DAY, metric: { name: 'MRR', target: 500, everyDays: 1 } });
+  const measure = (daysAgo, value) => aos.db.prepare('INSERT INTO goal_readings (id, goal_id, value, at, source, created_at) VALUES (?,?,?,?,?,?)').run(`x${daysAgo}`, main.id, value, Date.now() - daysAgo * DAY, 'x', Date.now());
+  measure(60, 100); measure(30, 150); measure(10, 180);
+  await call('PUT', { mainGoalId: main.id, areas });
+  ok((await call('GET')).forecast === null, 'no forecast when the last reading is overdue');
+  measure(0, 200);
+  const live = await call('GET');
+  ok(live.forecast && live.readings.length === 4 && live.trends[main.id].standing === 'better', 'a measured goal gets a range', live.forecast);
+  aos.goals.update(main.id, { status: 'abandoned', by: owner.id });
+  ok((await call('GET')).forecast === null, 'no forecast for an abandoned goal');
   server.close(); registry.stopAll?.();
   fs.rmSync(HOME, { recursive: true, force: true });
   console.log(fail ? `${fail} failed` : 'all passed');

@@ -8,6 +8,24 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.522.0] - 2026-12-25
+
+### Changed
+- **Overview puts the bad news and your decisions first.** "What needs me?" is at the top and now counts proposed
+  goals too (a bet proposed under a proposed goal is part of that goal's row). A new "What is getting worse?" list
+  covers every measured goal, pinned or not, with the change over the quarter and over the last 30 days. Bets are
+  grouped under the number they should move, and a goal whose bets together promise less than what is missing says
+  so. An empty area says "No goal chosen" instead of claiming nobody watches it, and areas stay visible without a
+  main goal. The old agent-activity page, kept as a fallback, is removed.
+  **For admins:** Overview now starts with what needs you, shows which numbers are getting worse, and warns when the running bets are too small to reach a goal. [Open Overview](#/overview)
+
+### Fixed
+- **The Overview forecast could jump by hundreds while the number stood still.** It fitted a line through raw
+  readings, so a run of daily readings outweighed the months before them and the result leapt when an old reading
+  left the 90-day window. It is now a range between the slowest and fastest pace over the last 30, 60 and 90 days,
+  read from an even history (`src/state/trend.ts`). It also no longer appears for a goal that is closed or whose
+  last reading is overdue, and it uses the whole history rather than the newest 40 readings.
+
 ## [0.521.0] - 2026-12-25
 
 ### Changed
