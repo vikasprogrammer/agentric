@@ -47,6 +47,9 @@ Three design choices make it robust:
 
 The first three are **"Needs you"**; the rest are **"Activity"**, shown in an archive that is closed by default (v0.520.0).
 
+**Proposed bets are review cards (v0.526.2).** `bet.proposed`: one open card per goal, for its owner (or the admins, if
+the owner cannot start a bet). It opens the goal's Bets tab and closes when no bet there is still `proposed`.
+
 **Open review cards are "Needs you" too (v0.380.0).** `skill.proposed`/`skill.request`,
 `agent.update.proposed`, `goal.update.proposed`, `automation.proposed`, `policy.proposal`,
 `secret.request`, `host.proposed`, `connection.request` and `app.proposed` are the "an agent filed

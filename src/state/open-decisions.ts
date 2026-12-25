@@ -13,7 +13,7 @@ import type { FeedMessage } from '../terminal';
  *  console's `REVIEW_KINDS`, which maps each to the page that resolves it. */
 export const REVIEW_KINDS: ReadonlySet<string> = new Set([
   'skill.proposed', 'skill.request', 'host.proposed', 'connection.request', 'connection.expired', 'policy.proposal',
-  'secret.request', 'automation.proposed', 'agent.update.proposed', 'retro.findings', 'goal.update.proposed', 'app.proposed',
+  'secret.request', 'automation.proposed', 'agent.update.proposed', 'retro.findings', 'goal.update.proposed', 'app.proposed', 'bet.proposed',
 ]);
 
 /** `Task.blockedOn` values that ask nothing of a person: another agent, or something outside (a date, a

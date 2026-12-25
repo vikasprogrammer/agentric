@@ -2724,7 +2724,6 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const runner = b.runner ? String(b.runner).replace(/^agent:/, '') : undefined;
     if (runner && (runner === STRATEGIST_ID || !isCodingRuntime(os.agents.get(runner)?.runtime))) return sendJson(res, 400, { error: `"${runner}" cannot run a bet; pick an agent from list_agents` });
     if (asked && !runner) return sendJson(res, 400, { error: 'name a runner: the agent that does the work once a person starts this bet (list_agents)' });
-    const topic = `bets-proposed-${goal.id}`;
     const open = asked ? os.bets.list(os.tenant, { goalId: goal.id, state: 'proposed' }).filter((x) => x.createdBy === `agent:${agent}`).length : 0;
     if (open >= MAX_ASKED_BETS) return sendJson(res, 400, { error: `${open} of your bets already wait for a person on this goal; stop here and report` });
     try {
@@ -2740,16 +2739,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         createdBy: `agent:${agent}`,
         start: b.start !== false && !asked,
       });
-      // One card for the whole ask, on its first bet; the rest are on the page the card opens.
-      if (asked && !open) {
-        tm.closeSystemCards(topic);
-        tm.postSystemCard({
-          topic, type: 'notification', title: `New bets proposed for "${goal.title}"`,
-          body: `The bets running on this goal are not enough, so an agent was asked for new ones. The first is **${bet.title}**.\n\nNothing starts until you start it. Open the goal's Bets tab to start or decline each one.`,
-          audience: goal.owner ? { kind: 'member', id: goal.owner } : { kind: 'admins' },
-          args: { goalId: goal.id, betId: bet.id }, link: { page: 'goals', detail: `${goal.id}/bets`, label: 'Bets' },
-        });
-      }
+      if (bet.state === 'proposed') tm.postBetProposals(goal.id, bet, asked);
       os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'bet.created', data: { betId: bet.id, goalId: goal.id, title: bet.title, expectedLift: bet.expectedLift ?? null, windowDays: bet.windowDays, state: bet.state } });
       return sendJson(res, 200, { ok: true, bet });
     } catch (e) {
@@ -2808,6 +2798,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       windowDays: b.windowDays !== undefined ? Number(b.windowDays) : undefined,
       by: `agent:${agent}`,
     });
+    if (before.state === 'proposed') tm.settleBetProposals(before.goalId);
     os.audit.append({
       ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'bet.updated',
       // Both numbers in one row: what the arithmetic said, and what the agent decided about it. A kill on
@@ -5746,9 +5737,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       by: me.id,
     });
     os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'bet.updated', data: { betId: before.id, from: before.state, to: bet?.state ?? before.state, verdict: before.verdict ?? null, observedLift: before.observedLift ?? null, by: 'human' } });
-    if (starting || declined) {
-      if (!os.bets.list(os.tenant, { goalId: before.goalId, state: 'proposed' }).length) tm.closeSystemCards(`bets-proposed-${before.goalId}`);
-    }
+    if (before.state === 'proposed') tm.settleBetProposals(before.goalId);
     // Starting a bet starts the WORK, not just its clock: the runner gets one task, as the person who started it.
     if (runner && bet) {
       const task = os.tasks.create({

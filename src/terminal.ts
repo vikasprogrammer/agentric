@@ -652,7 +652,7 @@ function markDuplicateDispatches(nodes: ChainNode[]): void {
 
 export interface FeedMessage {
   id: string;
-  type: 'task' | 'task.proposed' | 'task.chat' | 'task.mention' | 'update' | 'approval' | 'question' | 'completed' | 'artifact' | 'notification' | 'skill.proposed' | 'goal.proposed' | 'goal.ready' | 'goal.update.proposed' | 'skill.request' | 'secret.request' | 'host.proposed' | 'app.proposed' | 'policy.proposal' | 'automation.proposed' | 'agent.update.proposed' | 'connection.request' | 'connection.expired' | 'retro.findings';
+  type: 'task' | 'task.proposed' | 'task.chat' | 'task.mention' | 'update' | 'approval' | 'question' | 'completed' | 'artifact' | 'notification' | 'skill.proposed' | 'goal.proposed' | 'goal.ready' | 'goal.update.proposed' | 'skill.request' | 'secret.request' | 'host.proposed' | 'app.proposed' | 'policy.proposal' | 'automation.proposed' | 'agent.update.proposed' | 'connection.request' | 'connection.expired' | 'retro.findings' | 'bet.proposed';
   sessionId: string;
   agent: string;
   title: string;
@@ -1296,6 +1296,7 @@ export class TerminalManager {
     this.sweepLaunchMarkers();
     this.sweepStaleSkillProposals();
     this.sweepStaleAppProposals();
+    this.healBetProposalCards();
     this.retireSignedOutAccountCards();
   }
 
@@ -1337,6 +1338,42 @@ export class TerminalManager {
   private retireSignedOutAccountCards(): void {
     try {
       this.db.prepare(`UPDATE messages SET status = 'cancelled' WHERE session_id LIKE 'system:runtime-account-signed-out:%' AND status IN ('open','pending')`).run();
+    } catch { /* advisory — never block boot on a heal */ }
+  }
+
+  /** Post (or keep) the one card that asks a person to decide a goal's proposed bets. It goes to the goal's
+   *  owner when they can start a bet, else to the admins, who can. */
+  postBetProposals(goalId: string, first: { id: string; title: string }, asked: boolean): void {
+    const goal = this.os.goals.get(goalId);
+    if (!goal) return;
+    const topic = `bets-proposed-${goalId}`;
+    const waiting = this.os.bets.list(this.os.tenant, { goalId, state: 'proposed' }).length;
+    const open = this.db.prepare("SELECT 1 FROM messages WHERE session_id = ? AND type = 'bet.proposed' AND status = 'open' LIMIT 1").get(`system:${topic}`);
+    if (open && waiting > 1) return;
+    this.closeSystemCards(topic);
+    const owner = goal.owner ? this.os.team.getMember(goal.owner) : undefined;
+    this.postSystemCard({
+      topic, type: 'bet.proposed', title: `New bets proposed for "${goal.title}"`,
+      body: `${asked ? 'The bets running on this goal are not enough, so an agent was asked for new ones. The first is' : 'An agent proposed'} "${first.title}".\n\nNothing starts until you start it. Start or decline each one in the goal's Bets tab.`,
+      audience: owner && (owner.role === 'owner' || owner.role === 'admin') ? { kind: 'member', id: owner.id } : { kind: 'admins' },
+      args: { goalId, betId: first.id }, link: { page: 'goals', detail: `${goalId}/bets`, label: 'Bets' },
+    });
+  }
+
+  /** Close that card once no bet on the goal waits for a person. Call after any bet leaves `proposed`. */
+  settleBetProposals(goalId: string): void {
+    if (!this.os.bets.list(this.os.tenant, { goalId, state: 'proposed' }).length) this.closeSystemCards(`bets-proposed-${goalId}`);
+  }
+
+  /** Boot heal: until v0.526.2 the bets card was filed as a plain alert, outside "Needs you", and stayed open
+   *  when an agent withdrew the last bet. */
+  private healBetProposalCards(): void {
+    try {
+      this.db.prepare("UPDATE messages SET type = 'bet.proposed' WHERE session_id LIKE 'system:bets-proposed-%' AND type = 'notification'").run();
+      const prefix = 'system:bets-proposed-';
+      for (const r of this.db.prepare("SELECT DISTINCT session_id AS s FROM messages WHERE type = 'bet.proposed' AND status = 'open'").all<{ s: string }>()) {
+        this.settleBetProposals(r.s.slice(prefix.length));
+      }
     } catch { /* advisory — never block boot on a heal */ }
   }
 
@@ -8272,7 +8309,7 @@ export class TerminalManager {
    */
   postSystemCard(input: {
     topic: string;
-    type: 'notification' | 'approval';
+    type: 'notification' | 'approval' | 'bet.proposed';
     title: string;
     body: string;
     audience: Audience;
