@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ChangeEvent as ReactChangeEvent } from 'react'
 import { Inbox as InboxIcon, MessagesSquare, TerminalSquare, Play, Plus, Check, X, Square, Rocket, Plug, Trash2, Users, User, LogOut, Copy, Zap, Brain, Building2, ChevronDown, SlidersHorizontal, Pencil, FileText, HelpCircle, CheckCircle2, XCircle, Clock, Send, LayoutGrid, List, ArrowLeft, Bot, FolderTree, Folder, File as FileIcon, FileCode, Save, ChevronRight, Sparkles, Package, Image as ImageIcon, Film, Download, Search, BookText, BookOpen, History as HistoryIcon, ScrollText, Bell, AlertTriangle, Activity, Lightbulb, Moon, Upload, FolderPlus, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, RefreshCw, ThumbsUp, ThumbsDown, Target, ExternalLink, Paperclip, KeyRound, Blocks, FilePlus, Maximize2, Minimize2, Filter, Share2, Lock, Gauge, Timer, ListTodo } from 'lucide-react'
 // The session-status glyph set (see STATE_META) — one icon per state, plus the chain rail's verdict icons.
-import { LoaderCircle, CircleSmall, CircleStop, CircleCheck, CircleX, CircleSlash, Circle, CircleDot, CircleDashed, Ban, Pause, Copy as CopyIcon } from 'lucide-react'
+import { LoaderCircle, RotateCcw, CircleSmall, CircleStop, CircleCheck, CircleX, CircleSlash, Circle, CircleDot, CircleDashed, Ban, Pause, Copy as CopyIcon } from 'lucide-react'
 import { ArchiveRestore, UserCheck, GitPullRequest, GitPullRequestClosed, GitMerge, Wrench, Code2, Bug, MessageSquare, Mail, Megaphone, PenTool, Database, Server, Cloud, Shield, Calendar, LineChart, BarChart3, DollarSign, ShoppingCart, Headphones, Cog, Compass, Flag, Heart, Star, Globe, GitBranch, Palette, Camera, Music, Feather, Wand2, Boxes, Terminal, Webhook, CalendarClock, Hash, Cpu, MoreHorizontal, Power, PowerOff, Pin, PinOff, type LucideIcon } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -11639,6 +11639,9 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   const [confirmDel, setConfirmDel] = useState(false)
   const [metricEditing, setMetricEditing] = useState(false)
   const [confirmActivate, setConfirmActivate] = useState(false) // activating with no metric asks once
+  const [activating, setActivating] = useState(false)
+  const [activateError, setActivateError] = useState('')
+  const metricRef = useRef<HTMLDivElement>(null)
   const [planNote, setPlanNote] = useState('') // inline confirmation for "Plan this goal"
   const [planSession, setPlanSession] = useState('') // the strategist session id, so the user can jump to it
   // Pre-plan steering step — the user shapes the plan (guidance + a task cap) before the strategist runs.
@@ -11688,6 +11691,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     api.goal(selId).then((r) => { if (r.goal) setDetail({ goal: r.goal, events: r.events ?? [], tasks: r.tasks ?? [], runs: r.runs ?? {}, progress: r.progress, chat: r.chat ?? null, metricStatus: r.metricStatus ?? null, readings: r.readings ?? [] }) })
   }, [selId, goals, editing])
   useEffect(() => { setEditing(false); setMetricEditing(false); setConfirmActivate(false); setHint(''); setConfirmDel(false); setPlanNote(''); setPlanSession(''); setShowPlan(false); setPlanGuidance(''); setPlanMax(''); setPlanAuto(false); setSigningOff(false); setOutcome(''); setRunHint(''); setConfirmRunAll(false) }, [selId]) // fresh drawer per selection
+  useEffect(() => { setConfirmActivate(false); setActivateError('') }, [selId, detail?.goal.status, metricEditing])
 
   const visible = goals ?? []
   // Goals finished in fact but still open — the banner's subject. Derived from the list in view (the
@@ -11703,14 +11707,23 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     load()
   }
   const patch = async (id: string, b: Parameters<typeof api.patchGoal>[1]) => { setBusy(true); await api.patchGoal(id, b); await load(); await refreshDetail(id); setBusy(false) }
-  /** Every status change from the rail. Activating is the one that approves something, the metric, so it
+  /** The one way a goal becomes active here (the bar under the title). It approves the goal's metric, so it
    *  stops for unsaved metric edits and asks once when there is no metric at all. */
-  const setStatus = (g: Goal, status: GoalStatus) => {
-    setHint(''); setConfirmActivate(false)
-    if (status === g.status) return
-    if (status === 'active' && metricEditing) return setHint('Save or cancel your metric edits first. Activating approves the metric as saved.')
-    if (status === 'active' && !g.metric) return setConfirmActivate(true)
-    void patch(g.id, { status })
+  const activate = async (g: Goal, withoutMetric = false) => {
+    setActivateError('')
+    if (metricEditing) return setActivateError('Save or cancel your metric edits first.')
+    if (!g.metric && !withoutMetric) return setConfirmActivate(true)
+    setActivating(true)
+    try {
+      const r = await api.patchGoal(g.id, { status: 'active' })
+      if (!r.ok) return setActivateError(r.error || 'Could not make this goal active. Try again.')
+      await refreshDetail(g.id)
+      await load()
+    } catch {
+      setActivateError('Could not reach the server. Try again.')
+    } finally {
+      setActivating(false)
+    }
   }
   const remove = async (id: string) => { setBusy(true); await api.deleteGoal(id); closeGoal(); setConfirmDel(false); await load(); setBusy(false) }
   // Kick off the strategist agent to draft a plan of tasks under this goal. Files a reviewable
@@ -11856,21 +11869,13 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
       {workDoneNote()}
       <Field label="Status">
         {isAdmin ? (
-          <Select value={detail.goal.status} onValueChange={(v) => v && setStatus(detail.goal, v as GoalStatus)}>
+          <Select value={detail.goal.status} onValueChange={(v) => v && v !== detail.goal.status && patch(detail.goal.id, { status: v as GoalStatus })}>
             <SelectTrigger className="h-8 w-full min-w-0"><SelectValue /></SelectTrigger>
-            <SelectContent>{GOAL_STATUSES.map((s) => <SelectItem key={s.status} value={s.status}>{s.label}</SelectItem>)}</SelectContent>
+            {/* "Active" is only listed while it is the current status: getting there is the bar's button. */}
+            <SelectContent>{GOAL_STATUSES.filter((s) => s.status !== 'active' || detail.goal.status === 'active').map((s) => <SelectItem key={s.status} value={s.status}>{s.label}</SelectItem>)}</SelectContent>
           </Select>
         ) : <div className={`h-8 text-sm capitalize ${goalStatusTone(detail.goal.status)}`}>{detail.goal.status}</div>}
       </Field>
-      {isAdmin && confirmActivate && !detail.goal.metric && !metricEditing && (
-        <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-[13px]">
-          <div>Nothing can be measured on this goal yet. Add a metric?</div>
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" className="h-7" onClick={() => { setConfirmActivate(false); setMetricEditing(true) }}>Add a metric</Button>
-            <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => { setConfirmActivate(false); void patch(detail.goal.id, { status: 'active' }) }}>Activate without one</Button>
-          </div>
-        </div>
-      )}
       <Field label="Owner">
         {isAdmin ? (
           <Select value={detail.goal.owner || 'none'} onValueChange={(v) => patch(detail.goal.id, { owner: !v || v === 'none' ? null : v })}>
@@ -11892,6 +11897,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
           ? <Input type="date" value={toDateInput(detail.goal.dueAt)} onChange={(e) => patch(detail.goal.id, { dueAt: fromDateInput(e.target.value) })} className="h-8" />
           : <div className="h-8 text-sm text-muted-foreground">{detail.goal.dueAt ? new Date(detail.goal.dueAt).toLocaleDateString() : '—'}</div>}
       </Field>
+      <div ref={metricRef}>
       <GoalMetricPanel
         goal={detail.goal}
         status={detail.metricStatus ?? null}
@@ -11902,6 +11908,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
         setEditing={setMetricEditing}
         onChanged={() => api.goal(detail.goal.id).then((r) => { if (r.goal) setDetail({ goal: r.goal, events: r.events ?? [], tasks: r.tasks ?? [], runs: r.runs ?? {}, progress: r.progress, chat: r.chat ?? null, metricStatus: r.metricStatus ?? null, readings: r.readings ?? [] }) })}
       />
+      </div>
       {detail.progress && detail.progress.total > 0 && (
         <div>
           <div className="mb-1 text-[11px] uppercase tracking-wider text-muted-foreground">Linked work</div>
@@ -12131,6 +12138,37 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     </div>
   )
 
+  /** Under the title of any goal that isn't active: what state it is in, and the button that starts it. */
+  const activateBar = () => {
+    if (!detail || !isAdmin || detail.goal.status === 'active') return null
+    const g = detail.goal
+    const draft = g.status === 'draft'
+    const text = draft
+      ? `This goal is a draft. Making it active shows it to your agents as a goal to work toward${g.metric ? ' and approves its metric' : ''}.`
+      : `This goal is marked ${g.status}. Reopening makes it active and shows it to your agents again.`
+    const asking = confirmActivate && !g.metric && !metricEditing
+    const spin = activating ? <LoaderCircle className="mr-1 h-3.5 w-3.5 animate-spin" /> : null
+    return (
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b bg-muted/40 px-4 py-2.5">
+        <div className="min-w-0 flex-1 basis-60 text-[13px]">
+          {asking ? 'This goal has no metric, so nothing can be measured yet. Add one first?' : text}
+          {activateError && <div role="alert" className="mt-0.5 text-xs text-destructive">{activateError}</div>}
+        </div>
+        {asking ? (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={activating} onClick={() => { setConfirmActivate(false); setMetricEditing(true); metricRef.current?.scrollIntoView({ block: 'start' }) }}>Add a metric</Button>
+            <Button size="sm" variant="outline" disabled={activating} onClick={() => activate(g, true)}>{spin}{draft ? 'Make active without one' : 'Reopen without one'}</Button>
+          </div>
+        ) : (
+          <Button size="sm" className="shrink-0" disabled={activating || busy} onClick={() => activate(g)}>
+            {spin ?? (draft ? <Play className="mr-1 h-3.5 w-3.5" /> : <RotateCcw className="mr-1 h-3.5 w-3.5" />)}
+            {draft ? (activating ? 'Making active…' : 'Make active') : (activating ? 'Reopening…' : 'Reopen goal')}
+          </Button>
+        )}
+      </div>
+    )
+  }
+
   const roomView = () => {
     if (!detail) return null
     const g = detail.goal
@@ -12150,6 +12188,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
           {isAdmin && !editing && <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" title="Edit" onClick={startEdit}><Pencil className="h-3.5 w-3.5" /></Button>}
           <button onClick={closeGoal} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"><X className="h-4 w-4" /></button>
         </div>
+        {activateBar()}
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="flex min-w-0 flex-col overflow-hidden border-b lg:border-b-0 lg:border-r">
             {editing ? (
