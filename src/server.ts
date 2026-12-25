@@ -4,6 +4,7 @@
  * agent sessions: each session is a real tmux shell, attachable in the browser via ttyd,
  * with every side effect gated through the same Agentric gateway.
  */
+import { parseOverview } from './state/overview';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6413,6 +6414,18 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // Apply immediately (batched) so an operator lowering the window sees it take effect, not next hour.
     const dropped = pruneAuditMirror(os.db, days);
     return sendJson(res, 200, { ok: true, auditRetentionDays: days, pruned: dropped });
+  }
+
+  // ── Overview page: the main goal and the areas being watched ──
+  if (p === '/api/overview' && (method === 'GET' || method === 'PUT')) {
+    if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
+    if (method === 'GET') return sendJson(res, 200, os.settings.overview());
+    let cfg;
+    try { cfg = parseOverview(await readBody(req), (id) => !!os.goals.get(id)); }
+    catch (e) { return sendJson(res, 400, { error: (e as Error).message }); }
+    const saved = os.settings.setOverview(cfg, me.email);
+    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'settings.overview.updated', data: { mainGoalId: saved.mainGoalId, areas: saved.areas } });
+    return sendJson(res, 200, saved);
   }
 
   // ── live bets per goal (docs/bets-plan.md) ──

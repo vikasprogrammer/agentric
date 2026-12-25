@@ -21,7 +21,7 @@ import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
 import { ConnectorsPage, GithubMineCard } from '@/connectors'
 import { SetupPage, SetupBanner } from '@/setup'
-import { CompanyPage } from '@/company'
+import { CompanyOverview } from '@/overview'
 import { TwoFactorChallenge, TwoFactorNag, TwoFactorSection, TwoFactorPolicyCard } from '@/two-factor'
 import { docPages } from '@/docs'
 import { Xterm } from './Xterm'
@@ -2074,6 +2074,8 @@ function Console({ me }: { me: Member }) {
   const legacyChat = route === 'chat' && detail.startsWith('ses_')
   // #/dm was Messages' first address — keep old links working.
   useEffect(() => { if (route === 'dm') nav('chat', detail) }, [route, detail])
+  // #/company was the first address of the goal view that is now Overview.
+  useEffect(() => { if (route === 'company') nav('overview') }, [route])
   const fullBleed = (route === 'sessions' && !!selected) || (route === 'chat' && !legacyChat) || route === 'app'
 
   return (
@@ -2243,8 +2245,10 @@ function Console({ me }: { me: Member }) {
           {route === 'agents' && <AgentsPage me={me} agents={state?.agents ?? []} sessions={sessions} selected={detail} onSelect={(id) => nav('agents', id)} run={runAgent} onEdit={openAgent} onNew={() => nav('new-agent')} onDelete={deleteAgent} onDuplicate={duplicateAgent} onRescan={rescanAgents} onImport={importAgent} onRefresh={refreshState} nav={nav} />}
           {route === 'new-agent' && <NewAgentPage me={me} onCreated={async (id) => { await refreshState(); nav('agents', id) }} />}
           {route === 'sessions' && <SessionsPage me={me} members={members} sessions={sessions} waiting={waiting} selected={selected} hiddenTabs={hiddenTabs} metrics={state?.sessionMetrics ?? 'both'} onOpen={openTerminal} onCloseTab={closeTab} onActivity={clearAlerts} onSpawn={() => nav('agents')} onStop={stopSession} onPause={pauseSession} onUnpause={unpauseSession} onDelete={deleteSession} onRate={rateSession} onRename={renameSession} onTransfer={transferSession} onBulkStop={stopSessions} onBulkDelete={deleteSessions} urlQuery={urlQuery} onFiltersChange={setUrlQuery} />}
-          {route === 'overview' && me.role === 'owner' && <OverviewPage me={me} sessions={sessions} doneToday={doneToday} members={members} agents={state?.agents ?? []} maturity={maturity} serverTz={state?.serverTz} onOpen={openTerminal} nav={nav} />}
-          {route === 'company' && me.role === 'owner' && <CompanyPage tab={detail} onTab={(t) => nav('company', t)} />}
+          {route === 'overview' && me.role === 'owner' && <CompanyOverview
+            decisions={decisions.map((m) => ({ id: m.id, title: decisionTitle(m), kind: DECISION_META[m.needsYou!].label, agent: m.agent }))}
+            working={sessions.filter(isLive).length} doneToday={doneToday}
+            fallback={<OverviewPage me={me} sessions={sessions} doneToday={doneToday} members={members} agents={state?.agents ?? []} maturity={maturity} serverTz={state?.serverTz} onOpen={openTerminal} nav={nav} />} />}
           {route === 'inbox' && <InboxPage messages={messages} focusId={detail} me={me} members={members} agents={state?.agents ?? []} onOpen={openTerminal} onOpenArtifact={openArtifact} onOpenTask={(id) => nav('tasks', id)} onOpenGoal={(id) => nav('goals', id)} />}
           {route === 'chat' && !legacyChat && <MessagesPage me={me} selected={detail} onSelect={(a) => nav('chat', a)} messages={messages} renderIcon={(icon, cls) => <AgentIcon icon={icon} className={cls} />} renderCard={(m) => chatCard(m, me, members, state?.agents ?? [], openTerminal)} onUnread={setDmUnread} onOpenSession={me.role === 'member' ? undefined : (id) => nav('sessions', 'aos-' + id)} />}
           {route === 'cockpit' && <CockpitPage agents={state?.agents ?? []} sessions={sessions} onOpenChat={(id) => nav('chat', id)} onOpenTerminal={openTerminal} nav={nav} />}
@@ -10476,6 +10480,15 @@ function TeamPage({ me, onProfileChange }: { me: Member; onProfileChange: () => 
 
   const load = () => api.team().then(setData)
   useEffect(() => { load() }, [])
+  // Who is here now. Activity is stamped at most once a minute, so a slow poll is enough.
+  const [presence, setPresence] = useState<{ now: number; lastSeen: Record<string, number> }>({ now: 0, lastSeen: {} })
+  useEffect(() => {
+    let ok = true
+    const poll = () => api.presence().then((r) => { if (ok && r.lastSeen) setPresence(r) }).catch(() => {})
+    poll(); const t = setInterval(poll, 30_000)
+    return () => { ok = false; clearInterval(t) }
+  }, [])
+  const online = (id: string) => presence.now - (presence.lastSeen[id] ?? -Infinity) < 3 * 60_000
 
   const isOwner = me.role === 'owner'
   const isAdmin = me.role === 'owner' || me.role === 'admin'
@@ -10534,6 +10547,7 @@ function TeamPage({ me, onProfileChange }: { me: Member; onProfileChange: () => 
                       <span className="truncate">{m.name}</span>
                       <RoleBadge role={m.role} />
                       {m.status === 'invited' && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">invited</Badge>}
+                      {online(m.id) && <span className="inline-flex items-center gap-1 text-[11px] font-normal text-emerald-700 dark:text-emerald-400"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />Online</span>}
                       {data.twoFactor?.includes(m.id) && <Badge variant="outline" className="gap-0.5 border-emerald-500/40 px-1.5 py-0 text-[10px] text-emerald-600 dark:text-emerald-400" title="Two-factor sign-in is on"><Lock className="h-2.5 w-2.5" />2FA</Badge>}
                       {m.id === me.id && <span className="text-[11px] text-muted-foreground">(you)</span>}
                     </div>
