@@ -808,12 +808,22 @@ status puts a human's accept between "an agent thought this is work" and "it is 
   go find an owner after accepting. Stored in `tasks.suggested_assignee`, deliberately NOT `assignee`:
   nobody is told "assigned to you" for work no human agreed to, and the agent's `task_update({ assignee })`
   on its proposal only revises the pick. Accepting with no assignee set adopts it (`TaskStore.update`, so
-  the Inbox Accept, Accept & run, and the board status picker all agree); dismissing doesn't.
+  the Inbox Add to board, Schedule, Run now, and the board status picker all agree); dismissing doesn't.
 - **Assigning IS accepting.** A board `PATCH` that sets an assignee on a proposal (no status in the same
   edit) moves it to `todo` — picking who works it is the reviewer saying it is work — and so does the
   Inbox card's re-point (`action: 'assign'` with an assignee). Same gate as the accept button, audited
   `task.proposal.accepted` with `via: 'assign'`. Only clearing the pick (`assignee: null`) leaves it
-  proposed. To run it straight away, Accept & run still re-points and dispatches in one click.
+  proposed. To run it straight away, Run now still re-points and dispatches in one click.
+- **Start dates (`tasks.start_at`).** "Not before", unlike `due_at`, which no dispatcher reads. Accepting used to
+  say nothing about when work begins: accept left the task on the board forever, Accept & run started it at
+  once, and agents wrote "do not start before 29 Dec" in the body. Now an agent assignee + a start date ahead
+  means the agent starts it that morning: accepting such a proposal turns `auto_dispatch` on, and so does any
+  console edit that completes the pair (`PATCH`/`POST /api/tasks`). It needs the same `canRun` as running it now.
+  Until the date, the tick, `task_dispatch`, `task_claim` and `task_wait` all refuse; a person's Run now starts it
+  early and drops the date. Clearing the date un-schedules. The Inbox card sets dates with
+  `proposals/decide { action: 'start', starts: { id: ms | null } }` (decides nothing), including one button that
+  copies due days. Agents pass `start` on `task_create`/`task_update`. A task due the day it starts is not
+  overdue until a day after its start.
 - **Not held:** an auto-dispatch hand-off (a `task_wait` caller would hang on a click — bound those with
   a delegation budget instead), a `goal:`-provenance run (a human asked for that plan), a human's task.
 - **Bounds:** 25 open proposals per agent (`MAX_OPEN_TASK_PROPOSALS`), then `task_create` refuses. The
@@ -872,7 +882,7 @@ derives five sections from the rows the board already loaded — no new API. Eac
 
 | Section | A task is here when | Folded |
 |---|---|---|
-| Needs you | `blocked` and assigned to me, or owned/filed by me and not waiting on another agent / an outside party · `proposed` with me as owner (admins also take owner-less ones; Accept / Accept & run / Dismiss inline) · assigned to me and overdue | no |
+| Needs you | `blocked` and assigned to me, or owned/filed by me and not waiting on another agent / an outside party · `proposed` with me as owner (admins also take owner-less ones; Schedule or Add to board / Run now / Dismiss inline) · assigned to me and overdue | no |
 | Assigned to you | assigned to me, `todo`/`doing` — soonest due first | no |
 | In flight | open, someone else holds it, and I asked for it (filed it, or own a person-filed task) | no |
 | Agent work on your behalf | open, I'm the owner, an agent filed it — run-as passthrough makes me owner of every sub-task an agent splits off | yes |
@@ -881,7 +891,7 @@ derives five sections from the rows the board already loaded — no new API. Eac
 Filters don't apply to My work (it is its own lens); search does. Board/List changed with it: the status
 quick filter opens on **Open** (14 days of done used to outnumber the open work), "Needs you" is renamed
 **Blocked** (it was the global blocked count, not you), and the proposals strip shows 5 with "Show all"
-plus **Accept & run** when an agent would work it.
+plus **Run now** when an agent would work it.
 
 ## 8d. Goals as the spine — Goal → Bet → Task (v0.489.0)
 

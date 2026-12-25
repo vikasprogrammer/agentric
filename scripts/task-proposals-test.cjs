@@ -263,6 +263,62 @@ const { createHttpServer } = require(path.join(ROOT, 'dist/server.js'));
     assert(aos.tasks.get(s5.id).assignee === 'agent:qa', 'moving it to todo from the status picker adopts it too', aos.tasks.get(s5.id));
   }
 
+  console.log('\n\x1b[1m6c) a start date: accepting schedules it, nothing starts early\x1b[0m');
+  {
+    const DAY = 86_400_000, soon = Date.now() + 3 * DAY;
+    const decide = (who, body) => member(who, 'POST', '/api/tasks/proposals/decide', body);
+    const setStart = (id, at) => aos.db.prepare('UPDATE tasks SET start_at = ? WHERE id = ?').run(at, id);
+    const queued = (id) => aos.tasks.dispatchable('testco').some((t) => t.id === id);
+    addSession('ses_t', 'sec-t', alice.id, alice.id); SECRETS.ses_t = 'sec-t';
+    const a = await create('ses_t', { title: 'dated by the agent', suggestedAssignee: 'agent:qa', startAt: soon });
+    const b = await create('ses_t', { title: 'only a deadline', suggestedAssignee: 'agent:qa', dueAt: soon });
+    const row = tm.listMessages(owner, 'all').find((m) => m.type === 'task.proposed' && m.sessionId === 'ses_t').args.tasks.find((x) => x.id === a.id);
+    assert(row.startAt === soon, 'the agent\'s start date reaches the card', row);
+
+    const past = await decide(owner, { action: 'start', starts: { [b.id]: Date.now() - 1000 } });
+    assert(past.status === 400, 'a start date in the past is refused', past);
+    const nosy = await decide(bob, { action: 'start', starts: { [b.id]: soon } });
+    assert(nosy.status === 403 && !aos.tasks.get(b.id).startAt, 'a bystander cannot set one', nosy);
+    await decide(alice, { action: 'start', starts: { [b.id]: soon } });
+    assert(aos.tasks.get(b.id).startAt === soon && aos.tasks.get(b.id).status === 'proposed', 'setting one leaves it proposed', aos.tasks.get(b.id));
+
+    const cannot = await decide(alice, { action: 'accept', ids: [a.id] });
+    assert(/not assigned to run/.test(cannot.body.error || '') && aos.tasks.get(a.id).status === 'proposed', 'scheduling needs the right to run that agent', cannot.body);
+    dispatched.length = 0;
+    const ok = await decide(owner, { action: 'accept', ids: [a.id] });
+    const t = aos.tasks.get(a.id);
+    assert(ok.body.scheduled.includes(a.id) && t.status === 'todo' && t.autoDispatch && t.assignee === 'agent:qa', 'accepting it schedules it', t);
+    assert(!dispatched.length && !queued(a.id), 'and nothing starts now', dispatched);
+    assert(autos.canDispatch(a.id, { guard: true }).code === 'scheduled', 'an agent or the tick cannot start it early');
+    assert(autos.canDispatch(a.id, { guard: false }).ok, 'a person can', autos.canDispatch(a.id, { guard: false }));
+    addSession('ses_q', 'sec-q', alice.id, alice.id); SECRETS.ses_q = 'sec-q';
+    aos.db.prepare("UPDATE term_sessions SET agent = 'qa' WHERE id = 'ses_q'").run();
+    const claim = await agentPost('/api/tasks/claim', 'ses_q', { id: a.id });
+    assert(!claim.ok && /does not start before/.test(claim.error), 'its own agent cannot claim it early', claim);
+    const wait = await agentPost('/api/tasks/wait', 'ses_q', { id: a.id });
+    assert(!wait.ok && /scheduled/.test(wait.error), 'waiting on it returns at once', wait);
+    setStart(a.id, Date.now() - 1000);
+    assert(queued(a.id), 'when the date arrives the tick picks it up');
+
+    await member(owner, 'PATCH', `/api/tasks/${a.id}`, { startAt: soon });
+    await member(owner, 'PATCH', `/api/tasks/${a.id}`, { startAt: null });
+    assert(!queued(a.id) && !aos.tasks.get(a.id).startAt, 'clearing the date un-schedules it instead of starting it', aos.tasks.get(a.id));
+    const denied = await member(alice, 'PATCH', `/api/tasks/${a.id}`, { startAt: soon });
+    assert(denied.status === 403, 'the board gates scheduling the same way', denied);
+
+    const plain = await create('ses_t', { title: 'no date at all', suggestedAssignee: 'agent:qa' });
+    await decide(owner, { action: 'accept', ids: [plain.id] });
+    assert(!aos.tasks.get(plain.id).autoDispatch && !queued(plain.id), 'without a date, accepting still starts nothing', aos.tasks.get(plain.id));
+
+    const made = await member(owner, 'POST', '/api/tasks', { title: 'mine, later', assignee: 'agent:qa', startAt: soon });
+    assert(made.body.task.autoDispatch && !queued(made.body.task.id), 'a person can file a scheduled task directly', made.body);
+    aos.tasks.markDispatched(made.body.task.id, 'ses_x');
+    assert(!aos.tasks.get(made.body.task.id).startAt, 'running it early drops the date, so a retry is not held back');
+
+    const od = aos.tasks.create({ tenant: 'testco', title: 'due the day it starts', createdBy: owner.id, startAt: Date.now() - 1000, dueAt: Date.now() - 9 * 3_600_000 });
+    assert(!aos.tasks.overdue('testco', Date.now()).some((x) => x.id === od.id), 'a task due the day it starts is not overdue that morning');
+  }
+
   console.log('\n\x1b[1m7) nothing moves INTO proposed; goals ignore it; the queue is capped\x1b[0m');
   {
     const td = aos.tasks.create({ tenant: 'testco', title: 'plain', createdBy: owner.id });

@@ -28,7 +28,7 @@ interface TaskRow {
   mode: string; model: string | null; effort: string | null; auto_dispatch: number; goal_id: string | null; bet_id?: string | null; criteria: string | null;
   caller_agent: string | null; caller_claude_id: string | null; poke_on_done: number;
   blocked_on: string | null;
-  due_at: number | null; attempts: number; last_session_id: string | null;
+  due_at: number | null; start_at?: number | null; attempts: number; last_session_id: string | null;
   created_by: string; created_at: number; updated_at: number; updated_by: string;
   external_key?: string | null;
   archived_at?: number | null; archived_reason?: string | null; archived_from?: string | null;
@@ -116,15 +116,15 @@ export class TaskStore {
       .prepare(`INSERT INTO tasks
         (id, tenant, title, body, status, priority, labels, assignee, owner, parent_id, mode, model, effort, auto_dispatch,
          goal_id, criteria, caller_agent, caller_claude_id, poke_on_done, due_at, attempts, last_session_id,
-         created_by, created_at, updated_at, updated_by, external_key, suggested_assignee, bet_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?)`)
+         created_by, created_at, updated_at, updated_by, external_key, suggested_assignee, bet_id, start_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         id, input.tenant, input.title.trim() || 'Untitled task', input.body ?? '', status, priority,
         JSON.stringify(labels), this.canonicalAssignee(input.assignee) ?? null, input.owner ?? null, input.parentId ?? null,
         mode, model, effort, input.autoDispatch ? 1 : 0, goalId, oneLine(input.criteria),
         input.callerAgent ?? null, input.callerClaudeId ?? null, input.pokeOnDone ? 1 : 0,
         input.dueAt ?? null, input.createdBy, now, now, input.createdBy, input.externalKey ?? null,
-        this.canonicalAssignee(input.suggestedAssignee) ?? null, betId,
+        this.canonicalAssignee(input.suggestedAssignee) ?? null, betId, input.startAt ?? null,
       );
     if (goalId && this.db.prepare('SELECT 1 FROM goals WHERE id = ?').get(goalId)) {
       this.addEvent(id, 'link', `goal:${goalId}${input.linkedVia ? ` (from ${input.linkedVia})` : ''}`, input.createdBy);
@@ -266,6 +266,15 @@ export class TaskStore {
       sets.push('due_at = ?'); vals.push(input.dueAt ?? null);
       this.addEvent(id, 'status', input.dueAt ? `due ${new Date(input.dueAt).toISOString().slice(0, 10)}` : 'due date cleared', input.by);
     }
+    let autoDispatch = input.autoDispatch;
+    if (input.startAt !== undefined && (input.startAt ?? null) !== (t.startAt ?? null)) {
+      sets.push('start_at = ?'); vals.push(input.startAt ?? null);
+      this.addEvent(id, 'status', input.startAt ? `starts ${new Date(input.startAt).toISOString().slice(0, 10)}` : 'start date cleared', input.by);
+      // Clearing a start still ahead means "don't start it then", not "start it now" — left on, the very
+      // next tick would spawn it.
+      if (!input.startAt && t.startAt && t.startAt > now && autoDispatch === undefined) autoDispatch = false;
+    }
+    if (autoDispatch !== undefined && autoDispatch !== t.autoDispatch) { sets.push('auto_dispatch = ?'); vals.push(autoDispatch ? 1 : 0); }
     let statusChange: string | undefined;
     if (input.status && input.status !== t.status && STATUSES.includes(input.status)) {
       sets.push('status = ?'); vals.push(input.status);
@@ -354,6 +363,7 @@ export class TaskStore {
     // A proposal isn't work yet — nobody may pick it up until a human accepts it onto the board.
     if (t.status === 'proposed') return null;
     if (t.assignee && t.assignee !== me) return null; // someone else holds it
+    if (t.status === 'todo' && t.startAt && t.startAt > Date.now()) return null; // not before its start date
     // Guarded UPDATE (the race resolver): only succeeds if still unclaimed-or-mine and non-terminal.
     const res = this.db
       .prepare(`UPDATE tasks SET assignee = ?, status = 'doing', last_session_id = ?, updated_at = ?, updated_by = ?
@@ -369,20 +379,23 @@ export class TaskStore {
    * (`cancelled`, so the record and its author survive — a dismissal is data about what an agent thought
    * was work). A plain status transition through {@link update}, so the notifier fires exactly as for any
    * other move: the Inbox proposal card closes and a human assignee gets their "assigned to you" only now.
+   * `schedule` (accept only) lets the tick start it once its start date arrives.
    * Returns undefined when the task is gone or is no longer a proposal (someone already decided).
    */
-  decideProposal(id: string, accept: boolean, by: string): Task | undefined {
+  decideProposal(id: string, accept: boolean, by: string, opts: { schedule?: boolean } = {}): Task | undefined {
     const t = this.get(id);
     if (!t || t.status !== 'proposed') return undefined;
-    return this.update(id, { status: accept ? 'todo' : 'cancelled', note: accept ? 'accepted onto the board' : 'proposal dismissed', by }) ?? undefined;
+    return this.update(id, { status: accept ? 'todo' : 'cancelled', note: accept ? 'accepted onto the board' : 'proposal dismissed', ...(accept && opts.schedule ? { autoDispatch: true } : {}), by }) ?? undefined;
   }
 
-  /** Dispatcher-only: mark a task as spawned (status=doing, attempts++, last_session_id) + log it. */
+  /** Dispatcher-only: mark a task as spawned (status=doing, attempts++, last_session_id) + log it. A start
+   *  date still ahead is dropped: someone started it early, and a retry must not wait for the old date. */
   markDispatched(id: string, sessionId: string): void {
     this.db
       .prepare(`UPDATE tasks SET status = CASE WHEN status = 'todo' THEN 'doing' ELSE status END,
+                 start_at = CASE WHEN start_at > ? THEN NULL ELSE start_at END,
                  attempts = attempts + 1, last_session_id = ?, updated_at = ?, updated_by = 'system' WHERE id = ?`)
-      .run(sessionId, Date.now(), id);
+      .run(Date.now(), sessionId, Date.now(), id);
     this.addEvent(id, 'dispatch', `dispatched session ${sessionId}`, 'system', sessionId);
   }
 
@@ -583,7 +596,7 @@ export class TaskStore {
   /** Open tasks past their due date — the source for the overdue notification sweep. Soonest-due first. */
   overdue(tenant: string, now: number): Task[] {
     return this.db
-      .prepare(`SELECT * FROM tasks WHERE tenant = ? AND due_at IS NOT NULL AND due_at < ?
+      .prepare(`SELECT * FROM tasks WHERE tenant = ? AND due_at IS NOT NULL AND MAX(due_at, COALESCE(start_at, 0) + 86400000) < ?
                  AND status NOT IN ('done','cancelled') ORDER BY due_at`)
       .all<TaskRow>(tenant, now)
       .map(toTask);
@@ -634,17 +647,17 @@ export class TaskStore {
     return true;
   }
 
-  /** Tasks eligible for auto-dispatch: todo, assigned to an agent, auto_dispatch on, and with every
+  /** Tasks eligible for auto-dispatch: todo, assigned to an agent, auto_dispatch on, past its start date, and with every
    *  dependency satisfied (done/cancelled). The unmet-dep exclusion is what walks a plan in pipeline
    *  order — a dependent stays out of the candidate set until its blockers finish. Priority-first. */
   dispatchable(tenant: string): Task[] {
     return this.db
       .prepare(`SELECT * FROM tasks t WHERE t.tenant = ? AND t.status = 'todo' AND t.auto_dispatch = 1
-                 AND t.assignee LIKE 'agent:%'
+                 AND t.assignee LIKE 'agent:%' AND (t.start_at IS NULL OR t.start_at <= ?)
                  AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks b ON b.id = d.depends_on
                                   WHERE d.task_id = t.id AND b.status NOT IN ('done','cancelled'))
                  ORDER BY t.priority, t.created_at`)
-      .all<TaskRow>(tenant)
+      .all<TaskRow>(tenant, Date.now())
       .map(toTask);
   }
 
@@ -929,7 +942,7 @@ function toTask(r: TaskRow): Task {
     goalId: r.goal_id ?? undefined, ...(r.bet_id ? { betId: r.bet_id } : {}), criteria: r.criteria ?? undefined,
     callerAgent: r.caller_agent ?? undefined, callerClaudeId: r.caller_claude_id ?? undefined,
     pokeOnDone: r.poke_on_done === 1,
-    dueAt: r.due_at ?? undefined, attempts: r.attempts, lastSessionId: r.last_session_id ?? undefined,
+    dueAt: r.due_at ?? undefined, ...(r.start_at ? { startAt: r.start_at } : {}), attempts: r.attempts, lastSessionId: r.last_session_id ?? undefined,
     createdBy: r.created_by, createdAt: r.created_at, updatedAt: r.updated_at, updatedBy: r.updated_by,
     externalKey: r.external_key ?? undefined,
     ...(r.archived_at ? { archivedAt: r.archived_at, archivedReason: r.archived_reason ?? undefined } : {}),

@@ -983,6 +983,8 @@ export class Automations {
     // Defer a guarded (scheduler-driven) dispatch when the agent's runtime pool is exhausted — retried next
     // tick, fires once an account resets. Attempts are NOT incremented, so deferral costs no retry budget.
     // A direct console/task_dispatch (guard:false) is never deferred.
+    // Not before its start date. A human pressing Run now (guard:false) is starting it early on purpose.
+    if (guard && t.startAt && t.startAt > Date.now()) return no('scheduled', `task is scheduled to start ${new Date(t.startAt).toISOString()}`);
     if (guard) {
       const dry = this.runtimePoolExhausted(agentId);
       if (dry) return no('pool', `all ${dry.runtime} accounts limited${dry.until ? ` until ${new Date(dry.until).toISOString()}` : ''}`);

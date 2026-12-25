@@ -1739,6 +1739,11 @@ function migrate(db: Db): void {
   // Adopted as the assignee when a proposal is accepted without one. NULL on every human-filed task.
   addColumn(db, 'tasks', 'suggested_assignee', 'TEXT');
 
+  // START_AT: "not before" — the day the work should begin, as opposed to `due_at` (when it should be over,
+  // which no dispatcher reads). With an agent assignee + auto_dispatch the tick starts the task when it
+  // arrives; until then every guarded dispatch and every claim is refused. NULL = no start date.
+  addColumn(db, 'tasks', 'start_at', 'INTEGER');
+
   // BOARD CLEANUP (src/edge/task-hygiene.ts): an archived task is `cancelled` + these. Kept as columns
   // rather than a seventh status because every "is it open?" query in the codebase already treats
   // cancelled as closed — an archived task can't dispatch, be claimed or count toward a goal without

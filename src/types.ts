@@ -899,6 +899,7 @@ export interface Task {
   callerAgent?: string; // 'agent:<id>' that delegated this task and wants a poke-back on completion
   callerClaudeId?: string; // the caller's pinned claude transcript id — resumed to deliver the poke
   pokeOnDone?: boolean; // wake the caller (resume its transcript) when this task reaches done/blocked
+  startAt?: number; // epoch ms — not before: an autoDispatch task is started when this arrives, never earlier
   dueAt?: number;
   attempts: number;
   lastSessionId?: string;
@@ -933,7 +934,7 @@ export function isDraftTask(task: Pick<Task, 'attempts' | 'lastSessionId'>, runC
  * `deps` is a wait not a fault, and `closed` means don't offer a run control at all.
  */
 export type TaskDispatchBlock =
-  | 'missing' | 'closed' | 'proposed' | 'blocked' | 'unassigned' | 'unknown-agent' | 'live' | 'pool' | 'attempts' | 'deps';
+  | 'missing' | 'closed' | 'proposed' | 'blocked' | 'unassigned' | 'unknown-agent' | 'live' | 'pool' | 'attempts' | 'deps' | 'scheduled';
 
 /** Per-task run state for a surface that offers dispatch (the goal room's task list). `live` is a run whose
  *  pane is still up — the case where the right control is "attach", not "run again". */
@@ -1069,6 +1070,7 @@ export interface TaskCreateInput {
   callerAgent?: string; // 'agent:<id>' delegating this task — poked back on completion (poke-on-done)
   callerClaudeId?: string; // the caller's pinned claude transcript id (for the resume-poke)
   pokeOnDone?: boolean; // resume the caller's transcript when this task reaches done/blocked
+  startAt?: number; // not before — see Task.startAt
   dueAt?: number;
   createdBy: string; // member id | 'agent:<id>'
   externalKey?: string; // the outside record this task mirrors, e.g. 'clickup:<ticket id>' — unique per tenant
@@ -1105,6 +1107,8 @@ export interface TaskUpdateInput {
   betId?: string | null; // link/unlink (null) a Bet; linking one also sets goalId to the bet's goal
   criteria?: string | null; // set/clear (null) the acceptance condition
   dependsOn?: string[]; // replace the dependency set (task ids this task is blocked by); [] clears it
+  startAt?: number | null; // epoch ms not-before; null clears it (and un-schedules a start still ahead)
+  autoDispatch?: boolean; // whether the tick may start it — set by the console when a start date schedules it
   dueAt?: number | null; // epoch ms soft deadline; null clears it
   blockedOn?: TaskBlockedOn | null; // with status:'blocked' — what it waits on; null clears it
   note?: string; // free-text comment → appended as a task_event

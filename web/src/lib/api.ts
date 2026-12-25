@@ -794,6 +794,8 @@ export interface Task {
   dependsOn?: string[]
   mode: 'headless' | 'interactive'
   autoDispatch: boolean
+  /** Not before (epoch ms). With an agent assignee the task is started then, on its own. */
+  startAt?: number
   dueAt?: number
   attempts: number
   lastSessionId?: string
@@ -917,6 +919,8 @@ export interface AddTaskReq {
   dependsOn?: string[]
   mode?: 'headless' | 'interactive'
   autoDispatch?: boolean
+  /** Not before (epoch ms). With an agent assignee the task is started then, on its own. */
+  startAt?: number
   dueAt?: number
 }
 
@@ -997,7 +1001,7 @@ export interface GoalEventTask {
 }
 /** Why a task can't be dispatched right now — mirrors `TaskDispatchBlock` in src/types.ts. */
 export type TaskDispatchBlock =
-  | 'missing' | 'closed' | 'proposed' | 'blocked' | 'unassigned' | 'unknown-agent' | 'live' | 'pool' | 'attempts' | 'deps'
+  | 'missing' | 'closed' | 'proposed' | 'blocked' | 'unassigned' | 'unknown-agent' | 'live' | 'pool' | 'attempts' | 'deps' | 'scheduled'
 /** Per-task run state for the goal room's task list: can I run it, why not, and is a run live now. */
 export interface TaskRunState {
   can: boolean
@@ -2441,13 +2445,14 @@ export const api = {
   whatsNew: () => call<{ entries: WhatsNewEntry[]; unseen: string[]; seen: string | null; version: string }>('GET', '/api/whats-new'),
   markWhatsNewSeen: () => call<{ ok: boolean; seen: string }>('POST', '/api/whats-new/seen'),
   addTask: (b: AddTaskReq) => call<{ ok: boolean; task?: Task; error?: string }>('POST', '/api/tasks', b),
-  patchTask: (id: string, b: { title?: string; body?: string; status?: TaskStatus; assignee?: string | null; priority?: number; labels?: string[]; mode?: 'headless' | 'interactive'; goalId?: string | null; betId?: string | null; criteria?: string | null; dependsOn?: string[]; dueAt?: number | null; note?: string }) => call<{ ok: boolean; task?: Task; error?: string }>('PATCH', `/api/tasks/${id}`, b),
+  patchTask: (id: string, b: { title?: string; body?: string; status?: TaskStatus; assignee?: string | null; priority?: number; labels?: string[]; mode?: 'headless' | 'interactive'; goalId?: string | null; betId?: string | null; criteria?: string | null; dependsOn?: string[]; startAt?: number | null; dueAt?: number | null; note?: string }) => call<{ ok: boolean; task?: Task; error?: string }>('PATCH', `/api/tasks/${id}`, b),
   commentTask: (id: string, body: string) => call<{ ok: boolean; task?: Task; error?: string }>('POST', `/api/tasks/${id}/comment`, { body }),
   /** Merge the PR a blocked task's agent is waiting on, as YOU (your linked GitHub). */
   mergeTaskPr: (id: string, waitId: string) => call<{ ok?: boolean; pr?: string; method?: string; url?: string; error?: string }>('POST', `/api/tasks/${id}/merge-pr`, { waitId }),
   dispatchTask: (id: string, answer?: string) => call<{ ok: boolean; sessionId?: string; error?: string; /** refused: this session is already working the task */ live?: boolean }>('POST', `/api/tasks/${id}/dispatch`, answer ? { answer } : {}),
-  /** Accept (→ todo) or dismiss (→ cancelled) agent-proposed tasks: by `ids`, or every task on one Inbox card (`messageId`). */
-  decideTaskProposals: (b: { ids?: string[]; messageId?: string; action: 'accept' | 'dismiss' | 'assign'; assignee?: string | null; run?: boolean }) => call<{ ok: boolean; decided?: string[]; reassigned?: string[]; denied?: number; dispatched?: Array<{ id: string; sessionId?: string; error?: string }>; error?: string }>('POST', '/api/tasks/proposals/decide', b),
+  /** Accept (→ todo) or dismiss (→ cancelled) agent-proposed tasks: by `ids`, or every task on one Inbox card (`messageId`).
+   *  Accepting an agent task that has a start date ahead schedules it. `start` sets those dates and decides nothing. */
+  decideTaskProposals: (b: { ids?: string[]; messageId?: string; action: 'accept' | 'dismiss' | 'assign' | 'start'; assignee?: string | null; run?: boolean; starts?: Record<string, number | null> }) => call<{ ok: boolean; decided?: string[]; reassigned?: string[]; scheduled?: string[]; denied?: number; dispatched?: Array<{ id: string; sessionId?: string; error?: string }>; error?: string }>('POST', '/api/tasks/proposals/decide', b),
   /** What agents put in the commits + PRs they author: the Agentric session link + the runtime's own AI
    *  trailer (`session-link`, default), or nothing (`none`). Owner/admin to change. */
   commitAttribution: () => call<{ mode: 'session-link' | 'none'; error?: string }>('GET', '/api/settings/commit-attribution'),
