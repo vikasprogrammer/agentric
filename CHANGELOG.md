@@ -8,6 +8,15 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.524.0] - 2026-12-25
+
+### Changed
+- **A goal that isn't active has a clear button to make it active.** The goal page showed this only as an option in
+  the Status dropdown. A draft, achieved or abandoned goal now has a bar under its title that says what state it is
+  in, with a "Make active" or "Reopen goal" button. The no-metric question and any error appear in the same bar, and
+  "Active" is no longer a second way in through the dropdown.
+  **For admins:** Open a draft or closed goal and click "Make active" or "Reopen goal" at the top of the page. [Open Goals](#/goals)
+
 ## [0.523.0] - 2026-12-25
 
 ### Changed
