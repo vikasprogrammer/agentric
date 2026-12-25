@@ -1047,7 +1047,10 @@ export interface OverviewConfig { mainGoalId: string | null; areas: OverviewArea
 export interface GoalTrend { value: number; at: number; changes: { days: number; change: number }[]; standing: 'early' | 'flat' | 'better' | 'worse' | 'slipping' | 'recovering' }
 /** Where the main number lands at its slowest and fastest recent pace. `paces` are per day. */
 export interface GoalForecast { low: number; high: number; paces: number[] }
-export interface OverviewData extends OverviewConfig { trends: Record<string, GoalTrend>; readings: GoalReading[]; forecast: GoalForecast | null }
+/** What a goal's running bets promise against what is missing. The server decides `reason`; nothing here redoes the sum. */
+export interface BetGap { reason?: 'short' | 'worse'; missing: number; promised: number; running: number; proposed: number; slots: number; askedAt?: number }
+export interface OverviewSuggestion { areaId: string; goalId: string; by: string; why: string; at: number }
+export interface OverviewData extends OverviewConfig { trends: Record<string, GoalTrend>; readings: GoalReading[]; gaps: Record<string, BetGap>; suggestions: OverviewSuggestion[]; forecast: GoalForecast | null }
 export type BetState = 'proposed' | 'waiting' | 'running' | 'judging' | 'kept' | 'expanded' | 'killed'
 /** The ARITHMETIC verdict, computed server-side from the bet's own assets. Never writable from here. */
 export type BetVerdict = 'met' | 'short' | 'no_signal'
@@ -1075,6 +1078,9 @@ export interface Bet {
   judgeAt?: number
   judgedAt?: number
   parentId?: string
+  runner?: string
+  /** On a proposed bet: the agent that gets the work when somebody starts it. */
+  runBy?: string
   createdBy: string
   createdAt: number
   updatedAt: number
@@ -2483,7 +2489,7 @@ export const api = {
   /** The step-by-step history behind one feed line, rebuilt from the append-only logs. */
   feedTrail: (runId: string) => call<{ steps: FeedTrailStep[] }>('GET', `/api/feed/${runId}/trail`),
 
-  goals: (q = '', status = '') => call<{ goals: Goal[]; counts: GoalCounts; progress: Record<string, GoalProgress>; metrics?: Record<string, GoalMetricStatus>; autoPlan?: boolean }>('GET', `/api/goals?q=${encodeURIComponent(q)}${status ? `&status=${status}` : ''}`),
+  goals: (q = '', status = '') => call<{ goals: Goal[]; counts: GoalCounts; progress: Record<string, GoalProgress>; metrics?: Record<string, GoalMetricStatus>; autoPlan?: boolean; askForBets?: boolean }>('GET', `/api/goals?q=${encodeURIComponent(q)}${status ? `&status=${status}` : ''}`),
   setAutoPlanGoals: (on: boolean) => call<{ ok: boolean; autoPlan?: boolean; error?: string }>('POST', '/api/goals/autoplan', { on }),
   goal: (id: string) => call<{ goal?: Goal; events?: GoalEvent[]; tasks?: Task[]; runs?: Record<string, TaskRunState>; progress?: GoalProgress; chat?: GoalChatState | null; metricStatus?: GoalMetricStatus | null; readings?: GoalReading[]; error?: string }>('GET', `/api/goals/${id}`),
   /** Record a measured reading of the goal's metric (owner/admin). Returns the recomputed verdict. */
@@ -2499,16 +2505,20 @@ export const api = {
   deleteGoal: (id: string) => call<{ ok: boolean; error?: string }>('DELETE', `/api/goals/${id}`),
   planGoal: (id: string, steer?: { guidance?: string; maxTasks?: number; autoDispatch?: boolean }) => call<{ ok: boolean; sessionId?: string; error?: string }>('POST', `/api/goals/${id}/plan`, steer ?? {}),
   /** The bets on a goal (or every bet when `goalId` is omitted), each with its assets, plus per-state counts. */
-  bets: (goalId?: string) => call<{ bets: (Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]; counts: Record<string, number>; canEdit: boolean; cap?: number; live?: number; capCeiling?: number; capDefault?: number; error?: string }>('GET', '/api/bets' + (goalId ? '?goal=' + encodeURIComponent(goalId) : '')),
+  bets: (goalId?: string) => call<{ bets: (Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]; counts: Record<string, number>; canEdit: boolean; gap?: BetGap; askBlocked?: string; askedAt?: number; cap?: number; live?: number; capCeiling?: number; capDefault?: number; error?: string }>('GET', '/api/bets' + (goalId ? '?goal=' + encodeURIComponent(goalId) : '')),
   /** The Overview page's main goal and watched areas (owner). */
   overview: () => call<OverviewData & { error?: string }>('GET', '/api/overview'),
+  declineOverviewSuggestion: (areaId: string, goalId: string) => call<{ ok: boolean; error?: string }>('POST', '/api/overview/decline', { areaId, goalId }),
   saveOverview: (cfg: OverviewConfig) => call<OverviewConfig & { error?: string }>('PUT', '/api/overview', cfg),
   /** The live-bet cap (owner/admin). `value` null = use the default; the server refuses anything past its ceiling. */
   saveBetsCap: (value: number | null) => call<{ ok: boolean; value?: number | null; resolved?: number; default?: number; ceiling?: number; error?: string }>('PUT', '/api/settings/bets', { value }),
   /** Decide a bet and record what it taught (owner/admin). A terminal state without a lesson is refused —
    *  `verdict`/`observedLift` are the sweep's and are not writable here. */
   patchBet: (id: string, b: { state?: BetState; lesson?: string; hypothesis?: string; expectedLift?: number; baseline?: number; windowDays?: number }) =>
-    call<{ ok: boolean; bet?: Bet; error?: string }>('PATCH', `/api/bets/${id}`, b),
+    call<{ ok: boolean; bet?: Bet; taskId?: string; error?: string }>('PATCH', `/api/bets/${id}`, b),
+  /** Ask an agent for new bets on this goal. They come back proposed (owner/admin). */
+  askForBets: (goalId: string) => call<{ ok: boolean; sessionId?: string; error?: string }>('POST', `/api/goals/${goalId}/ask-for-bets`),
+  setAskForBets: (on: boolean) => call<{ ok: boolean; askForBets?: boolean; error?: string }>('POST', '/api/goals/ask-for-bets', { on }),
   /** Force the arithmetic early on a `running` bet — the verdict, never the decision (owner/admin). */
   judgeBet: (id: string) => call<{ ok: boolean; bet?: Bet; verdict?: BetVerdict; note?: string; observedLift?: number; error?: string }>('POST', `/api/bets/${id}/judge`),
   // Settings → Reports: what the OS pushes to people unasked (daily digest, decisions DM, Inbox alerts).

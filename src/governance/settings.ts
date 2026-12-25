@@ -9,7 +9,7 @@
  * Backed by a key→value `settings` table (same constructor-takes-Db pattern as the other stores),
  * so adding more instance-level settings later is just another key.
  */
-import { DEFAULT_OVERVIEW, type OverviewConfig } from '../state/overview';
+import { DEFAULT_OVERVIEW, type OverviewConfig, type OverviewSuggestion } from '../state/overview';
 import { TwoFactorPolicy, DEFAULT_TWO_FACTOR_POLICY, sanitizeTwoFactorPolicy } from './mfa';
 import { Db } from '../state/db';
 import { ChatContinuityConfig, sanitizeChatContinuity } from '../edge/chat-continuity';
@@ -106,6 +106,8 @@ const TASK_PROPOSALS_KEY = 'task_proposals'; // agent-filed board items wait for
 const ROUTER_CONFIG_KEY = 'router_config'; // auto-router tuning (JSON RouterConfig): enabled/minScore/margin/llm
 const CHAT_IDLE_MIN_KEY = 'chat_idle_timeout_min'; // resident (warm) chat session idle-kill, minutes
 const OVERVIEW_KEY = 'company_overview'; // main goal + watched areas (src/state/overview.ts)
+const OVERVIEW_SUGGESTIONS_KEY = 'overview_suggestions'; // goals agents suggest for an area (src/state/overview.ts)
+const BETS_ASK_KEY = 'bets_ask'; // whether the scheduler asks for new bets (default OFF)
 const BETS_LIVE_CAP_KEY = 'bets_live_cap'; // live bets per goal override; unset → the default in src/state/bets.ts
 const MAX_CONCURRENT_KEY = 'max_concurrent_sessions'; // whole-box concurrency cap override; unset → RAM-derived default, 0 → unlimited
 const SESSION_ARCHIVE_DAYS_KEY = 'session_archive_after_days'; // auto-archive finished sessions older than this; unset → 30, 0 → off
@@ -929,6 +931,13 @@ export class SettingsStore {
   setAutoPlanGoals(on: boolean, by?: string): void {
     this.set(GOALS_AUTOPLAN_KEY, on ? 'on' : 'off', by);
   }
+  /** Whether the scheduler asks an agent for new bets when a goal's bets cannot close its gap. Default OFF, as above. */
+  askForBets(): boolean {
+    return this.getRow(BETS_ASK_KEY)?.value === 'on';
+  }
+  setAskForBets(on: boolean, by?: string): void {
+    this.set(BETS_ASK_KEY, on ? 'on' : 'off', by);
+  }
 
   // ── governance thresholds ────────────────────────────────────────────────────────
   // Numeric caps the never-tier policy rules reference by name ($moneyCapUsd / $bulkDeleteCount).
@@ -1237,6 +1246,16 @@ export class SettingsStore {
   setOverview(cfg: OverviewConfig, by?: string): OverviewConfig {
     this.set(OVERVIEW_KEY, JSON.stringify(cfg), by);
     return this.overview();
+  }
+  overviewSuggestions(): OverviewSuggestion[] {
+    try {
+      const v = JSON.parse(this.getRow(OVERVIEW_SUGGESTIONS_KEY)?.value ?? '') as OverviewSuggestion[];
+      if (Array.isArray(v)) return v;
+    } catch { /* unset */ }
+    return [];
+  }
+  setOverviewSuggestions(list: OverviewSuggestion[], by?: string): void {
+    this.set(OVERVIEW_SUGGESTIONS_KEY, JSON.stringify(list), by);
   }
 
   // ── whole-box concurrency cap (docs/concurrency-cap-plan.md) ─────────────────────

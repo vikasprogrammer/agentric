@@ -26,8 +26,8 @@ export function workContextFor(db: Db, provenance: string | undefined, depth = 0
   const p = provenance ?? '';
   if (!p || depth > 3) return {};
   try {
-    if (p.startsWith('goal:')) {
-      const id = p.slice('goal:'.length);
+    if (p.startsWith('goal:') || p.startsWith('bets:')) {
+      const id = p.slice(5);
       return goalExists(db, id) ? { goalId: id, via: 'goal room' } : {};
     }
     if (p.startsWith('task:')) {

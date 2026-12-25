@@ -47,6 +47,30 @@ export function parseOverview(input: unknown, goalExists: (id: string) => boolea
   return { mainGoalId: goal(b.mainGoalId), areas };
 }
 
+/** A goal an agent suggests for an area nobody watches. A person decides; a declined one is kept so it is not repeated. */
+export interface OverviewSuggestion { areaId: string; goalId: string; by: string; why: string; at: number; declined?: boolean }
+
+const usable = (g: Goal | undefined): g is Goal => g?.status === 'active' || g?.status === 'draft';
+/** Areas with no goal, or whose goal is closed or gone. */
+export const emptyAreas = (cfg: OverviewConfig, get: (id: string) => Goal | undefined): OverviewArea[] => cfg.areas.filter((a) => !a.goalId || !usable(get(a.goalId)));
+/** Suggestions still waiting for a decision: the area is still empty and the goal is still open. */
+export function openSuggestions(cfg: OverviewConfig, all: OverviewSuggestion[], get: (id: string) => Goal | undefined): OverviewSuggestion[] {
+  const empty = new Set(emptyAreas(cfg, get).map((a) => a.id));
+  return all.filter((s) => !s.declined && empty.has(s.areaId) && usable(get(s.goalId)));
+}
+/** Why an area cannot take a suggestion now, or undefined. `goalId` is unset when the goal is still being proposed. */
+export function suggestionRefused(cfg: OverviewConfig, all: OverviewSuggestion[], get: (id: string) => Goal | undefined, areaId: string, goalId?: string): string | undefined {
+  const empty = emptyAreas(cfg, get);
+  if (!empty.some((a) => a.id === areaId)) {
+    const open = empty.map((a) => `"${a.id}" (${a.name})`).join(', ');
+    return cfg.areas.some((a) => a.id === areaId) ? `the "${areaId}" area already has a goal` : `there is no Overview area "${areaId}". ${open ? `Areas with no goal: ${open}` : 'Every area has a goal'}`;
+  }
+  if (openSuggestions(cfg, all, get).some((s) => s.areaId === areaId)) return `a goal is already suggested for "${areaId}" and waits for the owner`;
+  if (goalId && !usable(get(goalId))) return 'only an active or proposed goal can watch an area';
+  if (goalId && all.some((s) => s.declined && s.areaId === areaId && s.goalId === goalId)) return 'the owner already declined this goal for that area';
+  return undefined;
+}
+
 export interface PromptGoal { goal: Goal; role?: string }
 
 /**

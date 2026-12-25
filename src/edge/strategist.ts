@@ -20,6 +20,7 @@ import * as path from 'node:path';
 import type { AgentOS } from '../kernel';
 import type { TerminalManager } from '../terminal';
 import type { AgentManifest, Goal, Task } from '../types';
+import type { BetGap } from './bet-asks';
 
 export const STRATEGIST_ID = 'strategist';
 const AGENT_ID = STRATEGIST_ID;
@@ -104,6 +105,60 @@ export class Strategist {
       type: 'goal.chat.started', data: { goalId, title: goal.title, sessionId: session.id },
     });
     return { spawned: true, sessionId: session.id };
+  }
+
+  /**
+   * Ask for new BETS on a goal whose running ones cannot close the gap (see `bet-asks.ts`). Same agent as a
+   * plan run, but it files no tasks: it leaves proposed bets for a person to start or decline.
+   */
+  async proposeBets(goal: Goal, gap: BetGap, max: number, by: string, runAs?: string): Promise<PlanResult> {
+    this.ensureAgent();
+    const session = this.tm.createSession(AGENT_ID, `New bets for ${goal.title}`, this.buildBetAsk(goal, gap, max), `bets:${goal.id}`, true, undefined, undefined, runAs);
+    this.os.audit.append({
+      ts: Date.now(), runId: session.id, tenant: this.os.tenant, principal: by,
+      type: 'bets.asked', data: { goalId: goal.id, title: goal.title, reason: gap.reason ?? null, missing: gap.missing, promised: gap.promised, running: gap.running },
+    });
+    return { spawned: true, sessionId: session.id };
+  }
+
+  private buildBetAsk(goal: Goal, gap: BetGap, max: number): string {
+    const unit = goal.metric?.unit ? ` ${goal.metric.unit}` : '';
+    const n = (v: number) => `${+v.toFixed(2)}${unit}`;
+    const past = this.os.bets.list(this.os.tenant, { goalId: goal.id, limit: 30 });
+    return [
+      `This is a BET run, not a plan run. Your job is to propose new BETS for the goal below, not tasks. File no`,
+      'tasks, dispatch nothing and hand nothing off: a person decides on each bet, and starting one gives the work',
+      'to the agent you name as its runner.',
+      '',
+      `GOAL ${goal.id}: ${goal.title}`,
+      ...(goal.body ? ['', goal.body] : []),
+      ...metricBrief(this.os, goal),
+      '',
+      'WHY YOU ARE BEING ASKED',
+      ...(gap.reason === 'worse' ? ['The number is getting worse and no bet is running to change that.'] : []),
+      ...(gap.reason === 'short' ? [`${gap.running} bet(s) are running. Even if every one works they add about ${n(gap.promised)}, and ${n(gap.missing)} is missing.`] : []),
+      ...(!gap.reason ? [`A person asked for new bets. ${gap.running} running, promising ${n(gap.promised)}${gap.missing ? ` of the ${n(gap.missing)} missing` : ''}.`] : []),
+      '',
+      'BETS SO FAR, newest first',
+      ...(past.length ? past.map((b) => `- [${b.state}] ${b.title}${b.lever ? ` (${b.lever})` : ''}`
+        + `${b.expectedLift !== undefined ? `, predicted ${n(b.expectedLift)}` : ''}${b.observedLift !== undefined ? `, measured ${n(b.observedLift)}` : ''}`
+        + `${b.verdict ? `, ${b.verdict}` : ''}${b.lesson ? `. Lesson: ${b.lesson}` : ''}`) : ['- none']),
+      '',
+      'HOW TO WORK',
+      `1. Find out what the number is really made of: goal_get "${goal.id}", session_history, kb_search and recall. Say what`,
+      '   drives it most, with a source. Do not guess a figure you could look up.',
+      '2. Look for a DIFFERENT lever or a much larger version of one that worked. Another small bet of a kind that is',
+      '   already running is not what is being asked for, and a killed or declined idea needs new evidence to come back.',
+      `3. Propose AT MOST ${max} with bet_propose({ goalId: "${goal.id}", title, hypothesis, lever, expectedLift, baseline,`,
+      '   windowDays, runner }). One strong bet is better than three weak ones.',
+      '   - hypothesis: what will be done, why it should move the number, and the evidence, in two or three plain sentences.',
+      '   - expectedLift: work it out from real figures and show the sum in the hypothesis. Never raise it to fit the gap.',
+      '   - runner: the agent that would do the work (list_agents). It must be able to do it with the tools it has.',
+      '   They are saved as proposed whatever you pass. Only a person can start one.',
+      '4. If you find nothing honest that is big enough, propose nothing and say so in your report: what the number depends',
+      '   on, why bets cannot close the gap, and whether the target or the date should change. That is a useful answer.',
+      'Finish with report.',
+    ].join('\n');
   }
 
   /** The chat opener: who you're talking to, the goal + its work as it stands, and the rules of THIS

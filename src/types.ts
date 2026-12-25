@@ -1217,6 +1217,8 @@ export interface Bet {
   judgedAt?: number;
   /** The bet this one expands, when a kept bet was doubled down on. */
   parentId?: string;
+  /** The agent id that gets the work when a person starts this bet, when the proposer named one. */
+  runner?: string;
   createdBy: string;
   createdAt: number;
   updatedAt: number;
