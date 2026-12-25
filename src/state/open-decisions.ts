@@ -16,6 +16,10 @@ export const REVIEW_KINDS: ReadonlySet<string> = new Set([
   'secret.request', 'automation.proposed', 'agent.update.proposed', 'retro.findings', 'goal.update.proposed', 'app.proposed',
 ]);
 
+/** `Task.blockedOn` values that ask nothing of a person: another agent, or something outside (a date, a
+ *  build, a vendor). Such a block is news, not a decision. One with no stated cause still counts. */
+const MACHINE_WAITS: ReadonlySet<string> = new Set(['agent', 'external']);
+
 export type OpenDecisionKind = 'approval' | 'question' | 'proposed' | 'blocked' | 'review';
 
 /** The kind of decision a (hydrated) feed card is waiting for, or null when nothing is. */
@@ -25,8 +29,8 @@ export function openDecisionKind(m: FeedMessage): OpenDecisionKind | null {
   if (m.status !== 'open') return null;
   if (m.type === 'task.proposed') return 'proposed';
   if (m.type === 'task') {
-    const a = (m.args ?? {}) as { event?: string; taskStatus?: string };
-    return a.event === 'blocked' && a.taskStatus === 'blocked' ? 'blocked' : null;
+    const a = (m.args ?? {}) as { event?: string; taskStatus?: string; blockedOn?: string };
+    return a.event === 'blocked' && a.taskStatus === 'blocked' && !MACHINE_WAITS.has(a.blockedOn ?? '') ? 'blocked' : null;
   }
   return REVIEW_KINDS.has(m.type) ? 'review' : null;
 }
@@ -59,5 +63,6 @@ export const OPEN_DECISION_IDS_SQL = `
   UNION SELECT m.id FROM questions q CROSS JOIN messages m ON m.question_id = q.id WHERE q.status = 'pending' AND +m.type = 'question'
   UNION SELECT m.id FROM tasks t CROSS JOIN messages m ON m.session_id = 'task:' || t.id
          WHERE t.status = 'blocked' AND +m.type = 'task' AND +m.status = 'open' AND m.args LIKE '%"event":"blocked"%'
+           AND COALESCE(t.blocked_on, '') NOT IN (${[...MACHINE_WAITS].map((k) => `'${k}'`).join(', ')})
   UNION SELECT m.id FROM messages m
          WHERE m.status = 'open' AND m.type IN ('task.proposed', ${[...REVIEW_KINDS].map((k) => `'${k}'`).join(', ')})`;
