@@ -1498,6 +1498,8 @@ const TOOLS = [
       'make that decision either), "agent" (another agent owes you something), or "external" (a third party, a ' +
       'build, a vendor). Getting this right is the difference between one notification to the right person and a ' +
       'wasted agent run. ' +
+      'Waiting for a DATE is not a block: leave the task `todo` and set `start` to that day (use `schedule` if ' +
+      'you need a run of your own then). ' +
       'A note without a status change is just a comment others will see.',
     inputSchema: {
       type: 'object',

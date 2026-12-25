@@ -326,7 +326,7 @@ took 7–35 h to answer and most `partial` outcomes were an agent waiting on a p
 sends each person ONE DM a day listing what is still on them.
 
 - **What counts** = the cards the feed flags `needsYou` for that person (§5e): approvals they can clear,
-  unanswered questions, open `task.proposed`, blocked task cards, open review cards.
+  unanswered questions, open `task.proposed`, task cards blocked on a person (or for no stated reason), open review cards.
 - **When**: hourly upkeep tick, at/after `decisionsDigestHour` (server-local, default 9), once per person
   per day (guard = `decisions.digest.sent` / `.undeliverable` audit). Only if an item has waited ≥4 h and
   <14 d; older items are one "probably stale" footer line and never trigger (live inboxes held cards up to

@@ -8,6 +8,16 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.526.1] - 2026-12-25
+
+### Fixed
+- **Tasks waiting on a date or another agent no longer sit under "Needs you".** The Inbox counted every blocked task as
+  a decision, even when its agent said it was waiting on another agent or something outside. One agent parking a
+  month of dated work put 18 cards there. Those cards are now with past updates, and leave the bell count and the
+  daily decisions DM too. A task blocked on a person, or with no stated reason, still counts. Agents are also told to
+  give a dated task a start date instead of blocking it.
+  **For users:** "Needs you" in the Inbox now lists only blocked tasks that need a person. [Open Inbox](#/inbox)
+
 ## [0.526.0] - 2026-12-25
 
 ### Added

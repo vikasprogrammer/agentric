@@ -57,6 +57,16 @@ const task = (title, status) => {
 };
 const tb = task('stuck', 'blocked'), td = task('moved on', 'doing');
 msg('m-blocked', 'task', { session: `task:${tb}`, args: { taskId: tb, event: 'blocked' } });
+// Waiting on another agent or on something outside (a date, a build): nothing for a person to decide.
+const machineWaits = ['external', 'agent'].map((on) => {
+  const id = task(`waits on ${on}`, 'blocked');
+  db.prepare('UPDATE tasks SET blocked_on=? WHERE id=?').run(on, id);
+  msg(`m-wait-${on}`, 'task', { session: `task:${id}`, args: { taskId: id, event: 'blocked' } });
+  return `m-wait-${on}`;
+});
+const th = task('needs her', 'blocked');
+db.prepare("UPDATE tasks SET blocked_on='human' WHERE id=?").run(th);
+msg('m-blocked-human', 'task', { session: `task:${th}`, args: { taskId: th, event: 'blocked' } });
 msg('m-assigned', 'task', { session: `task:${tb}`, args: { taskId: tb, event: 'assigned' } });
 msg('m-unblocked', 'task', { session: `task:${td}`, args: { taskId: td, event: 'blocked' } });
 const tp = task('proposed', 'proposed');
@@ -71,18 +81,19 @@ const ids = (v, scope) => new Set(tm.listMessages(v, scope).map((m) => m.id));
 const has = (v, want, scope) => { const got = ids(v, scope); return want.filter((i) => !got.has(i)); };
 
 console.log('\nbefore the window fills, everything is in the feed');
-assert(tm.listMessages(kriti).length === 8, 'every card addressed to her is listed once', String(tm.listMessages(kriti).length));
+assert(tm.listMessages(kriti).length === 11, 'every card addressed to her is listed once', String(tm.listMessages(kriti).length));
+assert(machineWaits.every((i) => tm.listMessages(kriti).find((m) => m.id === i)?.needsYou === undefined), 'a task waiting on an agent or a date is listed, but not as needing her');
 
 db.exec('BEGIN');
 for (let i = 0; i < 600; i++) msg(`n${i}`, 'update', { ai: dan.id, at: T + DAY + i });
 db.exec('COMMIT');
 
 console.log('\n600 newer cards for someone else');
-const HERS = ['m-q', 'm-blocked', 'm-proposed'], OWNERS = ['m-ap', 'm-review', 'm-retro'];
+const HERS = ['m-q', 'm-blocked', 'm-blocked-human', 'm-proposed'], OWNERS = ['m-ap', 'm-review', 'm-retro'];
 assert(!has(kriti, HERS).length, 'her open decisions are still listed', has(kriti, HERS).join());
 assert(!has(owner, OWNERS).length, "the owner's are too", has(owner, OWNERS).join());
 assert(!has(owner, [...HERS, ...OWNERS], 'all').length, 'and all of them in the oversight view');
-const gone = ['m-ap-done', 'm-q-done', 'm-assigned', 'm-unblocked', 'm-review-done', 'm-idle', 'm-old-update'];
+const gone = [...machineWaits, 'm-ap-done', 'm-q-done', 'm-assigned', 'm-unblocked', 'm-review-done', 'm-idle', 'm-old-update'];
 const all = ids(owner, 'all');
 assert(!gone.some((i) => all.has(i)), 'resolved cards and plain activity age out', gone.filter((i) => all.has(i)).join());
 assert(![...HERS, ...OWNERS].some((i) => ids(dan).has(i) || ids(dan, 'all').has(i)), 'nobody sees a decision that is not theirs');
@@ -93,7 +104,7 @@ assert(list.find((m) => m.id === 'm-blocked')?.args.taskStatus === 'blocked', 'a
 
 console.log('\nthe Decisions digest reads the same list');
 const kinds = (v) => decisionsFor(tm, v).map((d) => d.kind).sort().join();
-assert(kinds(kriti) === 'blocked,proposed,question', 'hers', kinds(kriti));
+assert(kinds(kriti) === 'blocked,blocked,proposed,question', 'hers', kinds(kriti));
 assert(kinds(owner) === 'approval,review,review', "the owner's, retro suggestions included", kinds(owner));
 
 console.log('\ndismissing');
