@@ -8,6 +8,21 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.521.0] - 2026-12-25
+
+### Changed
+- **Overview is about the company, not the agents.** It answers four questions in order: are we going to hit the
+  main goal (forecast and gap), is the company healthy (one goal watching each area), what are we trying (running
+  bets, next judged first), and what needs me (decisions and proposed bets). An area nobody watches stays on the
+  page and says so. The main goal and areas are stored in the `company_overview` setting (`GET`/`PUT
+  /api/overview`, owner only, audited `settings.overview.updated`); every number is read from Goals and Bets.
+  Until a main goal is chosen, the page asks for one and shows the previous agent-activity view under it. The
+  separate Company page and its sample-data tabs are removed, and `#/company` opens Overview.
+  **For admins:** Overview now shows owners whether the company is on track, which areas nobody is watching, what is being tried and what needs a decision. Choose a main goal to turn it on. [Open Overview](#/overview)
+
+### Added
+- **The Team page shows who is online**, which used to be on Overview.
+
 ## [0.520.2] - 2026-12-24
 
 ### Fixed
@@ -62,7 +77,7 @@ new version heading in the same commit.
   shown until three readings cover four weeks. Each driver lists its linked goals and live bets, and says when a
   goal has no number. Two further tabs are a labelled mockup on sample data of what would come next: they call no
   API and change nothing.
-  **For admins:** Owners can now see whether the company goal is on track, and what is being done about each number behind it. [Open Company](#/company)
+  **For admins:** Owners can now see whether the company goal is on track, and what is being done about each number behind it. [Open Overview](#/overview)
 
 ## [0.518.1] - 2026-12-24
 
