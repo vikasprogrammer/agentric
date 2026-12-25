@@ -1037,6 +1037,8 @@ export interface AddGoalReq {
 
 /** A bet's lifecycle — mirrors `BetState` in src/types.ts. `judging` is the server's doing (the window
  *  closed and the arithmetic ran); the three terminal states are a judgement someone commits to in words. */
+export interface OverviewArea { id: string; name: string; goalId: string | null }
+export interface OverviewConfig { mainGoalId: string | null; areas: OverviewArea[] }
 export type BetState = 'proposed' | 'waiting' | 'running' | 'judging' | 'kept' | 'expanded' | 'killed'
 /** The ARITHMETIC verdict, computed server-side from the bet's own assets. Never writable from here. */
 export type BetVerdict = 'met' | 'short' | 'no_signal'
@@ -2488,6 +2490,9 @@ export const api = {
   planGoal: (id: string, steer?: { guidance?: string; maxTasks?: number; autoDispatch?: boolean }) => call<{ ok: boolean; sessionId?: string; error?: string }>('POST', `/api/goals/${id}/plan`, steer ?? {}),
   /** The bets on a goal (or every bet when `goalId` is omitted), each with its assets, plus per-state counts. */
   bets: (goalId?: string) => call<{ bets: (Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]; counts: Record<string, number>; canEdit: boolean; cap?: number; live?: number; capCeiling?: number; capDefault?: number; error?: string }>('GET', '/api/bets' + (goalId ? '?goal=' + encodeURIComponent(goalId) : '')),
+  /** The Overview page's main goal and watched areas (owner). */
+  overview: () => call<OverviewConfig & { error?: string }>('GET', '/api/overview'),
+  saveOverview: (cfg: OverviewConfig) => call<OverviewConfig & { error?: string }>('PUT', '/api/overview', cfg),
   /** The live-bet cap (owner/admin). `value` null = use the default; the server refuses anything past its ceiling. */
   saveBetsCap: (value: number | null) => call<{ ok: boolean; value?: number | null; resolved?: number; default?: number; ceiling?: number; error?: string }>('PUT', '/api/settings/bets', { value }),
   /** Decide a bet and record what it taught (owner/admin). A terminal state without a lesson is refused —

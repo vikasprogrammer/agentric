@@ -9,6 +9,7 @@
  * Backed by a key→value `settings` table (same constructor-takes-Db pattern as the other stores),
  * so adding more instance-level settings later is just another key.
  */
+import { DEFAULT_OVERVIEW, type OverviewConfig } from '../state/overview';
 import { TwoFactorPolicy, DEFAULT_TWO_FACTOR_POLICY, sanitizeTwoFactorPolicy } from './mfa';
 import { Db } from '../state/db';
 import { ChatContinuityConfig, sanitizeChatContinuity } from '../edge/chat-continuity';
@@ -104,6 +105,7 @@ const COMMIT_ATTRIBUTION_KEY = 'commit_attribution'; // AI/Agentric attribution 
 const TASK_PROPOSALS_KEY = 'task_proposals'; // agent-filed board items wait for a human accept ('off' = straight to todo)
 const ROUTER_CONFIG_KEY = 'router_config'; // auto-router tuning (JSON RouterConfig): enabled/minScore/margin/llm
 const CHAT_IDLE_MIN_KEY = 'chat_idle_timeout_min'; // resident (warm) chat session idle-kill, minutes
+const OVERVIEW_KEY = 'company_overview'; // main goal + watched areas (src/state/overview.ts)
 const BETS_LIVE_CAP_KEY = 'bets_live_cap'; // live bets per goal override; unset → the default in src/state/bets.ts
 const MAX_CONCURRENT_KEY = 'max_concurrent_sessions'; // whole-box concurrency cap override; unset → RAM-derived default, 0 → unlimited
 const SESSION_ARCHIVE_DAYS_KEY = 'session_archive_after_days'; // auto-archive finished sessions older than this; unset → 30, 0 → off
@@ -1221,6 +1223,20 @@ export class SettingsStore {
     if (n == null || !Number.isFinite(v) || v < 1) this.set(BETS_LIVE_CAP_KEY, '', by);
     else this.set(BETS_LIVE_CAP_KEY, String(Math.floor(v)), by);
     return this.betsLiveCap();
+  }
+
+  // ── Overview page (src/state/overview.ts) ──
+  /** Main goal + areas. Unset or unreadable → the default areas with nothing watching them. */
+  overview(): OverviewConfig {
+    try {
+      const v = JSON.parse(this.getRow(OVERVIEW_KEY)?.value ?? '') as OverviewConfig;
+      if (Array.isArray(v?.areas)) return v;
+    } catch { /* unset */ }
+    return DEFAULT_OVERVIEW;
+  }
+  setOverview(cfg: OverviewConfig, by?: string): OverviewConfig {
+    this.set(OVERVIEW_KEY, JSON.stringify(cfg), by);
+    return this.overview();
   }
 
   // ── whole-box concurrency cap (docs/concurrency-cap-plan.md) ─────────────────────
