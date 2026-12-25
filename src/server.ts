@@ -5,6 +5,7 @@
  * with every side effect gated through the same Agentric gateway.
  */
 import { parseOverview } from './state/overview';
+import { forecast, trend } from './state/trend';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6419,7 +6420,20 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // ── Overview page: the main goal and the areas being watched ──
   if (p === '/api/overview' && (method === 'GET' || method === 'PUT')) {
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
-    if (method === 'GET') return sendJson(res, 200, os.settings.overview());
+    if (method === 'GET') {
+      const cfg = os.settings.overview();
+      const since = Date.now() - 400 * 86_400_000;
+      const history = (id: string) => os.goals.readings(id, 2000).filter((r) => r.at >= since);
+      const main = cfg.mainGoalId ? os.goals.get(cfg.mainGoalId) : null;
+      const readings = main?.metric ? history(main.id) : [];
+      const trends = Object.fromEntries(os.goals.measured(os.tenant).flatMap((g) => {
+        const t = trend(g.id === main?.id ? readings : history(g.id), g.metric!.direction);
+        return t ? [[g.id, t]] : [];
+      }));
+      // A number nobody has updated has no pace to project.
+      const live = main?.status === 'active' && main.dueAt && os.goals.metricStatus(main.id)?.verdict !== 'unmeasured';
+      return sendJson(res, 200, { ...cfg, trends, readings, forecast: live ? forecast(trends[main.id], main.dueAt!) : null });
+    }
     let cfg;
     try { cfg = parseOverview(await readBody(req), (id) => !!os.goals.get(id)); }
     catch (e) { return sendJson(res, 400, { error: (e as Error).message }); }

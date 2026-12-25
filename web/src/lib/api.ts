@@ -1039,6 +1039,11 @@ export interface AddGoalReq {
  *  closed and the arithmetic ran); the three terminal states are a judgement someone commits to in words. */
 export interface OverviewArea { id: string; name: string; goalId: string | null }
 export interface OverviewConfig { mainGoalId: string | null; areas: OverviewArea[] }
+/** How a number moved over the last 30, 60 and 90 days (as much of that as its history covers). */
+export interface GoalTrend { value: number; at: number; changes: { days: number; change: number }[]; standing: 'early' | 'flat' | 'better' | 'worse' | 'slipping' | 'recovering' }
+/** Where the main number lands at its slowest and fastest recent pace. `paces` are per day. */
+export interface GoalForecast { low: number; high: number; paces: number[] }
+export interface OverviewData extends OverviewConfig { trends: Record<string, GoalTrend>; readings: GoalReading[]; forecast: GoalForecast | null }
 export type BetState = 'proposed' | 'waiting' | 'running' | 'judging' | 'kept' | 'expanded' | 'killed'
 /** The ARITHMETIC verdict, computed server-side from the bet's own assets. Never writable from here. */
 export type BetVerdict = 'met' | 'short' | 'no_signal'
@@ -2491,7 +2496,7 @@ export const api = {
   /** The bets on a goal (or every bet when `goalId` is omitted), each with its assets, plus per-state counts. */
   bets: (goalId?: string) => call<{ bets: (Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]; counts: Record<string, number>; canEdit: boolean; cap?: number; live?: number; capCeiling?: number; capDefault?: number; error?: string }>('GET', '/api/bets' + (goalId ? '?goal=' + encodeURIComponent(goalId) : '')),
   /** The Overview page's main goal and watched areas (owner). */
-  overview: () => call<OverviewConfig & { error?: string }>('GET', '/api/overview'),
+  overview: () => call<OverviewData & { error?: string }>('GET', '/api/overview'),
   saveOverview: (cfg: OverviewConfig) => call<OverviewConfig & { error?: string }>('PUT', '/api/overview', cfg),
   /** The live-bet cap (owner/admin). `value` null = use the default; the server refuses anything past its ceiling. */
   saveBetsCap: (value: number | null) => call<{ ok: boolean; value?: number | null; resolved?: number; default?: number; ceiling?: number; error?: string }>('PUT', '/api/settings/bets', { value }),
