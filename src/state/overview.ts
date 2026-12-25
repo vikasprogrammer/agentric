@@ -4,6 +4,8 @@
  * says "nobody is watching this", which a plain list of pinned goals cannot do. Only pointers live here;
  * every number is read from the Goals and Bets planes.
  */
+import type { Goal } from '../types';
+
 export interface OverviewArea { id: string; name: string; goalId: string | null }
 export interface OverviewConfig { mainGoalId: string | null; areas: OverviewArea[] }
 
@@ -43,4 +45,23 @@ export function parseOverview(input: unknown, goalExists: (id: string) => boolea
     return { id, name, goalId: goal(a.goalId) };
   });
   return { mainGoalId: goal(b.mainGoalId), areas };
+}
+
+export interface PromptGoal { goal: Goal; role?: string }
+
+/**
+ * The goals an agent is told about, in the order that matters: the main goal, the ones chosen to watch an area,
+ * the ones directly under the main goal, then the rest as given (most recently edited first). Without this the
+ * capped list was recency alone, so editing a dozen small goals pushed the main one out of every prompt.
+ */
+export function goalsForPrompt(active: Goal[], cfg: OverviewConfig, cap: number): PromptGoal[] {
+  const byId = new Map(active.map((g) => [g.id, g]));
+  const out = new Map<string, PromptGoal>();
+  const add = (goal: Goal | undefined, role?: string): void => { if (goal && !out.has(goal.id)) out.set(goal.id, { goal, role }); };
+  const main = cfg.mainGoalId ? byId.get(cfg.mainGoalId) : undefined;
+  add(main, 'MAIN GOAL');
+  for (const a of cfg.areas) if (a.goalId) add(byId.get(a.goalId), `watches "${a.name}"`);
+  if (main) for (const g of active) if (g.parentId === main.id) add(g, 'behind the main goal');
+  for (const g of active) add(g);
+  return [...out.values()].slice(0, cap);
 }

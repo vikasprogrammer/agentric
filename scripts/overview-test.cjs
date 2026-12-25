@@ -81,6 +81,19 @@ const ok = (c, name, d) => { if (!c) fail++; console.log(`  ${c ? '✓' : '✗'}
   ok(live.forecast && live.readings.length === 4 && live.trends[main.id].standing === 'better', 'a measured goal gets a range', live.forecast);
   aos.goals.update(main.id, { status: 'abandoned', by: owner.id });
   ok((await call('GET')).forecast === null, 'no forecast for an abandoned goal');
+
+  // Agents: the main goal and what it depends on survive the prompt's cap, however old their last edit.
+  aos.goals.update(main.id, { status: 'active', by: owner.id });
+  const child = aos.goals.create({ tenant: aos.tenant, title: 'Child of MRR', createdBy: owner.id, parentId: main.id });
+  for (let i = 0; i < 15; i++) aos.goals.create({ tenant: aos.tenant, title: `Busy goal ${i}`, createdBy: owner.id });
+  aos.db.prepare('UPDATE goals SET updated_at = 1 WHERE id IN (?,?,?)').run(main.id, child.id, goal.id);
+  const { tm } = registry.default();
+  const section = () => tm.buildCompanyMd('x').split('# Company goals')[1].split('\n\n').slice(2, 3)[0].split('\n').filter((l) => l.startsWith('- '));
+  const lines = section();
+  ok(lines.length === 12 && lines[0].startsWith('- MAIN GOAL: MRR') && lines[1].includes('watches "Customers stay"') && lines[2] === '- Child of MRR (behind the main goal)', 'agents see the main goal, the area goals, then its children', lines.slice(0, 4));
+  ok(tm.buildCompanyMd('x').includes('MRR: 200 on') && tm.buildCompanyMd('x').includes('the main goal comes first'), 'with its current number');
+  await call('PUT', { mainGoalId: null, areas: [] });
+  ok(section().length === 12 && section()[0].startsWith('- Busy goal') && !tm.buildCompanyMd('x').includes('the main goal comes first'), 'with no main goal the list is unchanged: most recent first');
   server.close(); registry.stopAll?.();
   fs.rmSync(HOME, { recursive: true, force: true });
   console.log(fail ? `${fail} failed` : 'all passed');
