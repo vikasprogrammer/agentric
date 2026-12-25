@@ -1436,6 +1436,7 @@ const TOOLS = [
         mode: { type: 'string', enum: ['headless', 'interactive'], description: 'How a dispatched session runs: "headless" (default — works to completion then exits) or "interactive" (an attachable TUI a human drives).' },
         model: { type: 'string', description: 'Model for the dispatched session — cheaper for routine sweeps, stronger for hard work. Omit to inherit the assignee.' },
         effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], description: 'Reasoning effort for the dispatched session — "low" for mechanical work, "max" for the hardest. Omit to inherit the assignee.' },
+        start: { type: 'string', description: 'Do not start before this ISO date, e.g. "2026-07-15". Use it for dated work instead of writing "do not start before…" in the body: once accepted (or with autoDispatch) the assigned agent is started on that day. `due` is only a deadline and starts nothing.' },
         due: { type: 'string', description: 'Optional soft deadline as an ISO date, e.g. "2026-07-15" or "2026-07-15T17:00:00Z".' },
         wait: { type: 'boolean', description: 'Block until it finishes and return the result (synchronous delegation). Implies autoDispatch; only meaningful when assigned to an agent.' },
         timeoutSeconds: { type: 'number', minimum: 10, maximum: 21600, description: 'When wait is true, max seconds to block before returning "still running" (default ~15 min headless / 1h interactive).' },
@@ -1521,6 +1522,7 @@ const TOOLS = [
         betId: { type: 'string', description: 'Link this task to a bet (sets its goal to the bet\'s), or null to unlink.' },
         criteria: { type: 'string', description: 'Set the single-line acceptance condition for `/goal` convergence on dispatch (or null to clear).' },
         dependsOn: { type: 'array', items: { type: 'string' }, description: 'Replace the set of task ids this task is blocked by (won\'t dispatch until they finish); [] clears them.' },
+        start: { type: 'string', description: 'Set the date it may start (ISO), or "" / null to clear it.' },
         due: { type: 'string', description: 'Set a soft deadline as an ISO date (e.g. "2026-07-15"), or "" / null to clear it.' },
       },
       required: ['id'],
@@ -3357,6 +3359,13 @@ function parseDue(due: unknown): number | null | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/** Like {@link parseDue}, for `start`: a bare date means that morning on this machine. Date.parse would read
+ *  it as UTC midnight, which is still the day before anywhere west of Greenwich. */
+function parseStart(start: unknown): number | null | undefined {
+  const s = typeof start === 'string' ? start.trim() : start;
+  return parseDue(typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T09:00:00` : s);
+}
+
 async function taskCreate(args: Record<string, unknown>): Promise<string> {
   const title = String(args.title ?? '').trim();
   if (!title) return 'A task needs a title.';
@@ -3393,6 +3402,7 @@ async function taskCreate(args: Record<string, unknown>): Promise<string> {
       // Per-task tuning for the DISPATCHED session (validated server-side); undefined → agent/workspace default.
       model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined,
       effort: typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined,
+      startAt: parseStart(args.start),
       dueAt: parseDue(args.due),
     }),
   });
@@ -4213,6 +4223,7 @@ async function taskUpdate(args: Record<string, unknown>): Promise<string> {
       betId: args.betId === null ? null : (typeof args.betId === 'string' && args.betId ? args.betId : undefined),
       criteria: args.criteria === null ? null : (args.criteria !== undefined ? String(args.criteria) : undefined),
       dependsOn: Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : undefined,
+      startAt: parseStart(args.start),
       dueAt: parseDue(args.due),
       // Sent as an explicit `null` when the agent blocks without declaring a blocker, so the server can
       // tell "this client HAS the field and the agent skipped it" (→ ask for it) from "an older MCP

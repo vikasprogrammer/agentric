@@ -8192,6 +8192,7 @@ export class TerminalManager {
         priority: live.priority, createdAt: live.createdAt,
         ...(body ? { body: body.length > PROPOSAL_BODY_MAX ? body.slice(0, PROPOSAL_BODY_MAX).trimEnd() + '…' : body } : {}),
         ...(live.dueAt ? { dueAt: live.dueAt } : {}),
+        ...(live.startAt ? { startAt: live.startAt } : {}),
         ...(live.labels.length ? { labels: live.labels } : {}),
         ...(live.criteria ? { criteria: live.criteria } : {}),
       };

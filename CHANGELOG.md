@@ -8,6 +8,18 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.525.0] - 2026-12-25
+
+### Added
+- **Tasks can start on a date.** Accepting an agent's proposed task never said whether work would begin: Accept
+  left it on the board until someone ran it, Accept & run started it at once, and the due date is only a deadline.
+  Tasks now have a "Start on" date, and an agent task with one is started by itself that morning, never earlier.
+  The Inbox buttons say what happens next (Schedule for a day, Run now, Add to board), one click can turn due
+  dates into start dates, and bulk actions moved to the top of the card. The date can also be set when creating
+  or editing a task, and agents can propose it with `start`. Scheduling needs the right to run that agent;
+  clearing the date un-schedules the task.
+  **For users:** You can now schedule a task for a future day and its agent starts it by itself that morning. Proposed tasks also say exactly what each button does. [Open Inbox](#/inbox)
+
 ## [0.524.0] - 2026-12-25
 
 ### Changed

@@ -7370,7 +7370,7 @@ function ApprovalBrief({ m }: { m: Msg }) {
 /** One task on a `task.proposed` Inbox card — its live state is stamped server-side at read time. */
 type ProposedTaskRow = {
   id: string; title: string; assignee?: string; suggestedAssignee?: string; status: TaskStatus | 'deleted'
-  body?: string; priority?: number; dueAt?: number; labels?: string[]; criteria?: string; createdAt?: number
+  body?: string; priority?: number; dueAt?: number; startAt?: number; labels?: string[]; criteria?: string; createdAt?: number
 }
 
 /** Hour-precise deadline wording for a proposal — the board's day-granular `dueMeta` would call a task
@@ -7381,8 +7381,39 @@ function proposalDue(dueAt: number): { label: string; tone: string; overdue: boo
   return { label: `due in ${timeUntil(dueAt)}`, tone: ms < 86_400_000 ? 'text-amber-700' : 'text-muted-foreground', overdue: false }
 }
 
+type ProposalAction = 'accept' | 'dismiss' | 'assign' | 'start'
+type ProposalExtra = { assignee?: string | null; run?: boolean; starts?: Record<string, number | null> }
+
+/** The day a task starts by itself, in the reader's calendar — "Mon 29 Dec". */
+const startDay = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+/** A picked calendar day → 9am that day, so dated work starts in the morning rather than at midnight. */
+const morningOf = (day: string): number | null => (day ? new Date(day + 'T09:00:00').getTime() : null)
+/** The earliest pickable start: tomorrow. Starting today is what "Run now" is for. */
+const firstStartDay = () => { const d = new Date(); d.setDate(d.getDate() + 1); return toDateInput(d.getTime()) }
+/** Accepting this would schedule it: an agent has it and its start date is still ahead. */
+const willSchedule = (t: { assignee?: string; suggestedAssignee?: string; startAt?: number }) =>
+  !!t.startAt && t.startAt > Date.now() && !!(t.assignee ?? t.suggestedAssignee)?.startsWith('agent:')
+
+/** What can be done with one proposal. Each button says what happens NEXT: "Accept" alone never said
+ *  whether the work would start, and it did not. Shared by the Inbox card and the Tasks page. */
+function ProposalButtons({ t, busy, onDecide }: { t: { id: string; assignee?: string; suggestedAssignee?: string; startAt?: number }; busy: boolean; onDecide: (action: 'accept' | 'dismiss', run?: boolean) => void }) {
+  const who = t.assignee ?? t.suggestedAssignee ?? ''
+  const agent = who.startsWith('agent:') ? who.slice('agent:'.length) : ''
+  const cls = 'h-6 px-2 text-[11px]'
+  const click = (action: 'accept' | 'dismiss', run?: boolean) => (e: ReactMouseEvent) => { e.stopPropagation(); onDecide(action, run) }
+  return (
+    <span className="flex shrink-0 flex-wrap items-center gap-1">
+      {willSchedule(t)
+        ? <Button size="sm" className={cls} disabled={busy} title={`Accept it. ${agent} starts it on ${startDay(t.startAt!)} without another click.`} onClick={click('accept')}><CalendarClock className="mr-1 h-3 w-3" />Schedule for {startDay(t.startAt!)}</Button>
+        : <Button size="sm" variant="outline" className={cls} disabled={busy} title={agent ? `Put it on the board. It does not start until someone runs it.` : 'Put it on the board'} onClick={click('accept')}><Check className="mr-1 h-3 w-3" />Add to board</Button>}
+      {agent && <Button size="sm" variant="outline" className={cls} disabled={busy} title={`Accept it and start ${agent} on it right away`} onClick={click('accept', true)}><Play className="mr-1 h-3 w-3" />Run now</Button>}
+      <Button size="sm" variant="ghost" className={cls + ' text-muted-foreground'} disabled={busy} onClick={click('dismiss')}>Dismiss</Button>
+    </span>
+  )
+}
+
 /** A proposed task, laid out to be decided on: full title, why (body), how urgent, by when, for whom. */
-function ProposedTaskItem({ t, members, agents, busy, onDecide }: { t: ProposedTaskRow; members: Member[]; agents: AgentInfo[]; busy: boolean; onDecide: (action: 'accept' | 'dismiss' | 'assign', ids: string[], extra?: { assignee?: string | null; run?: boolean }) => void }) {
+function ProposedTaskItem({ t, members, agents, busy, onDecide }: { t: ProposedTaskRow; members: Member[]; agents: AgentInfo[]; busy: boolean; onDecide: (action: ProposalAction, ids: string[], extra?: ProposalExtra) => void }) {
   const [expanded, setExpanded] = useState(false)
   const pending = t.status === 'proposed'
   const due = t.dueAt && pending ? proposalDue(t.dueAt) : null
@@ -7398,38 +7429,39 @@ function ProposedTaskItem({ t, members, agents, busy, onDecide }: { t: ProposedT
       <div className="flex min-w-0 flex-wrap items-start gap-2 sm:flex-nowrap">
         <div className="min-w-0 flex-1 basis-56">
           <a href={navHref('tasks', t.id)} className={`line-clamp-2 break-words font-medium no-underline hover:underline ${pending ? 'text-foreground' : 'text-muted-foreground'}`} title={t.title}>{t.title}</a>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-            {t.priority !== undefined && <span className="inline-flex items-center gap-1"><PriorityPips p={t.priority} />{PRIORITY_LABEL[t.priority]}</span>}
-            {due && <span className={`inline-flex items-center gap-0.5 rounded px-1 ${due.tone}`}><Clock className="h-3 w-3" />{due.label}</span>}
-            {pending ? (
-              <Select value={pick || 'none'} onValueChange={(v) => { const next = !v || v === 'none' ? null : v; if (next !== (t.assignee ?? null)) onDecide('assign', [t.id], { assignee: next }) }}>
-                <SelectTrigger size="sm" className="h-6 max-w-52 gap-1 border-dashed px-1.5 text-[11px]" disabled={busy} aria-label="Assignee" title={suggested ? 'Suggested by the agent — Accept assigns it, or pick someone else first' : 'Who will work it once you accept'}>
-                  <SelectValue>{(v) => '→ ' + (!v || v === 'none' ? 'Unassigned' : principalLabel(v as string, members)) + (suggested && v === pick ? ' (suggested)' : '')}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Unassigned</SelectItem>
-                  {runnable.map((a) => <SelectItem key={a.id} value={`agent:${a.id}`}><span className="flex items-center gap-1.5"><AgentIcon icon={a.icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />{a.id}</span></SelectItem>)}
-                  {members.map((mm) => <SelectItem key={mm.id} value={mm.id}><span className="flex items-center gap-1.5"><MemberAvatar member={mm} className="h-4 w-4 text-[8px]" />{mm.name || mm.email}</span></SelectItem>)}
-                </SelectContent>
-              </Select>
-            ) : t.assignee && <span>→ {principalLabel(t.assignee, members)}</span>}
-            {t.labels?.map((l) => <Badge key={l} variant="outline" className="px-1 py-0 text-[10px] font-normal">{l}</Badge>)}
-            {t.createdAt && pending && <span title={new Date(t.createdAt).toLocaleString()}>filed {timeAgo(t.createdAt)} ago</span>}
-          </div>
         </div>
         {pending ? (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy} onClick={() => onDecide('accept', [t.id])}><Check className="mr-1 h-3 w-3" />Accept</Button>
-            {toAgent && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy} title={`Accept and dispatch it to ${pick!.slice('agent:'.length)} now`} onClick={() => onDecide('accept', [t.id], { run: true })}><Play className="mr-1 h-3 w-3" />Accept &amp; run</Button>}
-            <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-muted-foreground" disabled={busy} onClick={() => onDecide('dismiss', [t.id])}>Dismiss</Button>
-          </div>
+          <div className="ml-auto"><ProposalButtons t={t} busy={busy} onDecide={(action, run) => onDecide(action, [t.id], run ? { run: true } : undefined)} /></div>
         ) : (
-          <span className="shrink-0 text-[11px] text-muted-foreground">{proposalOutcome(t.status)}</span>
+          <span className="shrink-0 text-[11px] text-muted-foreground">{t.status === 'todo' && willSchedule(t) ? `starts ${startDay(t.startAt!)}` : proposalOutcome(t.status)}</span>
         )}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+        {t.priority !== undefined && <span className="inline-flex items-center gap-1"><PriorityPips p={t.priority} />{PRIORITY_LABEL[t.priority]}</span>}
+        {due && <span className={`inline-flex items-center gap-0.5 rounded px-1 ${due.tone}`}><Clock className="h-3 w-3" />{due.label}</span>}
+        {pending ? (
+          <Select value={pick || 'none'} onValueChange={(v) => { const next = !v || v === 'none' ? null : v; if (next !== (t.assignee ?? null)) onDecide('assign', [t.id], { assignee: next }) }}>
+            <SelectTrigger size="sm" className="h-6 max-w-52 gap-1 border-dashed px-1.5 text-[11px]" disabled={busy} aria-label="Assignee" title={suggested ? 'Suggested by the agent — accepting assigns it, or pick someone else first' : 'Who will work it once you accept'}>
+              <SelectValue>{(v) => '→ ' + (!v || v === 'none' ? 'Unassigned' : principalLabel(v as string, members)) + (suggested && v === pick ? ' (suggested)' : '')}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">Unassigned</SelectItem>
+              {runnable.map((a) => <SelectItem key={a.id} value={`agent:${a.id}`}><span className="flex items-center gap-1.5"><AgentIcon icon={a.icon} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />{a.id}</span></SelectItem>)}
+              {members.map((mm) => <SelectItem key={mm.id} value={mm.id}><span className="flex items-center gap-1.5"><MemberAvatar member={mm} className="h-4 w-4 text-[8px]" />{mm.name || mm.email}</span></SelectItem>)}
+            </SelectContent>
+          </Select>
+        ) : t.assignee && <span>→ {principalLabel(t.assignee, members)}</span>}
+        {pending && toAgent && (
+          <label className="inline-flex items-center gap-1" title="The day the agent starts it by itself. Leave empty to start it yourself.">
+            Start on
+            <Input type="date" value={toDateInput(t.startAt)} min={firstStartDay()} disabled={busy} className="h-6 w-32 border-dashed px-1.5 text-[11px] md:text-[11px]" onChange={(e) => { const at = morningOf(e.target.value); if (at === null || at > Date.now()) onDecide('start', [t.id], { starts: { [t.id]: at } }) }} />
+          </label>
+        )}
+        {t.labels?.map((l) => <Badge key={l} variant="outline" className="px-1 py-0 text-[10px] font-normal">{l}</Badge>)}
       </div>
       {pending && (t.body ? (
         <div className="mt-1.5">
-          <div className={`whitespace-pre-line break-words text-muted-foreground ${expanded ? '' : 'line-clamp-2'}`}><InlineLinks text={t.body} /></div>
+          <div className={`whitespace-pre-line break-words text-muted-foreground ${expanded ? '' : 'line-clamp-2'}`}><InlineLinks text={expanded ? t.body : t.body.replace(/\*\*/g, '').replace(/\s*\n\s*/g, ' ')} /></div>
           {expanded && t.criteria && <div className="mt-1 break-words text-muted-foreground"><span className="text-violet-700">done when:</span> {t.criteria}</div>}
           {long && <button type="button" className="mt-0.5 text-[11px] text-violet-700 hover:underline" onClick={() => setExpanded((v) => !v)}>{expanded ? 'Show less' : 'Show more'}</button>}
         </div>
@@ -7475,13 +7507,20 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
   if (m.type === 'task.proposed') {
     const tasks = (m.args as { tasks?: ProposedTaskRow[] } | undefined)?.tasks ?? []
     const pending = tasks.filter((t) => t.status === 'proposed')
-    const decide = async (action: 'accept' | 'dismiss' | 'assign', ids?: string[], extra?: { assignee?: string | null; run?: boolean }) => {
+    const agentPending = pending.filter((t) => (t.assignee ?? t.suggestedAssignee)?.startsWith('agent:'))
+    const dated = pending.filter(willSchedule).length
+    // Agents that plan dated work often fill in only `due`. One click turns those days into start days.
+    const fromDue = Object.fromEntries(agentPending.filter((t) => !t.startAt && t.dueAt)
+      .map((t) => [t.id, morningOf(toDateInput(t.dueAt))!] as const).filter(([, at]) => at > Date.now()))
+    const nFromDue = Object.keys(fromDue).length
+    const decide = async (action: ProposalAction, ids?: string[], extra?: ProposalExtra) => {
       setBusy(true); setHint('')
       const r = await api.decideTaskProposals({ ...(ids ? { ids } : { messageId: m.id }), action, ...extra })
       setBusy(false)
       if (r.error) setHint('⚠ ' + r.error)
       else if (extra?.run && r.dispatched?.some((d) => d.sessionId)) setHint('accepted — a session is running it')
-      else if (action === 'assign' && r.reassigned?.length) setHint(extra?.assignee ? 'reassigned — Accept or Accept & run to put it on the board' : 'pick cleared')
+      else if (action === 'assign' && r.reassigned?.length) setHint(extra?.assignee ? 'reassigned — still waiting for your decision' : 'pick cleared')
+      else if (r.scheduled?.length) setHint(`${r.scheduled.length} scheduled — each starts by itself on its date`)
     }
     return (
       <div className="rounded-lg border border-violet-300 bg-violet-50/40 px-3 py-2.5">
@@ -7492,22 +7531,25 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
               <Badge variant="outline" className="shrink-0 border-violet-300 px-1.5 py-0 text-[10px] font-normal text-violet-700">{tasks.length === 1 ? 'proposed a task' : `proposed ${tasks.length} tasks`}</Badge>
             </MsgHeading>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              Not on the board until you accept — nobody works them in the meantime.
+              {agentPending.length
+                ? <>Nothing starts until you decide. <b className="font-medium">Schedule</b> starts a task by itself on its date, <b className="font-medium">Run now</b> starts it right away, <b className="font-medium">Add to board</b> keeps it until someone runs it.</>
+                : 'Not on the board until you accept — nobody works them in the meantime.'}
               {' '}<a href={navHref('sessions', 'aos-' + m.sessionId)} onClick={(e) => { e.preventDefault(); open() }} className="text-violet-700 no-underline hover:underline">View the run</a>
             </p>
+            {(pending.length > 1 || nFromDue > 0 || hint) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {pending.length > 1 && <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={dated && dated < pending.length ? `${dated} start on their dates; ${pending.length - dated} go on the board` : undefined} onClick={() => decide('accept')}>{dated === pending.length ? `Schedule all ${dated}` : dated ? `Schedule ${dated}, add ${pending.length - dated} to board` : `Add all ${pending.length} to board`}</Button>}
+                {nFromDue > 0 && <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} title="Sets the start dates below. Nothing is accepted yet." onClick={() => decide('start', Object.keys(fromDue), { starts: fromDue })}><CalendarClock className="mr-1 h-3.5 w-3.5" />{nFromDue === 1 ? 'Start it on its due date' : `Start ${nFromDue} on their due dates`}</Button>}
+                {pending.length > 1 && <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} onClick={() => decide('dismiss')}>Dismiss all</Button>}
+                {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
+              </div>
+            )}
             <ul className="mt-1.5 space-y-1.5">
               {tasks.map((t) => <ProposedTaskItem key={t.id} t={t} members={members} agents={agents} busy={busy} onDecide={decide} />)}
             </ul>
           </div>
           {time}
         </div>
-        {(pending.length > 1 || hint) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-6">
-            {pending.length > 1 && <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} onClick={() => decide('accept')}>Accept all {pending.length}</Button>}
-            {pending.length > 1 && <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} onClick={() => decide('dismiss')}>Dismiss all</Button>}
-            {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
-          </div>
-        )}
       </div>
     )
   }
@@ -10712,6 +10754,7 @@ type GoalTab = 'tasks' | 'bets' | 'description' | 'activity' | 'chat'
 function shortRunBlock(run: TaskRunState): string {
   switch (run.code) {
     case 'deps': return 'waiting'
+    case 'scheduled': return 'scheduled'
     case 'unassigned': return 'unassigned'
     case 'unknown-agent': return 'agent missing'
     case 'attempts': return `gave up · ${run.attempts} tries`
@@ -12636,6 +12679,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   const [assignee, setAssignee] = useState('') // '' = unassigned, else 'agent:<id>' or member id
   const [priority, setPriority] = useState(2)
   const [autoDispatch, setAutoDispatch] = useState(false)
+  const [start, setStart] = useState('')
   const [mode, setMode] = useState<'headless' | 'interactive'>('headless')
   const [due, setDue] = useState('')
   const [goalId, setGoalId] = useState('') // '' = no goal
@@ -12824,6 +12868,11 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   const filterActive = mine || fAssignee || fLabel || fPriority !== '' || fGoal || fOverdue || fLive || fStatus !== 'open' || fUnassigned || fAuthor !== '' || fRoot
   const clearFilters = () => { setMine(false); setFAssignee(''); setFLabel(''); setFPriority(''); setFGoal(''); setFOverdue(false); setFLive(false); setFStatus('open'); setFUnassigned(false); setFAuthor(''); setFRoot(false) }
 
+  /** "Starts Mon 29 Dec" while the date is ahead — the difference between a scheduled task and a forgotten one. */
+  const startChip = (t: Task) => (t.startAt && t.startAt > now && (t.status === 'todo' || t.status === 'proposed')
+    ? <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-500/10 px-1 text-[10px] text-sky-700" title={t.autoDispatch ? 'Starts by itself on this date' : 'Not before this date'}><CalendarClock className="h-2.5 w-2.5" />Starts {startDay(t.startAt)}</span>
+    : null)
+
   /** One task as a list row — shared by the List view and My work. `depth` indents chain mode. */
   const listRow = (t: Task, depth = 0) => {
     const dm = dueMeta(t.dueAt, t.status)
@@ -12847,6 +12896,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
           )}
           {t.goalId && goalChip(t.goalId, 'hidden shrink-0 sm:inline-flex')}
           {prCounts[t.id] && <span className="shrink-0"><TaskPrChip s={prCounts[t.id]} /></span>}
+          {startChip(t)}
           {unmetCount(t) > 0 && <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] text-amber-600" title="Waiting on unfinished blockers">⏳ {unmetCount(t)}</span>}
           {live && <span className={`inline-flex shrink-0 items-center gap-1 font-mono text-[10px] ${statusTone(live)}`}><SessionStatus s={live} iconClass="h-3 w-3" />{statusLabel(live)} · {fmtElapsed(now - live.createdAt)}</span>}
           {t.labels.map((l) => <Badge key={l} variant="outline" className="hidden shrink-0 px-1 py-0 text-[10px] md:inline-flex">{l}</Badge>)}
@@ -12966,10 +13016,10 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
 
   const create = async () => {
     setHint('')
-    const req: AddTaskReq = { title, body: body || undefined, assignee: assignee || undefined, priority, mode, autoDispatch: autoDispatch && assignee.startsWith('agent:'), dueAt: fromDateInput(due) ?? undefined, goalId: goalId || undefined, criteria: criteria.trim() || undefined, dependsOn: newDeps.length ? newDeps : undefined }
+    const req: AddTaskReq = { title, body: body || undefined, assignee: assignee || undefined, priority, mode, autoDispatch: autoDispatch && assignee.startsWith('agent:'), startAt: morningOf(start) ?? undefined, dueAt: fromDateInput(due) ?? undefined, goalId: goalId || undefined, criteria: criteria.trim() || undefined, dependsOn: newDeps.length ? newDeps : undefined }
     const r = await api.addTask(req)
     if (r.error) return setHint('⚠ ' + r.error)
-    setTitle(''); setBody(''); setAssignee(''); setAutoDispatch(false); setPriority(2); setMode('headless'); setDue(''); setGoalId(''); setCriteria(''); setNewDeps([]); setShowNew(false)
+    setTitle(''); setBody(''); setAssignee(''); setAutoDispatch(false); setPriority(2); setMode('headless'); setStart(''); setDue(''); setGoalId(''); setCriteria(''); setNewDeps([]); setShowNew(false)
     await load()
     // Land IN the task you just filed. Creating one used to drop you back on the board with the new card
     // somewhere in it — on a busy board you then had to hunt for your own task to add detail or dispatch
@@ -12984,19 +13034,12 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
     const r = await api.decideTaskProposals({ ids: [id], action, ...(run ? { run: true } : {}) })
     if (r.error) setHint('⚠ ' + r.error)
     else if (run && r.dispatched?.some((d) => d.sessionId)) setHint('Accepted — a session is running it')
+    else if (r.scheduled?.length) setHint('Scheduled — it starts by itself on its date')
     await load(); setBusy(false)
   }
-  /** Accept / Accept & run / Dismiss for one proposal — Accept & run only when an AGENT would work it. */
   const proposalActions = (t: Task) => {
     if (!(isAdmin || t.owner === me.id)) return <span className="shrink-0 text-[11px] text-muted-foreground">awaiting its owner</span>
-    const pick = t.assignee ?? t.suggestedAssignee ?? ''
-    return (
-      <span className="flex shrink-0 gap-1">
-        <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy} onClick={(e) => { e.stopPropagation(); decideProposal(t.id, 'accept') }}><Check className="mr-1 h-3 w-3" />Accept</Button>
-        {pick.startsWith('agent:') && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={busy} title={`Accept and dispatch it to ${pick.slice('agent:'.length)} now`} onClick={(e) => { e.stopPropagation(); decideProposal(t.id, 'accept', true) }}><Play className="mr-1 h-3 w-3" />Accept &amp; run</Button>}
-        <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-muted-foreground" disabled={busy} onClick={(e) => { e.stopPropagation(); decideProposal(t.id, 'dismiss') }}>Dismiss</Button>
-      </span>
-    )
+    return <ProposalButtons t={t} busy={busy} onDecide={(action, run) => decideProposal(t.id, action, run)} />
   }
   const restore = async (id: string) => { setBusy(true); const r = await api.restoreTask(id); if (r.error) alert(r.error); await load(); setBusy(false) }
   const patch = async (id: string, b: Parameters<typeof api.patchTask>[1]) => { setBusy(true); const r = await api.patchTask(id, b); if (r.error) alert(r.error); await load(); if (b.goalId !== undefined || b.betId !== undefined || b.status || b.assignee) await loadGoals(); setBusy(false) }
@@ -13097,7 +13140,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
           )}
           {filedByChip(t)}
           {parentChip(t)}
-          {t.autoDispatch && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">auto</Badge>}
+          {startChip(t) ?? (t.autoDispatch && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">auto</Badge>)}
           {/* What a blocked task waits on, as its delegate declared it. The column header says "Needs you",
               which is only true for `human` — this says which of the three it actually is, and `human` is
               also the one that routed the alert to the owner instead of waking the delegating agent. */}
@@ -13269,11 +13312,20 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
               </div>
             )}
           </Field>
-          <Field label="Due date">
-            <Input type="date" value={toDateInput(detail.task.dueAt)} onChange={(e) => patch(detail.task.id, { dueAt: fromDateInput(e.target.value) })} className="h-8" />
+          <Field label="Start on">
+            <Input type="date" value={toDateInput(detail.task.startAt)} min={firstStartDay()} onChange={(e) => { const at = morningOf(e.target.value); if (at === null || at > Date.now()) patch(detail.task.id, { startAt: at }) }} className="h-8" />
+            {!!detail.task.startAt && detail.task.startAt > now && detail.task.status !== 'done' && detail.task.status !== 'cancelled' && (
+              <div className="mt-1 text-[11px] text-muted-foreground">
+                {(detail.task.assignee ?? '').startsWith('agent:') && detail.task.autoDispatch ? `${nameOf(detail.task.assignee!)} starts it by itself that morning.`
+                  : detail.task.status === 'proposed' ? 'Accept it to schedule it.' : 'Assign an agent to have it start by itself.'}
+              </div>
+            )}
           </Field>
         </div>
         <div className={fieldGrid}>
+          <Field label="Due date">
+            <Input type="date" value={toDateInput(detail.task.dueAt)} onChange={(e) => patch(detail.task.id, { dueAt: fromDateInput(e.target.value) })} className="h-8" />
+          </Field>
           <Field label="Goal">
             <Select value={detail.task.goalId || 'none'} onValueChange={(v) => patch(detail.task.id, { goalId: !v || v === 'none' ? null : v })}>
               <SelectTrigger className="h-8 w-full min-w-0"><SelectValue>{(v) => !v || v === 'none' ? '— none —' : goalTitle(v as string)}</SelectValue></SelectTrigger>
@@ -13710,7 +13762,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
           <CardContent className="space-y-3 p-4">
             <Field label="Title"><Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Fix null-deref in billing.ts" /></Field>
             <Field label="Details"><Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={3} placeholder="Context, acceptance criteria — enough for whoever works it." /></Field>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               <Field label="Assign to">
                 <Select value={assignee || 'none'} onValueChange={(v) => setAssignee(!v || v === 'none' ? '' : v)}>
                   <SelectTrigger><SelectValue>{(v) => !v || v === 'none' ? 'Unassigned' : nameOf(v as string)}</SelectValue></SelectTrigger>
@@ -13728,6 +13780,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
                 </Select>
               </Field>
               <Field label="Due date"><Input type="date" value={due} onChange={(e) => setDue(e.target.value)} className="h-9" /></Field>
+              <Field label="Start on"><Input type="date" value={start} min={firstStartDay()} onChange={(e) => setStart(e.target.value)} className="h-9" title="An agent starts it by itself on this day" /></Field>
               <Field label="Auto-dispatch">
                 <label className={`flex h-9 items-center gap-2 text-sm ${assignee.startsWith('agent:') ? '' : 'opacity-40'}`}>
                   <input type="checkbox" checked={autoDispatch} disabled={!assignee.startsWith('agent:')} onChange={(e) => setAutoDispatch(e.target.checked)} />

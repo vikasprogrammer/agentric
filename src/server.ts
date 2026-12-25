@@ -2321,8 +2321,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // Measured on the globex fleet over 7 days: 104 such tasks, 70 of them dispatched within 2 minutes
     // of being filed, $1,330 of sessions that rebuilt a context their own caller was still holding.
     //
-    // There is no defer here to preserve: `dueAt` is a soft deadline that dispatchable() never reads, so
-    // a self-assigned auto-dispatch task always runs ~now. Deferring a run of yourself is what the
+    // There is no defer here to preserve: `dueAt` is a soft deadline that dispatchable() never reads, and
+    // `startAt` defers other agents' work, not your own. Deferring a run of yourself is what the
     // `schedule` tool is for, and a board item to pick up later is just autoDispatch:false.
     //
     // Refused at CREATE rather than at dispatch so the agent learns inside the turn that still has the
@@ -2439,6 +2439,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         callerAgent: pokeOnDone ? `agent:${agent}` : undefined,
         callerClaudeId: pokeOnDone ? tm.sessionClaudeId(session) : undefined,
         pokeOnDone: pokeOnDone || undefined,
+        startAt: typeof b.startAt === 'number' && Number.isFinite(b.startAt) ? b.startAt : undefined,
         dueAt: typeof b.dueAt === 'number' && Number.isFinite(b.dueAt) ? b.dueAt : undefined,
         createdBy: `agent:${agent}`,
         status: proposed ? 'proposed' : undefined,
@@ -2505,7 +2506,11 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!agent) return sendJson(res, 404, { error: 'unknown session' });
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     const task = os.tasks.claim(String(b.id || ''), agent, session);
-    if (!task) return sendJson(res, 200, { ok: false, error: 'task not found, already claimed, or closed' });
+    if (!task) {
+      const t = os.tasks.get(String(b.id || ''));
+      if (t?.status === 'todo' && t.startAt && t.startAt > Date.now()) return sendJson(res, 200, { ok: false, error: `this task does not start before ${new Date(t.startAt).toISOString()}` });
+      return sendJson(res, 200, { ok: false, error: 'task not found, already claimed, or closed' });
+    }
     os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'task.claimed', data: { id: task.id } });
     return sendJson(res, 200, { ok: true, task });
   }
@@ -2556,6 +2561,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       betId: b.betId === null ? null : (typeof b.betId === 'string' && b.betId ? b.betId : undefined),
       criteria: b.criteria === null ? null : (typeof b.criteria === 'string' ? b.criteria : undefined),
       dependsOn: Array.isArray(b.dependsOn) ? b.dependsOn.map(String) : undefined,
+      startAt: b.startAt === null ? null : (typeof b.startAt === 'number' && Number.isFinite(b.startAt) ? b.startAt : undefined),
       dueAt: b.dueAt === null ? null : (typeof b.dueAt === 'number' && Number.isFinite(b.dueAt) ? b.dueAt : undefined),
       // What a `blocked` task waits on — decides whether the delegating agent is woken or only the owner
       // is carded. Validated against the vocabulary here; the store clears it when the task leaves blocked.
@@ -2581,6 +2587,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     const t = os.tasks.get(String(b.id || ''));
     if (!t) return sendJson(res, 200, { ok: false, error: 'task not found' });
+    // Nothing to wait for yet: blocking a live session until a start date days away only burns its timeout.
+    if (t.status === 'todo' && t.startAt && t.startAt > Date.now()) return sendJson(res, 200, { ok: false, error: `it is scheduled to start ${new Date(t.startAt).toISOString()} — don't wait on it, read it later with task_get` });
     const terminal = t.status === 'done' || t.status === 'cancelled';
     if (!terminal && t.status !== 'blocked' && (t.assignee || '').startsWith('agent:') && !(t.lastSessionId && tm.reachable(t.lastSessionId))) {
       autos.dispatchTask(t.id, { guard: true, by: `wait:${agent}` });
@@ -5340,10 +5348,17 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   if (method === 'POST' && p === '/api/tasks/proposals/decide') {
     const b = await readBody(req);
     const action = String(b.action || '');
-    if (action !== 'accept' && action !== 'dismiss' && action !== 'assign') return sendJson(res, 400, { error: 'action must be accept, dismiss or assign' });
+    if (action !== 'accept' && action !== 'dismiss' && action !== 'assign' && action !== 'start') return sendJson(res, 400, { error: 'action must be accept, dismiss, assign or start' });
+    // `start` sets when each task should begin ({ id: epoch ms | null }), and like `assign` decides nothing:
+    // the task stays proposed until it is accepted, which is what schedules it.
+    const starts = action === 'start' && b.starts && typeof b.starts === 'object' ? b.starts as Record<string, unknown> : {};
+    if (action === 'start') {
+      const bad = Object.values(starts).some((v) => v !== null && !(typeof v === 'number' && Number.isFinite(v) && v > Date.now()));
+      if (bad || !Object.keys(starts).length) return sendJson(res, 400, { error: 'pick a start date in the future' });
+    }
     const ids: string[] = typeof b.messageId === 'string' && b.messageId
       ? (tm.taskProposalCardTasks(b.messageId) ?? [])
-      : Array.isArray(b.ids) ? b.ids.map(String) : [];
+      : action === 'start' ? Object.keys(starts) : Array.isArray(b.ids) ? b.ids.map(String) : [];
     if (!ids.length) return sendJson(res, 400, { error: 'no tasks named' });
     // The reviewer can re-point a proposal at the right person/agent from the card itself. `assign` ONLY
     // re-points: the task stays proposed and the card stays up, so the reviewer can still Accept or
@@ -5361,12 +5376,20 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const run = action === 'accept' && b.run === true;
     const decided: string[] = [];
     const reassigned: string[] = [];
+    const scheduled: string[] = [];
     const dispatched: Array<{ id: string; sessionId?: string; error?: string }> = [];
     let denied = 0;
     for (const id of ids) {
       const t = os.tasks.get(id);
       if (!t || t.status !== 'proposed') continue;
       if (!mayDecideProposal(me, t)) { denied++; continue; }
+      if (action === 'start') {
+        if (!(id in starts)) continue;
+        os.tasks.update(id, { startAt: starts[id] as number | null, by: me.id });
+        os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'task.proposal.start_set', data: { id, startAt: starts[id] } });
+        reassigned.push(id);
+        continue; // still proposed — not a decision
+      }
       if (hasAssignee && (t.assignee ?? null) !== assignee) {
         os.tasks.update(id, { assignee, by: me.id });
         os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'task.proposal.reassigned', data: { id, from: t.assignee ?? null, to: assignee } });
@@ -5377,9 +5400,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       const agentId = target.startsWith('agent:') ? target.slice('agent:'.length) : '';
       if (run && !agentId) { dispatched.push({ id, error: 'assign an agent to run it' }); continue; }
       if (run && !os.team.canRun(me, agentId)) { dispatched.push({ id, error: `you are not assigned to run "${agentId}"` }); continue; }
-      if (!os.tasks.decideProposal(id, action === 'accept', me.id)) continue;
+      // Accepting agent work with a start date ahead is the go-ahead to run it then — so it needs the same
+      // right to run that agent as running it now does.
+      const schedule = action === 'accept' && !run && !!agentId && !!now?.startAt && now.startAt > Date.now();
+      if (schedule && !os.team.canRun(me, agentId)) { dispatched.push({ id, error: `you are not assigned to run "${agentId}" — clear the start date to add it to the board instead` }); continue; }
+      if (!os.tasks.decideProposal(id, action === 'accept', me.id, { schedule })) continue;
       decided.push(id);
-      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: action === 'accept' ? 'task.proposal.accepted' : 'task.proposal.dismissed', data: { id, title: t.title, by: t.createdBy, ...(run ? { run: true } : {}) } });
+      if (schedule) scheduled.push(id);
+      os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: action === 'accept' ? 'task.proposal.accepted' : 'task.proposal.dismissed', data: { id, title: t.title, by: t.createdBy, ...(run ? { run: true } : {}), ...(schedule ? { startAt: now!.startAt } : {}) } });
       if (run) {
         const r = autos.dispatchTask(id, { guard: false, by: me.email }); // explicit human action, like the board's Run
         dispatched.push(r.ok ? { id, sessionId: r.sessionId } : { id, error: r.reason });
@@ -5387,12 +5415,16 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     }
     if (!decided.length && !reassigned.length && denied) return sendJson(res, 403, { error: 'only the person this run acted for, or an owner/admin, can decide these proposals' });
     const failed = dispatched.find((d) => d.error);
-    return sendJson(res, 200, { ok: true, decided, ...(action === 'assign' ? { reassigned } : {}), denied, ...(run ? { dispatched } : {}), ...(failed ? { error: failed.error } : {}) });
+    return sendJson(res, 200, { ok: true, decided, ...(action === 'assign' || action === 'start' ? { reassigned } : {}), ...(scheduled.length ? { scheduled } : {}), denied, ...(run ? { dispatched } : {}), ...(failed ? { error: failed.error } : {}) });
   }
   if (method === 'POST' && p === '/api/tasks') {
     const b = await readBody(req);
     const title = String(b.title || '').trim();
     if (!title) return sendJson(res, 400, { error: 'title is required' });
+    // An agent task with a start date ahead IS a scheduled run — see the PATCH route.
+    const startAt = typeof b.startAt === 'number' && Number.isFinite(b.startAt) ? b.startAt : undefined;
+    const startAgent = startAt && startAt > Date.now() && typeof b.assignee === 'string' && b.assignee.startsWith('agent:') ? b.assignee.slice('agent:'.length) : '';
+    if (startAgent && !os.team.canRun(me, startAgent)) return sendJson(res, 403, { error: `you are not assigned to run "${startAgent}"` });
     try {
       const task = os.tasks.create({
         tenant: os.tenant, title, body: b.body !== undefined ? String(b.body) : '',
@@ -5405,11 +5437,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         labels: Array.isArray(b.labels) ? b.labels.map(String) : undefined,
         parentId: typeof b.parentId === 'string' ? b.parentId : undefined,
         mode: b.mode === 'interactive' ? 'interactive' : 'headless',
-        autoDispatch: b.autoDispatch === true,
+        autoDispatch: b.autoDispatch === true || !!startAgent,
         goalId: typeof b.goalId === 'string' && b.goalId ? b.goalId : undefined,
         betId: typeof b.betId === 'string' && b.betId ? b.betId : undefined,
         criteria: typeof b.criteria === 'string' && b.criteria ? b.criteria : undefined,
         dependsOn: Array.isArray(b.dependsOn) ? b.dependsOn.map(String) : undefined,
+        startAt,
         dueAt: typeof b.dueAt === 'number' && Number.isFinite(b.dueAt) ? b.dueAt : undefined,
         createdBy: me.id,
       });
@@ -5437,6 +5470,17 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (cur && cur.status === 'proposed' && status !== 'proposed' && !mayDecideProposal(me, cur)) {
       return sendJson(res, 403, { error: 'only the person this run acted for, or an owner/admin, can accept or dismiss this proposal' });
     }
+    // For a person, "an agent has it" + "it starts on a date" means the agent starts it on that date. So any
+    // edit that completes the pair (the date, the assignee, or accepting a proposal that has both) schedules it.
+    const accepting = prior?.status === 'proposed' && status !== undefined && status !== 'proposed' && status !== 'cancelled';
+    const open = !!prior && (accepting || prior.status === 'todo' || prior.status === 'blocked') && status !== 'cancelled' && status !== 'done';
+    const nextStart = b.startAt === null ? undefined : typeof b.startAt === 'number' ? b.startAt : prior?.startAt;
+    const nextWho = b.assignee === null ? '' : typeof b.assignee === 'string' ? b.assignee : prior?.assignee ?? (accepting ? prior?.suggestedAssignee : undefined) ?? '';
+    const schedules = open && !!nextStart && nextStart > Date.now() && nextWho.startsWith('agent:')
+      && (accepting || b.startAt !== undefined || b.assignee !== undefined);
+    if (schedules && !os.team.canRun(me, nextWho.slice('agent:'.length))) {
+      return sendJson(res, 403, { error: `you are not assigned to run "${nextWho.slice('agent:'.length)}", so you can't schedule it` });
+    }
     const task = os.tasks.update(taskId[1], {
       title: typeof b.title === 'string' ? b.title : undefined,
       body: typeof b.body === 'string' ? b.body : undefined,
@@ -5449,6 +5493,8 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       betId: b.betId === null ? null : (typeof b.betId === 'string' && b.betId ? b.betId : undefined),
       criteria: b.criteria === null ? null : (typeof b.criteria === 'string' ? b.criteria : undefined),
       dependsOn: Array.isArray(b.dependsOn) ? b.dependsOn.map(String) : undefined,
+      startAt: b.startAt === null ? null : (typeof b.startAt === 'number' && Number.isFinite(b.startAt) ? b.startAt : undefined),
+      autoDispatch: schedules ? true : undefined,
       dueAt: b.dueAt === null ? null : (typeof b.dueAt === 'number' && Number.isFinite(b.dueAt) ? b.dueAt : undefined),
       note: typeof b.note === 'string' ? b.note : undefined,
       by: me.id,
