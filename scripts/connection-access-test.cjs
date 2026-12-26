@@ -7,7 +7,7 @@ const ts = require('typescript');
 const src = fs.readFileSync(path.resolve(__dirname, '../web/src/lib/connection-access.ts'), 'utf8');
 const mod = { exports: {} };
 new Function('module', 'exports', ts.transpileModule(src, { compilerOptions: { module: 'commonjs', target: 'es2022' } }).outputText)(mod, mod.exports);
-const { appName, buildConnections, groupByAudience, audienceLabel, ownerLabel, matchesSearch } = mod.exports;
+const { appName, buildConnections, groupByAudience, audienceLabel, ownerLabel, matchesSearch, accountPhrase, audienceWarning } = mod.exports;
 
 const test = (name, fn) => { fn(); console.log(`  ✓ ${name}`); };
 const alex = { id: 'm1', email: 'alex@example.com', name: 'Alex', role: 'owner' };
@@ -61,6 +61,23 @@ test('a teammate’s private server and proposed hosts are not listed', () => {
 test('two accounts of one app stay distinguishable', () => {
   const items = build({ conns: conns({ mine: [app('a'), app('b', { name: 'gmail_red-owl' })] }) });
   assert.deepStrictEqual(items.map((i) => i.kind), ['App via Composio · blue-fox', 'App via Composio · red-owl']);
+});
+test('opening someone’s claimed account to everyone is confirmed, and names the account', () => {
+  const i = one(build({ conns: conns({ company: [app('c', { claimedBy: 'Sam', claimedByMember: 'm2', account: sam.email })] }) }), 'c');
+  assert.match(audienceWarning(i, true), /act as Sam \(sam@example\.com\)/);
+  assert.strictEqual(audienceWarning(one(build({ connectors: [server('s', { ownerMemberId: 'm1' })] }), 's'), true), '');
+});
+test('taking back a teammate’s share warns that it leaves the page; your own does not', () => {
+  const items = build({
+    conns: conns({ mine: [app('m', { shared: true })], teamShared: [{ id: 't', toolkit: 'gmail', status: 'ACTIVE', name: '', ownerEmail: sam.email, ownerMemberId: 'm2' }] }),
+    connectors: [server('s', { ownerMemberId: 'm2', shared: true })], hosts: [host('h', { scope: 'personal', ownerMemberId: 'm2', shared: true })],
+  });
+  for (const id of ['t', 's', 'h']) assert.match(audienceWarning(one(items, id), false), /Only Sam can share it again/);
+  assert.strictEqual(audienceWarning(one(items, 'm'), false), '');
+});
+test('an unclaimed company app says which account agents act as; a host says nothing', () => {
+  assert.strictEqual(accountPhrase(one(build({ conns: conns({ company: [app('c', { account: sam.email })] }) }), 'c')), sam.email);
+  assert.strictEqual(accountPhrase(one(build({ hosts: [host('h')] }), 'h')), '');
 });
 test('app names read as names, and search ignores case', () => {
   assert.strictEqual(appName('google_search_console'), 'Google Search Console');

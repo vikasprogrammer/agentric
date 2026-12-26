@@ -27,7 +27,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import {
-  audienceLabel, buildConnections, groupByAudience, matchesSearch, ownerLabel, type Audience, type ConnectionItem,
+  accountPhrase, audienceLabel, audienceWarning, buildConnections, groupByAudience, matchesSearch, ownerLabel, type Audience, type ConnectionItem,
 } from '@/lib/connection-access'
 import {
   api, type Member, type CatalogEntry, type Connector, type ConnectorScope, type AddConnectorReq,
@@ -377,16 +377,14 @@ function AudienceControl({ item, busy, onChange }: {
 }) {
   if (!item.canChangeAudience) return <FixedAudience audience={item.audience} />
   const isEveryone = item.audience.kind === 'everyone'
-  const actsAs = item.owner.kind === 'company' ? 'the company' : item.owner.kind === 'you' ? 'you' : item.owner.name
+  const actsAs = accountPhrase(item)
   const target = item.narrowsTo
   const options = [
     {
       everyone: true,
       icon: <Users />,
       label: 'Everyone',
-      help: item.source.type === 'company-app'
-        ? 'Every agent, automations included.'
-        : `Every agent, automations included.${item.source.type === 'host' ? '' : ` They act as ${actsAs}.`}`,
+      help: `Every agent, automations included.${actsAs ? ` They act as ${actsAs}.` : ''}`,
     },
     {
       everyone: false,
@@ -1082,7 +1080,7 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
     if (r.redirectUrl) window.open(r.redirectUrl, '_blank', 'noopener')
   }
 
-  // The inverse of "Share with team": a company connection that is really one person's own account —
+  // The inverse of sharing: a company connection that is really one person's own account —
   // somebody completed the hosted OAuth while signed in to it — is handed back to them. Composio cannot
   // move an account between shelves, so it stays where it is and the launcher mints it out of every
   // other run's session.
@@ -1135,6 +1133,8 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
 
   const changeAudience = (item: ConnectionItem, everyone: boolean) => {
     const { source } = item
+    const warning = audienceWarning(item, everyone)
+    if (warning && !window.confirm(warning)) return
     if (source.type === 'connector') return share(item.id, everyone)
     if (source.type === 'host') return shareHost(item.id, everyone)
     if (source.type === 'company-app') return claimComposio(item.id, !everyone, item.title, source.app.account)

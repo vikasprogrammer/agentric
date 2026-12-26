@@ -198,6 +198,27 @@ export function ownerLabel(o: AccountOwner): string {
   return o.kind === 'company' ? 'Company' : o.kind === 'you' ? 'Your account' : `${o.name}’s account`
 }
 
+/** Who an agent using this acts as, or '' where that isn't a person or account (a host, an org server). */
+export function accountPhrase(item: ConnectionItem): string {
+  if (item.source.type === 'host') return ''
+  if (item.owner.kind === 'company') return item.source.type === 'company-app' ? item.source.app.account ?? '' : ''
+  return item.owner.kind === 'you' ? 'you' : item.owner.name
+}
+
+/** What to confirm before a change the menu makes look smaller than it is. '' = nothing to add. */
+export function audienceWarning(item: ConnectionItem, everyone: boolean): string {
+  const { source, owner } = item
+  // Releasing a claim opens one person's own account to the whole fleet.
+  if (everyone && source.type === 'company-app' && owner.kind !== 'company') {
+    return `Let every agent use ${item.title}?\n\nThey act as ${accountPhrase(item)}${source.app.account ? ` (${source.app.account})` : ''} on that account.`
+  }
+  // A teammate's unshared connection isn't listed here, so the row leaves the page and can't be put back from it.
+  if (!everyone && source.type !== 'company-app' && owner.kind === 'member') {
+    return `Limit ${item.title} to ${owner.name}?\n\nEvery other agent loses it, and it leaves this page. Only ${owner.name} can share it again.`
+  }
+  return ''
+}
+
 export function matchesSearch(query: string, ...texts: string[]): boolean {
   const q = query.trim().toLowerCase()
   return !q || texts.some((t) => t.toLowerCase().includes(q))
