@@ -5,20 +5,19 @@
  *   1. Add an integration — a searchable tile gallery over native MCP templates (the catalog:
  *      Resend, custom local/remote, …) AND Composio's ~1000 hosted apps. Picking a native template
  *      opens <AddConnectorDialog>; picking a Composio app kicks off its hosted OAuth.
- *   2. Connected — one unified, filterable list (All / Company / Mine) of everything already wired:
- *      MCP connector rows, company Composio apps, the native Slack/Discord bots, and each member's
- *      own personal apps + servers.
+ *   2. Connected — everything already wired, listed once and grouped by who can use it (Everyone /
+ *      Only you / Only <teammate>). The rules live in lib/connection-access.ts.
  *
  * Every tool call an agent makes here still passes the gateway gate — this page only decides what
  * tools exist and who they belong to. Extracted into its own file to keep App.tsx from growing.
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Plug, Globe, Plus, Trash2, X, Search, Building2, User as UserIcon, ExternalLink, Server, SquareTerminal, Database, Pencil } from 'lucide-react'
+import { Plug, Globe, Plus, Trash2, X, Search, Users, User as UserIcon, ExternalLink, Server, SquareTerminal, Database, Pencil, MoreHorizontal, ChevronDown, Check, Power, RefreshCw, Eraser } from 'lucide-react'
 import type { IconType } from 'react-icons'
 import {
   SiGmail, SiGithub, SiGoogledrive, SiDiscord, SiTelegram, SiResend, SiHetzner, SiNotion, SiLinear,
   SiJira, SiHubspot, SiGooglesheets, SiGooglecalendar, SiGooglecloud, SiStripe, SiAsana,
-  SiTrello, SiZendesk, SiClickup, SiAirtable, SiGoogle,
+  SiTrello, SiZendesk, SiClickup, SiAirtable, SiGoogle, SiGoogleanalytics, SiGooglesearchconsole,
 } from 'react-icons/si'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -26,6 +25,10 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import {
+  audienceLabel, buildConnections, groupByAudience, matchesSearch, ownerLabel, type Audience, type ConnectionItem,
+} from '@/lib/connection-access'
 import {
   api, type Member, type CatalogEntry, type Connector, type ConnectorScope, type AddConnectorReq,
   type IntegrationsOverview, type ConnectionsResp, type GithubMe, type ConnectionRequest,
@@ -57,6 +60,8 @@ const BRAND: Record<string, { Icon: IconType; color: string }> = {
   clickup: { Icon: SiClickup, color: '#7B68EE' },
   airtable: { Icon: SiAirtable, color: '#18BFFF' },
   google: { Icon: SiGoogle, color: '#4285F4' },
+  googleanalytics: { Icon: SiGoogleanalytics, color: '#E37400' },
+  googlesearchconsole: { Icon: SiGooglesearchconsole, color: '#458CF5' },
 }
 
 /** Normalise a connector type / Composio toolkit slug to a BRAND key (folding common aliases). */
@@ -64,7 +69,7 @@ function brandKey(name: string): string {
   const k = (name || '').toLowerCase().replace(/[^a-z0-9]/g, '')
   const alias: Record<string, string> = {
     slackbot: 'slack', gdrive: 'googledrive', googledocs: 'googledrive', drive: 'googledrive',
-    gcloud: 'googlecloud', gcp: 'googlecloud', googlesheet: 'googlesheets', gcal: 'googlecalendar',
+    gcloud: 'googlecloud', gcp: 'googlecloud', googlesheet: 'googlesheets', gcal: 'googlecalendar', clickupmcp: 'clickup',
   }
   return alias[k] ?? k
 }
@@ -241,8 +246,8 @@ function AddIntegration({ me, catalog, keySet, onPickTemplate, onConnected, onCl
             value={scope}
             onChange={setScope}
             options={[
-              { value: 'company', label: 'Company · team', disabled: !isAdmin },
-              { value: 'personal', label: 'Just me' },
+              { value: 'company', label: 'Everyone', disabled: !isAdmin },
+              { value: 'personal', label: 'Only you' },
             ]}
           />
           {onClose && (
@@ -304,205 +309,118 @@ function AddIntegration({ me, catalog, keySet, onPickTemplate, onConnected, onCl
   )
 }
 
-// ── connected: the unified list ─────────────────────────────────────────────────────────
-/** One presentational row — a brand tile, a title + badges, a subtitle, and right-aligned actions. */
-function Row({ name, title, subtitle, badges, right }: {
-  name: string; title: string; subtitle?: string; badges?: ReactNode; right?: ReactNode
-}) {
-  return (
-    <div className="flex items-center gap-3 rounded-lg border p-3">
-      <BrandIcon name={name} box={36} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium capitalize">{title}</span>
-          {badges}
-        </div>
-        {subtitle && <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{subtitle}</div>}
-      </div>
-      {right && <div className="flex shrink-0 items-center gap-2">{right}</div>}
-    </div>
-  )
-}
-
+// ── connected: grouped by who can use it ────────────────────────────────────────────────
 function statusBadge(text: string, tone: 'ok' | 'warn' | 'muted' = 'muted') {
   const cls = tone === 'ok' ? 'text-emerald-600' : tone === 'warn' ? 'text-amber-600' : ''
   return <Badge variant="outline" className={`px-1.5 py-0 text-[10px] ${cls}`}>{text}</Badge>
 }
 
-/** A single MCP connector row (native catalog server or custom), with its governed actions. */
-function ConnectorRow({ c, me, busy, onToggle, onRemove, onShare }: {
-  c: Connector; me: Member | null; busy: string
-  onToggle: (id: string, enabled: boolean) => void
-  onRemove: (id: string) => void
-  onShare: (id: string, shared: boolean) => void
+interface RowAction { label: string; icon: ReactNode; onClick: () => void; destructive?: boolean }
+
+/** One line of a group: what it is, whose account it uses, who can use it, and a `⋯` menu. */
+function ConnectionRow({ brand, title, badges, kind, owner, detail, hint, access, actions = [], busy, notice }: {
+  brand: string; title: string; badges?: ReactNode; kind: string
+  owner: string; detail: ReactNode; hint?: string
+  access: ReactNode; actions?: RowAction[]; busy?: boolean; notice?: ReactNode
 }) {
-  const isAdmin = isAdminRole(me)
-  const canManage = isAdmin || (c.scope === 'personal' && c.ownerMemberId === me?.id)
-  const canShare = c.scope === 'personal' && canManage
-  const detail = c.transport === 'stdio'
-    ? `${c.command} ${c.args.join(' ')}${c.envKeys.length ? ` · ${c.envKeys.join(', ')}` : ''}`
-    : `${c.transport} · ${c.url || 'per-user session'}${c.headerKeys.length ? ` · ${c.headerKeys.join(', ')}` : ''}`
   return (
-    <Row
-      name={c.type}
-      title={c.label}
-      subtitle={detail}
-      badges={
-        <>
-          {statusBadge(c.enabled ? 'enabled' : 'disabled', c.enabled ? 'ok' : 'muted')}
-          {c.scope === 'personal' && c.shared && statusBadge('shared with team', 'ok')}
-        </>
-      }
-      right={canManage ? (
-        <>
-          {canShare && (
-            <Button size="sm" variant="outline" disabled={busy === c.id} onClick={() => onShare(c.id, !c.shared)}>
-              {c.shared ? 'Unshare' : 'Share'}
-            </Button>
-          )}
-          <Button size="sm" variant="outline" disabled={busy === c.id} onClick={() => onToggle(c.id, !c.enabled)}>
-            {c.enabled ? 'Disable' : 'Enable'}
+    <div className="px-3.5 py-2.5">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_2rem] items-center gap-x-3 gap-y-1.5 @2xl:grid-cols-[minmax(0,1fr)_15rem_9.5rem_2rem]">
+        <div className="flex min-w-0 items-center gap-3">
+          <BrandIcon name={brand} box={34} />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-medium">{title}</span>
+              {badges}
+            </div>
+            <div className="truncate text-xs text-muted-foreground">{kind}</div>
+          </div>
+        </div>
+        <div className="order-last col-span-full min-w-0 pl-[46px] @2xl:order-none @2xl:col-span-1 @2xl:pl-0" title={hint}>
+          <div className="truncate text-sm">{owner}</div>
+          <div className="truncate text-xs text-muted-foreground">{detail}</div>
+        </div>
+        <div className="min-w-0">{access}</div>
+        {actions.length > 0 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={<Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground" disabled={busy} aria-label={`More actions for ${title}`}><MoreHorizontal className="h-4 w-4" /></Button>}
+            />
+            <DropdownMenuContent>
+              {actions.map((a) => (
+                <DropdownMenuItem key={a.label} variant={a.destructive ? 'destructive' : 'default'} onClick={a.onClick}>
+                  {a.icon} {a.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : <span />}
+      </div>
+      {notice}
+    </div>
+  )
+}
+
+const audienceIcon = (a: Audience) => a.kind === 'everyone' ? <Users className="h-3.5 w-3.5" /> : <UserIcon className="h-3.5 w-3.5" />
+
+function FixedAudience({ audience }: { audience: Audience }) {
+  return (
+    <span className="flex items-center gap-2 px-2.5 text-xs text-muted-foreground">
+      {audienceIcon(audience)} <span className="truncate">{audienceLabel(audience)}</span>
+    </span>
+  )
+}
+
+/** Everyone, or one person. Plain text where the viewer can't change it. */
+function AudienceControl({ item, busy, onChange }: {
+  item: ConnectionItem; busy: boolean; onChange: (everyone: boolean) => void
+}) {
+  if (!item.canChangeAudience) return <FixedAudience audience={item.audience} />
+  const isEveryone = item.audience.kind === 'everyone'
+  const actsAs = item.owner.kind === 'company' ? 'the company' : item.owner.kind === 'you' ? 'you' : item.owner.name
+  const target = item.narrowsTo
+  const options = [
+    {
+      everyone: true,
+      icon: <Users />,
+      label: 'Everyone',
+      help: item.source.type === 'company-app'
+        ? 'Every agent, automations included.'
+        : `Every agent, automations included.${item.source.type === 'host' ? '' : ` They act as ${actsAs}.`}`,
+    },
+    {
+      everyone: false,
+      icon: <UserIcon />,
+      label: target ? audienceLabel(target) : 'Only one person',
+      help: target
+        ? `Only runs acting as ${target.kind === 'member' ? target.name : 'you'}.`
+        : 'Only runs acting as the person whose account this is.',
+    },
+  ]
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button size="sm" variant="outline" className="w-full justify-start gap-2" disabled={busy} aria-label={`Who can use ${item.title}: ${audienceLabel(item.audience)}`}>
+            {audienceIcon(item.audience)}
+            <span className="truncate">{audienceLabel(item.audience)}</span>
+            <ChevronDown className="ml-auto h-3.5 w-3.5 text-muted-foreground" />
           </Button>
-          <Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" disabled={busy === c.id} onClick={() => onRemove(c.id)} title="remove">
-            <Trash2 className="h-4 w-4" />
-          </Button>
-        </>
-      ) : undefined}
-    />
-  )
-}
-
-/** A live Composio-connected app row (company or personal). Shows the connection's distinguishing
- *  handle/alias so multiple accounts of the same app (e.g. two Gmails) are told apart.
- *  `onShare` is passed for a row the viewer owns — the "available to the team / just me" toggle. */
-function ComposioRow({ app, canRemove, busy, onRemove, onShare, onReconnect, onClaim, sharedBy }: {
-  app: { id: string; toolkit: string; status: string; name?: string; account?: string; shared?: boolean; claimedBy?: string }
-  canRemove: boolean; busy: boolean; onRemove?: () => void
-  onShare?: (shared: boolean) => void
-  /** Offered on an EXPIRED row — re-runs the OAuth for this toolkit on this shelf. */
-  onReconnect?: () => void
-  /** COMPANY rows only — the inverse of onShare: hand a connection that is really one person's account
-   *  back to them, or give it back to the company. */
-  onClaim?: (claimed: boolean) => void
-  /** Set on a BORROWED row (a teammate shared it) — shown instead of the share control. */
-  sharedBy?: string
-}) {
-  // The auto handle is like `gmail_comma-hugh`; drop the redundant toolkit prefix for display. A
-  // user-set alias (which won't carry the prefix) is shown as-is.
-  const handle = app.name && app.name !== app.toolkit
-    ? app.name.replace(new RegExp(`^${app.toolkit}[_-]`, 'i'), '')
-    : ''
-  // The account is the thing people actually need and never had: a COMPANY connection is still some
-  // individual's login underneath, and that is who owns the documents an agent creates through it.
-  // Lead with it, and fall back to the opaque handle only while it is still unresolved.
-  const expired = app.status.toUpperCase() !== 'ACTIVE'
-  const detail = [app.account || handle, sharedBy ? `shared by ${sharedBy}` : '', app.claimedBy ? `only ${app.claimedBy}` : '', 'via Composio'].filter(Boolean).join(' · ')
-  return (
-    <Row
-      name={app.toolkit}
-      title={app.account ? `${app.toolkit} — acts as ${app.account}` : app.toolkit}
-      subtitle={detail}
-      badges={
-        <>
-          {statusBadge(app.status.toLowerCase(), expired ? 'warn' : 'ok')}
-          {app.shared && statusBadge('shared with team', 'ok')}
-          {app.claimedBy && statusBadge(`personal — ${app.claimedBy}`, 'warn')}
-        </>
-      }
-      right={(onShare || onClaim || onRemove || (expired && onReconnect)) ? (
-        <>
-          {expired && onReconnect && (
-            <Button size="sm" variant="outline" disabled={busy} onClick={onReconnect}
-              title="Re-run this app's OAuth — until you do, agents cannot use it">
-              Reconnect
-            </Button>
-          )}
-          {onClaim && !expired && (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => onClaim(!app.claimedBy)}
-              title={app.claimedBy
-                ? 'Give it back to the company — every agent can use it again'
-                : "This app is really one person's own account: keep it working for them, and stop every other agent acting through it"}>
-              {app.claimedBy ? 'Give back to company' : 'Make it personal'}
-            </Button>
-          )}
-          {onShare && !expired && (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => onShare(!app.shared)}
-              title={app.shared
-                ? 'Take it back: only sessions you start will load it'
-                : 'Let every agent use this app — they get only this connection, not the rest of your Composio account'}>
-              {app.shared ? 'Just me' : 'Share with team'}
-            </Button>
-          )}
-          {canRemove && onRemove && (
-            <Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" disabled={busy} onClick={onRemove} title="disconnect">
-              <X className="h-4 w-4" />
-            </Button>
-          )}
-        </>
-      ) : undefined}
-    />
-  )
-}
-
-/** A native chat-bot row (Slack / Discord) — status only; setup lives in Connections → Creds. */
-function NativeRow({ name, title, s, isAdmin }: {
-  name: string; title: string; s?: { configured: boolean; connected: boolean; botUserId: string }; isAdmin: boolean
-}) {
-  return (
-    <Row
-      name={name}
-      title={title}
-      subtitle="native"
-      badges={
-        s?.connected ? statusBadge(`connected${s.botUserId ? ` · ${s.botUserId}` : ''}`, 'ok')
-          : s?.configured ? statusBadge('configured · not connected', 'warn')
-            : statusBadge('not configured')
-      }
-      right={isAdmin
-        ? <a href="#/connectors/creds" className="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline hover:text-foreground">Creds <ExternalLink className="h-3 w-3" /></a>
-        : <span className="text-[11px] text-muted-foreground">managed by an admin</span>}
-    />
-  )
-}
-
-/** A single Host connection row — a governed reachable destination (SSH / internal HTTP / DB). Phase
- *  2a is display + manage only; the gate doesn't read these yet (Phase 2b). */
-function HostRow({ h, me, busy, onToggle, onRemove, onShare, onEdit }: {
-  h: Host; me: Member | null; busy: string
-  onToggle: (id: string, enabled: boolean) => void
-  onRemove: (id: string) => void
-  onShare: (id: string, shared: boolean) => void
-  onEdit: (h: Host) => void
-}) {
-  const isAdmin = isAdminRole(me)
-  const canManage = isAdmin || (h.scope === 'personal' && h.ownerMemberId === me?.id)
-  const canShare = h.scope === 'personal' && canManage
-  const proto = h.protocol === 'any' ? 'any' : h.protocol
-  const detail = `${proto} · ${h.match}${h.credential ? ` · ${h.credential}` : ''}`
-  const postureTone = h.posture === 'never' ? 'warn' : h.posture === 'allow' ? 'ok' : 'muted'
-  return (
-    <Row
-      name={h.protocol === 'any' ? 'host' : h.protocol}
-      title={h.name}
-      subtitle={detail}
-      badges={
-        <>
-          {statusBadge(h.enabled ? 'enabled' : 'disabled', h.enabled ? 'ok' : 'muted')}
-          {statusBadge(h.posture, postureTone)}
-          {h.scope === 'personal' && h.shared && statusBadge('shared with team', 'ok')}
-        </>
-      }
-      right={canManage ? (
-        <>
-          <Button size="icon" variant="ghost" className="h-8 w-8" disabled={busy === h.id} onClick={() => onEdit(h)} title="edit"><Pencil className="h-4 w-4" /></Button>
-          {canShare && (
-            <Button size="sm" variant="outline" disabled={busy === h.id} onClick={() => onShare(h.id, !h.shared)}>{h.shared ? 'Unshare' : 'Share'}</Button>
-          )}
-          <Button size="sm" variant="outline" disabled={busy === h.id} onClick={() => onToggle(h.id, !h.enabled)}>{h.enabled ? 'Disable' : 'Enable'}</Button>
-          <Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" disabled={busy === h.id} onClick={() => onRemove(h.id)} title="remove"><Trash2 className="h-4 w-4" /></Button>
-        </>
-      ) : undefined}
-    />
+        }
+      />
+      <DropdownMenuContent className="w-72">
+        {options.map((o) => (
+          <DropdownMenuItem key={o.label} className="items-start gap-2.5 py-2" onClick={() => { if (o.everyone !== isEveryone) onChange(o.everyone) }}>
+            <span className="mt-0.5">{o.icon}</span>
+            <span className="flex-1">
+              <span className="block font-medium">{o.label}</span>
+              <span className="block text-xs text-muted-foreground">{o.help}</span>
+            </span>
+            {o.everyone === isEveryone && <Check className="mt-0.5" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -542,9 +460,8 @@ function ProposedHostRow({ h, me, busy, onPublish, onDismiss }: {
   )
 }
 
-/** The viewer's own GitHub link — Connect/Disconnect their personal git identity (per-member run-as).
- *  Self-contained: fetches its own state so the Mine section can drop it in without threading props. */
-export function GithubMineCard() {
+/** The viewer's own GitHub link — Connect/Disconnect their personal git identity (per-member run-as). */
+function useGithubIdentity() {
   const [st, setSt] = useState<GithubMe | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -573,6 +490,34 @@ export function GithubMineCard() {
     setBusy(false)
     load()
   }
+  return { st, busy, err, connect, disconnect }
+}
+
+/** What still stops GitHub from working for this member, if anything. */
+function GithubNotices({ st, err }: { st: GithubMe | null; err: string }) {
+  return (
+    <>
+      {/* Authorized but NOT installed — the trap: looks connected, but the App can't touch any repo. */}
+      {st?.connected && st.install && !st.install.installed && (
+        <p className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-700 dark:text-amber-400">
+          ⚠ You’re authorized, but the App isn’t <strong>installed</strong> on any repositories yet — so pushes will still fail. Authorizing and installing are separate steps: an owner needs to{' '}
+          {st.installUrl
+            ? <a href={st.installUrl} target="_blank" rel="noreferrer" className="font-medium underline hover:no-underline">install the App ↗</a>
+            : <strong>install the App</strong>}{' '}
+          on your org’s repos{st.installUrl ? '' : ' (Connections → Creds → Install the App)'}. Until then, agents fall back to any configured token.
+        </p>
+      )}
+      {!st?.configured && !st?.connected && (
+        <p className="mt-2 text-[11px] text-muted-foreground">GitHub isn’t set up for this workspace yet — an owner/admin adds the App credentials in Connections → Creds.</p>
+      )}
+      {err && <p className="mt-2 text-[11px] text-destructive">{err}</p>}
+    </>
+  )
+}
+
+/** The profile page's version of the GitHub link. */
+export function GithubMineCard() {
+  const { st, busy, err, connect, disconnect } = useGithubIdentity()
   const Icon = BRAND.github.Icon
   return (
     <div className="rounded-lg border p-3">
@@ -594,153 +539,172 @@ export function GithubMineCard() {
           ? <Button size="sm" variant="ghost" onClick={disconnect} disabled={busy}>Disconnect</Button>
           : <Button size="sm" onClick={connect} disabled={busy || !st?.configured}>Connect GitHub</Button>}
       </div>
-      {/* Authorized but NOT installed — the trap: looks connected, but the App can't touch any repo. */}
-      {st?.connected && st.install && !st.install.installed && (
-        <p className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-700 dark:text-amber-400">
-          ⚠ You’re authorized, but the App isn’t <strong>installed</strong> on any repositories yet — so pushes will still fail. Authorizing and installing are separate steps: an owner needs to{' '}
-          {st.installUrl
-            ? <a href={st.installUrl} target="_blank" rel="noreferrer" className="font-medium underline hover:no-underline">install the App ↗</a>
-            : <strong>install the App</strong>}{' '}
-          on your org’s repos{st.installUrl ? '' : ' (Connections → Creds → Install the App)'}. Until then, agents fall back to any configured token.
-        </p>
-      )}
-      {!st?.configured && !st?.connected && (
-        <p className="mt-2 text-[11px] text-muted-foreground">GitHub isn’t set up for this workspace yet — an owner/admin adds the App credentials in Connections → Creds.</p>
-      )}
-      {err && <p className="mt-2 text-[11px] text-destructive">{err}</p>}
+      <GithubNotices st={st} err={err} />
     </div>
   )
 }
 
-function ConnectedList({ me, connectors, hosts, ov, conns, busy, onToggle, onRemove, onShare, onDisconnectComposio, onShareComposio, onClaimComposio, onReconnectComposio, onToggleHost, onRemoveHost, onShareHost, onEditHost, onPublishHost }: {
+/** The same link as a row of the "Only you" group. */
+function GithubRow() {
+  const { st, busy, err, connect, disconnect } = useGithubIdentity()
+  const repos = st?.install?.installed ? `, ${st.install.repos} repo${st.install.repos === 1 ? '' : 's'}` : ''
+  return (
+    <ConnectionRow
+      brand="github"
+      title="GitHub"
+      kind="Commits and PRs in your name"
+      owner={st?.connected ? 'Your account' : 'Not connected'}
+      detail={st?.connected ? `@${st.login}${repos}` : 'Agents commit as a shared bot'}
+      hint={st?.install?.accounts.join(', ')}
+      busy={busy}
+      access={st?.connected
+        ? <FixedAudience audience={{ kind: 'you' }} />
+        : <Button size="sm" onClick={connect} disabled={busy || !st?.configured}>Connect GitHub</Button>}
+      actions={st?.connected ? [{ label: 'Disconnect', icon: <Trash2 />, onClick: disconnect, destructive: true }] : []}
+      notice={<GithubNotices st={st} err={err} />}
+    />
+  )
+}
+
+interface ConnectionHandlers {
+  onAudience: (item: ConnectionItem, everyone: boolean) => void
+  onToggle: (item: ConnectionItem) => void
+  onRemove: (item: ConnectionItem) => void
+  onReconnect: (item: ConnectionItem) => void
+  onEditHost: (h: Host) => void
+}
+
+function ConnectionItemRow({ item, busy, onAudience, onToggle, onRemove, onReconnect, onEditHost }: {
+  item: ConnectionItem; busy: boolean
+} & ConnectionHandlers) {
+  const { source } = item
+  const isApp = source.type === 'company-app' || source.type === 'own-app' || source.type === 'borrowed-app'
+  const actions: RowAction[] = !item.canManage ? [] : [
+    ...(source.type === 'host' ? [{ label: 'Edit', icon: <Pencil />, onClick: () => onEditHost(source.host) }] : []),
+    ...(isApp ? [] : [{ label: item.disabled ? 'Enable' : 'Disable', icon: <Power />, onClick: () => onToggle(item) }]),
+    { label: isApp ? 'Disconnect' : 'Remove', icon: <Trash2 />, onClick: () => onRemove(item), destructive: true },
+  ]
+  return (
+    <ConnectionRow
+      brand={item.brand}
+      title={item.title}
+      kind={item.kind}
+      owner={ownerLabel(item.owner)}
+      detail={item.expired && item.canManage
+        ? <button type="button" disabled={busy} onClick={() => onReconnect(item)} className="font-medium text-amber-700 underline underline-offset-2 disabled:opacity-50 dark:text-amber-400">Reconnect</button>
+        : item.detail}
+      hint={item.hint}
+      busy={busy}
+      badges={
+        <>
+          {item.expired && statusBadge(isApp ? source.app.status.toLowerCase() : 'expired', 'warn')}
+          {item.disabled && statusBadge('disabled')}
+          {source.type === 'host' && statusBadge(source.host.posture, source.host.posture === 'never' ? 'warn' : source.host.posture === 'allow' ? 'ok' : 'muted')}
+        </>
+      }
+      access={<AudienceControl item={item} busy={busy} onChange={(everyone) => onAudience(item, everyone)} />}
+      actions={actions}
+    />
+  )
+}
+
+function GroupHeading({ title, sub }: { title: string; sub: string }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2">
+      <h2 className="text-sm font-semibold">{title}</h2>
+      <span className="text-xs text-muted-foreground">{sub}</span>
+    </div>
+  )
+}
+
+const audienceSub = (a: Audience) => a.kind === 'everyone'
+  ? 'Any agent can use these, automations included'
+  : `Used only in runs acting as ${a.kind === 'you' ? 'you' : a.name}`
+
+/** Slack / Discord / Telegram: how people reach agents, so they have no audience of their own. */
+function ChatChannels({ ov, isAdmin, query }: { ov: IntegrationsOverview | null; isAdmin: boolean; query: string }) {
+  const channels = [
+    { name: 'slack', title: 'Slack', s: ov?.slack },
+    { name: 'discord', title: 'Discord', s: ov?.discord },
+    { name: 'telegram', title: 'Telegram', s: ov?.telegram },
+  ].filter((c) => matchesSearch(query, c.title, 'chat channel'))
+  if (!channels.length) return null
+  return (
+    <section className="space-y-2">
+      <GroupHeading title="Chat channels" sub={isAdmin ? 'Where people talk to agents' : 'Where people talk to agents. An admin manages these'} />
+      <div className="grid gap-2 sm:grid-cols-3">
+        {channels.map(({ name, title, s }) => (
+          <div key={name} className="flex items-center gap-3 rounded-xl border px-3 py-2.5">
+            <BrandIcon name={name} box={34} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">{title}</div>
+              <div className={`truncate text-xs ${s?.connected ? 'text-emerald-600' : s?.configured ? 'text-amber-600' : 'text-muted-foreground'}`}>
+                {!s ? '…' : s.connected ? 'Connected' : s.configured ? 'Set up, not connected' : 'Not set up'}
+              </div>
+            </div>
+            {isAdmin && s && (
+              <a href="#/connectors/creds" className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground">
+                {s.configured ? 'Manage' : 'Set up'}
+              </a>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function ConnectedList({ me, items, proposedHosts, ov, conns, busy, query, onPublishHost, onDismissHost, ...handlers }: {
   me: Member | null
-  connectors: Connector[]
-  hosts: Host[]
+  items: ConnectionItem[]
+  proposedHosts: Host[]
   ov: IntegrationsOverview | null
   conns: ConnectionsResp | null
   busy: string
-  onToggle: (id: string, enabled: boolean) => void
-  onRemove: (id: string) => void
-  onShare: (id: string, shared: boolean) => void
-  onDisconnectComposio: (id: string, scope: 'company' | 'personal', label: string) => void
-  onShareComposio: (id: string, shared: boolean, label: string) => void
-  onClaimComposio: (id: string, claimed: boolean, label: string, account?: string) => void
-  onReconnectComposio: (toolkit: string, scope: 'company' | 'personal') => void
-  onToggleHost: (id: string, enabled: boolean) => void
-  onRemoveHost: (id: string) => void
-  onShareHost: (id: string, shared: boolean) => void
-  onEditHost: (h: Host) => void
+  query: string
   onPublishHost: (id: string) => void
-}) {
+  onDismissHost: (id: string) => void
+} & ConnectionHandlers) {
   const isAdmin = isAdminRole(me)
-  const [filter, setFilter] = useState<'all' | 'company' | 'mine'>('all')
-
-  // Company = org connectors + shared personal ones + company Composio apps + native bots. Company
-  // apps come from /api/connections (carries each connection's distinguishing name), not the overview.
-  const orgConnectors = connectors.filter((c) => c.scope === 'org' || (c.scope === 'personal' && c.shared))
-  const companyApps = conns?.company ?? []
-  // Apps a teammate marked available to the team. They still live under that person's Composio
-  // entity — the launcher lends only the shared connection, pinned, into everyone else's sessions.
-  const sharedApps = (conns?.teamShared ?? []).filter((a) => a.ownerEmail !== conns?.me)
-  const orgHosts = hosts.filter((h) => !h.proposed && (h.scope === 'org' || (h.scope === 'personal' && h.shared)))
-  // Mine = the viewer's own personal connectors + their own Composio apps + their own hosts.
-  const myConnectors = connectors.filter((c) => c.scope === 'personal' && c.ownerMemberId === me?.id)
-  const myApps = conns?.mine ?? []
-  const myHosts = hosts.filter((h) => !h.proposed && h.scope === 'personal' && h.ownerMemberId === me?.id)
-  // Agent-proposed hosts awaiting review (admin-only action).
-  const proposedHosts = isAdmin ? hosts.filter((h) => h.proposed) : []
-
-  const companyCount = orgConnectors.length + companyApps.length + sharedApps.length + orgHosts.length + 2 // +2 for the native bot rows
-  const mineCount = myConnectors.length + myApps.length + myHosts.length
-  const showCompany = filter === 'all' || filter === 'company'
-  const showMine = filter === 'all' || filter === 'mine'
-
-  const cardProps = { me, busy, onToggle, onRemove, onShare }
-  const hostProps = { me, busy, onToggle: onToggleHost, onRemove: onRemoveHost, onShare: onShareHost, onEdit: onEditHost }
+  const found = items.filter((i) => matchesSearch(query, i.title, i.kind, i.detail, ownerLabel(i.owner)))
+  const showGithub = matchesSearch(query, 'GitHub', 'Commits and PRs in your name')
+  const searching = !!query.trim()
+  const groups = groupByAudience(found).filter((g) => !searching || g.items.length > 0 || (g.audience.kind === 'you' && showGithub))
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-medium">Connected</div>
-        <Segmented
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: 'all', label: 'All' },
-            { value: 'company', label: `Company · ${companyCount}` },
-            { value: 'mine', label: `Mine · ${mineCount}` },
-          ]}
-        />
-      </div>
-
-      {proposedHosts.length > 0 && (
+    <div className="space-y-6">
+      {isAdmin && proposedHosts.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-violet-600 dark:text-violet-400">
             <Server className="h-3.5 w-3.5" /> Proposed by agents — review + publish to grant access
           </div>
-          {proposedHosts.map((h) => <ProposedHostRow key={h.id} h={h} me={me} busy={busy} onPublish={onPublishHost} onDismiss={onRemoveHost} />)}
+          {proposedHosts.map((h) => <ProposedHostRow key={h.id} h={h} me={me} busy={busy} onPublish={onPublishHost} onDismiss={onDismissHost} />)}
         </div>
       )}
 
-      {showCompany && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-            <Building2 className="h-3.5 w-3.5" /> Company — shared by every agent{isAdmin ? '' : ' · read-only'}
-          </div>
-          <NativeRow name="slack" title="Slack" s={ov?.slack} isAdmin={isAdmin} />
-          <NativeRow name="discord" title="Discord" s={ov?.discord} isAdmin={isAdmin} />
-          <NativeRow name="telegram" title="Telegram" s={ov?.telegram ? { configured: ov.telegram.configured, connected: ov.telegram.connected, botUserId: ov.telegram.username ? `@${ov.telegram.username}` : '' } : undefined} isAdmin={isAdmin} />
-          {companyApps.map((a) => (
-            <ComposioRow key={a.id} app={a} canRemove={isAdmin} busy={busy === a.id}
-              onRemove={() => onDisconnectComposio(a.id, 'company', a.toolkit)}
-              onClaim={isAdmin ? (claimed) => onClaimComposio(a.id, claimed, a.toolkit, a.account) : undefined}
-              onReconnect={isAdmin ? () => onReconnectComposio(a.toolkit, 'company') : undefined} />
-          ))}
-          {sharedApps.map((a) => (
-            <ComposioRow
-              key={a.id}
-              app={a}
-              canRemove={false}
-              busy={busy === a.id}
-              sharedBy={a.ownerEmail}
-              // An admin can revoke a share for governance; the owner does it from their own Mine row.
-              onShare={isAdmin ? () => onShareComposio(a.id, false, a.toolkit) : undefined}
-            />
-          ))}
-          {orgConnectors.map((c) => <ConnectorRow key={c.id} c={c} {...cardProps} />)}
-          {orgHosts.map((h) => <HostRow key={h.id} h={h} {...hostProps} />)}
-        </div>
-      )}
-
-      {showMine && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-            <UserIcon className="h-3.5 w-3.5" /> Mine — only load in sessions you start
-            {conns?.me && <code className="rounded bg-muted px-1.5 py-0.5 text-[10px]" title="your Composio user_id">{conns.me}</code>}
-          </div>
-          <GithubMineCard />
-          {!conns?.keySet && myConnectors.length === 0 && (
+      {groups.map(({ audience, items: rows }) => (
+        <section key={audienceLabel(audience)} className="space-y-2">
+          <GroupHeading title={audienceLabel(audience)} sub={audienceSub(audience)} />
+          {(rows.length > 0 || audience.kind === 'you') && (
+            <div className="@container divide-y rounded-xl border">
+              {audience.kind === 'you' && showGithub && <GithubRow />}
+              {rows.map((item) => <ConnectionItemRow key={item.id} item={item} busy={busy === item.id} {...handlers} />)}
+            </div>
+          )}
+          {audience.kind === 'everyone' && rows.length === 0 && conns && (
+            <p className="text-xs text-muted-foreground">Nothing is available to every agent yet.</p>
+          )}
+          {audience.kind === 'you' && conns && !conns.keySet && !searching && (
             <p className="text-xs text-muted-foreground">Connecting your own apps needs a company Composio key (an admin sets it in Connections → Creds).</p>
           )}
-          {conns?.keySet && myApps.length === 0 && myConnectors.length === 0 && (
-            <p className="text-xs text-muted-foreground">You haven’t connected any personal apps or servers yet.</p>
-          )}
-          {myApps.map((a) => (
-            <ComposioRow
-              key={a.id}
-              app={a}
-              canRemove
-              busy={busy === a.id}
-              onRemove={() => onDisconnectComposio(a.id, 'personal', a.toolkit)}
-              onShare={(shared) => onShareComposio(a.id, shared, a.toolkit)}
-              onReconnect={() => onReconnectComposio(a.toolkit, 'personal')}
-            />
-          ))}
-          {myConnectors.map((c) => <ConnectorRow key={c.id} c={c} {...cardProps} />)}
-          {myHosts.map((h) => <HostRow key={h.id} h={h} {...hostProps} />)}
-        </div>
+        </section>
+      ))}
+
+      {searching && groups.length === 0 && !matchesSearch(query, 'Slack', 'Discord', 'Telegram', 'chat channel') && (
+        <p className="text-sm text-muted-foreground">No connections match “{query.trim()}”.</p>
       )}
-    </section>
+      <ChatChannels ov={ov} isAdmin={isAdmin} query={query} />
+    </div>
   )
 }
 
@@ -813,7 +777,7 @@ function AddConnectorDialog({ me, template, scope, onClose, onAdded }: { me: Mem
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <BrandIcon name={template.type} box={24} /> Add {template.label}
-            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">{chosenScope === 'personal' ? 'personal · only you' : 'company · whole team'}</Badge>
+            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">{chosenScope === 'personal' ? 'Only you' : 'Everyone'}</Badge>
           </DialogTitle>
         </DialogHeader>
 
@@ -825,11 +789,11 @@ function AddConnectorDialog({ me, template, scope, onClose, onAdded }: { me: Mem
           </Field>
 
           {scopeToggle && (
-            <Field label="Scope" help={chosenScope === 'personal' ? 'Only loads in sessions you start, acting as you.' : 'Shared by every agent in the workspace.'}>
+            <Field label="Who can use it" help={chosenScope === 'personal' ? 'Only runs acting as you.' : 'Every agent, automations included.'}>
               <Segmented
                 value={chosenScope}
                 onChange={setChosenScope}
-                options={[{ value: 'org', label: 'Company · whole team' }, { value: 'personal', label: 'Personal · only me' }]}
+                options={[{ value: 'org', label: 'Everyone' }, { value: 'personal', label: 'Only you' }]}
               />
             </Field>
           )}
@@ -929,7 +893,7 @@ function AddHostDialog({ me, host, scope, onClose, onSaved }: {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <BrandIcon name={protocol === 'any' ? 'host' : protocol} box={24} /> {editing ? 'Edit host' : 'Add a host'}
-            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">{chosenScope === 'personal' ? 'personal · only you' : 'company · whole team'}</Badge>
+            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">{chosenScope === 'personal' ? 'Only you' : 'Everyone'}</Badge>
           </DialogTitle>
         </DialogHeader>
 
@@ -958,8 +922,8 @@ function AddHostDialog({ me, host, scope, onClose, onSaved }: {
           </Field>
 
           {isAdmin && !editing && (
-            <Field label="Scope" help={chosenScope === 'personal' ? 'Only loads in sessions you start.' : 'Available to every agent in the workspace.'}>
-              <Segmented value={chosenScope} onChange={setChosenScope} options={[{ value: 'org', label: 'Company · whole team' }, { value: 'personal', label: 'Personal · only me' }]} />
+            <Field label="Who can use it" help={chosenScope === 'personal' ? 'Only runs acting as you.' : 'Every agent, automations included.'}>
+              <Segmented value={chosenScope} onChange={setChosenScope} options={[{ value: 'org', label: 'Everyone' }, { value: 'personal', label: 'Only you' }]} />
             </Field>
           )}
         </div>
@@ -1050,6 +1014,8 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
   const [showAdd, setShowAdd] = useState(false)
   // A host being added (null host + a default scope) or edited (the host).
   const [hostForm, setHostForm] = useState<{ host: Host | null; scope: ConnectorScope } | null>(null)
+  const [members, setMembers] = useState<Member[]>([])
+  const [query, setQuery] = useState('')
   const [busy, setBusy] = useState('')
 
   const loadConnectors = () =>
@@ -1060,7 +1026,8 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
   const loadHosts = () => api.hosts().then((d) => setHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {})
   const loadOverview = () => api.integrationsOverview().then(setOv).catch(() => {})
   const loadConnections = () => api.connections().then(setConns).catch(() => {})
-  const reloadAll = () => { loadConnectors(); loadHosts(); loadOverview(); loadConnections() }
+  const loadMembers = () => api.team().then((r) => setMembers(Array.isArray(r?.members) ? r.members : [])).catch(() => {})
+  const reloadAll = () => { loadConnectors(); loadHosts(); loadOverview(); loadConnections(); loadMembers() }
   useEffect(() => { reloadAll() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const withBusy = async (id: string, fn: () => Promise<unknown>) => {
@@ -1107,8 +1074,8 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
 
   // Reconnect an EXPIRED app: the same hosted OAuth as a first connection, on the same shelf. Composio
   // keeps the dead row until it is pruned, so the new one appears alongside it until then.
-  const reconnectComposio = async (toolkit: string, scope: 'company' | 'personal') => {
-    setBusy(toolkit)
+  const reconnectComposio = async (id: string, toolkit: string, scope: 'company' | 'personal') => {
+    setBusy(id)
     const r = await api.connectApp({ toolkit, scope })
     setBusy('')
     if (r.error) return window.alert('Could not reconnect: ' + r.error)
@@ -1121,7 +1088,7 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
   // other run's session.
   const claimComposio = async (id: string, claimed: boolean, label: string, account?: string) => {
     if (claimed && !window.confirm(
-      `Make ${label}${account ? ` (${account})` : ''} personal?\n\nIt stays on the company shelf — Composio can't move a connection — but from the next session only its owner's runs can act through it. Every other agent loses it.`,
+      `Limit ${label}${account ? ` (${account})` : ''} to the person whose account it is?\n\nFrom the next session only runs acting as them can use it. Every other agent loses it.`,
     )) return
     setBusy(id)
     let r = await api.claimConnection({ id, claimed })
@@ -1164,29 +1131,49 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
   }
 
   const keySet = !!(ov?.composio.keySet || conns?.keySet)
+  const items = buildConnections({ me, connectors, hosts, conns, members })
+
+  const changeAudience = (item: ConnectionItem, everyone: boolean) => {
+    const { source } = item
+    if (source.type === 'connector') return share(item.id, everyone)
+    if (source.type === 'host') return shareHost(item.id, everyone)
+    if (source.type === 'company-app') return claimComposio(item.id, !everyone, item.title, source.app.account)
+    return shareComposio(item.id, everyone, item.title)
+  }
+  const toggleItem = (item: ConnectionItem) => item.source.type === 'host' ? toggleHost(item.id, item.disabled) : toggle(item.id, item.disabled)
+  const removeItem = (item: ConnectionItem) => {
+    const { source } = item
+    if (source.type === 'connector') return remove(item.id)
+    if (source.type === 'host') return removeHost(item.id)
+    return disconnectComposio(item.id, source.type === 'company-app' ? 'company' : 'personal', item.title)
+  }
+  const reconnectItem = (item: ConnectionItem) =>
+    reconnectComposio(item.id, item.brand, item.source.type === 'company-app' ? 'company' : 'personal')
 
   return (
     <div className="max-w-4xl space-y-6">
-      <p className="text-sm text-muted-foreground">
-        <b>Connections</b> are what your claude-code agents can reach — tool <b>integrations</b> (MCP servers &amp; apps)
-        and <b>hosts</b> (SSH boxes, internal services, databases). <b>Company</b> connections are shared by every
-        agent; <b>your</b> connections only load in sessions you start. The keys that power them live under the
-        <b> Creds</b> tab. Every call still passes the gate, so risky actions land in the Inbox for approval.
-      </p>
-
       {!showAdd && (
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-48 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search connections" aria-label="Search connections" className="pl-8" />
+          </div>
           {keySet && (
-            <Button variant="ghost" disabled={checking} onClick={refreshAccounts}
-              title="Ask Composio whose account is behind each connection, and which have expired">
-              {checking ? 'Checking…' : 'Check accounts'}
-            </Button>
-          )}
-          {keySet && isAdminRole(me) && (
-            <Button variant="ghost" disabled={checking} onClick={pruneExpired}
-              title="Remove expired connections that have already been reconnected. Anything expired with no replacement is kept.">
-              Clear replaced
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={<Button size="icon" variant="outline" disabled={checking} aria-label="Maintenance"><MoreHorizontal className="h-4 w-4" /></Button>}
+              />
+              <DropdownMenuContent className="w-64">
+                <DropdownMenuItem onClick={refreshAccounts} title="Ask Composio whose account is behind each connection, and which have expired">
+                  <RefreshCw /> Check accounts
+                </DropdownMenuItem>
+                {isAdminRole(me) && (
+                  <DropdownMenuItem onClick={pruneExpired} title="Remove expired connections that have already been reconnected. Anything expired with no replacement is kept.">
+                    <Eraser /> Clear replaced connections
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
           <Button variant="outline" onClick={() => setHostForm({ host: null, scope: isAdminRole(me) ? 'org' : 'personal' })}><Server className="mr-1 h-4 w-4" />Add a host</Button>
           <Button onClick={() => setShowAdd(true)}><Plus className="mr-1 h-4 w-4" />Add an integration</Button>
@@ -1207,23 +1194,19 @@ export function ConnectorsPage({ me }: { me: Member | null }) {
 
       <ConnectedList
         me={me}
-        connectors={connectors}
-        hosts={hosts}
+        items={items}
+        proposedHosts={hosts.filter((h) => h.proposed)}
         ov={ov}
         conns={conns}
         busy={busy}
-        onToggle={toggle}
-        onRemove={remove}
-        onShare={share}
-        onDisconnectComposio={disconnectComposio}
-        onShareComposio={shareComposio}
-        onClaimComposio={claimComposio}
-        onReconnectComposio={reconnectComposio}
-        onToggleHost={toggleHost}
-        onRemoveHost={removeHost}
-        onPublishHost={publishHost}
-        onShareHost={shareHost}
+        query={showAdd ? '' : query}
+        onAudience={changeAudience}
+        onToggle={toggleItem}
+        onRemove={removeItem}
+        onReconnect={reconnectItem}
         onEditHost={(h) => setHostForm({ host: h, scope: h.scope })}
+        onPublishHost={publishHost}
+        onDismissHost={removeHost}
       />
 
       {adding && (
