@@ -1,20 +1,17 @@
-// Overview: the company on one page. What needs me, are we going to hit the main goal, what is getting worse, is
-// the company healthy, and what are we trying. Every number comes from the Goals and Bets planes, and the server
-// decides how each one is moving (src/state/trend.ts); this file only puts it in words. The page itself stores
-// only which goal is the main one and which goal stands for each area. An area with no goal stays visible,
-// because that gap is the point.
+// Overview: the company on one page. What needs me, are we going to hit the main goal, and what moves it: the goals
+// directly under it, worst first, each with its running bets. Every number comes from the Goals and Bets planes, and
+// the server decides how each one is moving (src/state/trend.ts); this file only puts it in words. The page itself
+// stores only which goal is the main one.
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { ArrowRight, Plus, Trash2 } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { api, type Bet, type BetGap, type Goal, type GoalMetric, type GoalMetricStatus, type GoalForecast, type GoalReading, type GoalTrend, type OverviewArea, type OverviewConfig, type OverviewData, type OverviewSuggestion } from '@/lib/api'
+import { api, type Bet, type BetGap, type Goal, type GoalMetric, type GoalMetricStatus, type GoalForecast, type GoalReading, type GoalTrend, type OverviewData } from '@/lib/api'
 
 const DAY = 86_400_000
 const LIVE_BET = new Set<Bet['state']>(['waiting', 'running', 'judging'])
-const MAX_AREAS = 8
 const NEEDS_SHOWN = 3
 
 const fmt = (v: number, m: GoalMetric, digits = v % 1 ? 2 : 0) => {
@@ -138,137 +135,88 @@ function MainGoal({ goal, st, readings, fc }: { goal: Goal; st?: GoalMetricStatu
   )
 }
 
-function AreaCard({ area, goal, st, trend, live, onPick, suggestion, onAnswer }: { area: OverviewArea; goal?: Goal; st?: GoalMetricStatus; trend?: GoalTrend; live: number; onPick: () => void; suggestion?: { s: OverviewSuggestion; goal: Goal }; onAnswer: (use: boolean) => Promise<string | undefined> }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  if (!goal && suggestion) {
-    const g = suggestion.goal, draft = g.status === 'draft'
-    const answer = async (use: boolean) => { setBusy(true); setError(''); setError((await onAnswer(use)) ?? ''); setBusy(false) }
-    return (
-      <div className="flex flex-col rounded-xl border border-dashed p-4">
-        <h3 className="text-sm font-semibold">{area.name}</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">{suggestion.s.by} suggests</p>
-        <a href={`#/goals/${g.id}`} className="mt-2 text-sm font-medium hover:underline">{g.title}</a>
-        {suggestion.s.why && <p className="mt-1 line-clamp-3 text-xs text-muted-foreground" title={suggestion.s.why}>{suggestion.s.why}</p>}
-        {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
-        <div className="mt-auto flex flex-wrap gap-2 pt-3">
-          <Button size="sm" disabled={busy} onClick={() => void answer(true)}>{draft ? 'Make active and use' : 'Use this goal'}</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void answer(false)}>No thanks</Button>
-        </div>
-      </div>
-    )
-  }
-  if (!goal) {
-    return (
-      <div className="flex flex-col rounded-xl border border-dashed p-4">
-        <h3 className="text-sm font-semibold">{area.name}</h3>
-        <p className="mt-2 text-sm text-muted-foreground">No goal chosen.</p>
-        <button type="button" onClick={onPick} aria-label={`Choose a goal for ${area.name}`} className="mt-auto self-start pt-3 text-sm font-medium text-primary hover:underline">Choose a goal</button>
-      </div>
-    )
-  }
-  const m = goal.metric
-  const s = goal.status !== 'active' ? { text: `Goal is ${goal.status}`, tone: WARN } : !m ? { text: 'No number set, so nobody can say if it works', tone: WARN } : standing(st, trend)
+type BoardBet = Bet & { tasks?: { total: number; done: number } }
+
+function BetRows({ bets, metric: m }: { bets: BoardBet[]; metric?: GoalMetric }) {
   return (
-    <a href={`#/goals/${goal.id}`} className="flex flex-col rounded-xl border bg-card p-4 text-left hover:border-foreground/30">
-      <h3 className="text-sm font-semibold">{area.name}</h3>
-      <p className="mt-0.5 text-xs text-muted-foreground">{m?.name ?? goal.title}</p>
-      {m && st?.latest && (
-        <p className="mt-3 text-2xl font-semibold tabular-nums tracking-tight">{fmt(st.latest.value, m)}
-          {m.target !== undefined && <span className="text-sm font-normal text-muted-foreground"> of {fmt(m.target, m)}</span>}
-        </p>
-      )}
-      <p className={`mt-1 text-xs font-medium ${s.tone}`}>{s.text}</p>
-      {m && <p className="mt-1 text-xs text-muted-foreground">{moves(trend, m)}</p>}
-      <p className="mt-auto pt-3 text-xs text-muted-foreground">{live ? plural(live, 'running bet') : 'No bets running'}{m && m.target === undefined ? ', no target set' : ''}</p>
-    </a>
+    <ul className="divide-y border-t">
+      {bets.map((b) => (
+        <li key={b.id} className="flex flex-col gap-0.5 px-4 py-2 text-sm sm:flex-row sm:items-baseline sm:gap-4">
+          <span className="min-w-0 flex-1">{b.title}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{[
+            m && b.expectedLift !== undefined && `about ${diff(b.expectedLift, m)}`,
+            b.tasks?.total ? `${b.tasks.done} of ${plural(b.tasks.total, 'task')} done` : 'no tasks',
+            b.state === 'judging' ? 'result in, being decided' : b.state === 'waiting' ? 'not started' : b.judgeAt ? `judged ${date(b.judgeAt)}` : 'running',
+          ].filter(Boolean).join(' · ')}</span>
+        </li>
+      ))}
+    </ul>
   )
 }
 
-/** Running bets under the number they are meant to move, with their combined promise against what is missing. */
-function BetGroup({ goal, st, trend, bets, gap }: { goal?: Goal; st?: GoalMetricStatus; trend?: GoalTrend; bets: Bet[]; gap?: BetGap }) {
-  const m = goal?.metric
-  const s = m ? standing(st, trend) : null
+type Look = (id: string) => { goal?: Goal; st?: GoalMetricStatus; trend?: GoalTrend; gap?: BetGap; bets: BoardBet[] }
+
+/** One goal: its number, how it is moving and its running bets, then the goals below it that have bets of their own. */
+function GoalBlock({ id, look, below = [] }: { id: string; look: Look; below?: string[] }) {
+  const head = (gid: string, sub: boolean) => {
+    const { goal, st, trend, gap, bets } = look(gid)
+    const m = goal?.metric
+    const s = !goal ? null : !m ? { text: sub ? '' : 'No number set, so nobody can say if it works', tone: WARN } : standing(st, trend)
+    return (
+      <a href={`#/goals/${gid}`} className={`block px-4 hover:bg-muted/50 ${sub ? 'border-t bg-muted/30 py-2' : 'py-3'}`}>
+        <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <span className={sub ? 'text-xs font-semibold' : 'text-sm font-semibold'}>{m?.name ?? goal?.title ?? 'A goal that no longer exists'}</span>
+          {m && st?.latest && <span className="text-sm tabular-nums">{fmt(st.latest.value, m)}{m.target !== undefined && <span className="text-muted-foreground"> of {fmt(m.target, m)}</span>}</span>}
+          {s?.text && <span className={`text-xs font-medium ${s.tone}`}>{s.text}</span>}
+        </span>
+        {m && moves(trend, m) && <span className="mt-0.5 block text-xs text-muted-foreground">{moves(trend, m)}</span>}
+        {m && gap?.reason === 'short' && bets.length > 0 && <span className={`mt-0.5 block text-xs font-medium ${WARN}`}>{bets.length === 1 ? 'Even if this bet works, it adds' : `Even if ${bets.length === 2 ? 'both' : `all ${bets.length}`} bets work, they add`} about {diff(gap.promised, m)} of the {diff(gap.missing, m)} still missing. {gap.proposed ? `${plural(gap.proposed, 'new bet')} ${gap.proposed === 1 ? 'waits' : 'wait'} for you.` : `This goal needs more or bigger bets.${gap.askedAt ? ` An agent was asked for some on ${date(gap.askedAt)}.` : ''}`}</span>}
+        {!sub && !bets.length && !below.length && <span className="mt-0.5 block text-xs text-muted-foreground">No bets running.</span>}
+      </a>
+    )
+  }
+  const own = look(id)
   return (
     <Card className="py-0"><CardContent className="px-0">
-      <a href={`#/goals/${bets[0].goalId}/bets`} className="block px-4 py-3 hover:bg-muted/50">
-        <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5"><span className="text-sm font-semibold">{m?.name ?? goal?.title ?? 'A goal that no longer exists'}</span>
-          {m && st?.latest && <span className="text-sm tabular-nums">{fmt(st.latest.value, m)}{m.target !== undefined && <span className="text-muted-foreground"> of {fmt(m.target, m)}</span>}</span>}
-          {s && <span className={`text-xs font-medium ${s.tone}`}>{s.text}</span>}</span>
-        {m && gap?.reason === 'short' && <span className={`mt-0.5 block text-xs font-medium ${WARN}`}>{bets.length === 1 ? 'Even if this bet works, it adds' : `Even if ${bets.length === 2 ? 'both' : `all ${bets.length}`} bets work, they add`} about {diff(gap.promised, m)} of the {diff(gap.missing, m)} still missing. {gap.proposed ? `${plural(gap.proposed, 'new bet')} ${gap.proposed === 1 ? 'waits' : 'wait'} for you.` : `This goal needs more or bigger bets.${gap.askedAt ? ` An agent was asked for some on ${date(gap.askedAt)}.` : ''}`}</span>}
-      </a>
-      <ul className="divide-y border-t">
-        {bets.map((b) => (
-          <li key={b.id} className="flex flex-col gap-0.5 px-4 py-2 text-sm sm:flex-row sm:items-baseline sm:gap-4">
-            <span className="min-w-0 flex-1">{b.title}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{m && b.expectedLift !== undefined ? `about ${diff(b.expectedLift, m)}, ` : ''}{b.state === 'judging' ? 'result in, being decided' : b.state === 'waiting' ? 'not started' : b.judgeAt ? `judged ${date(b.judgeAt)}` : 'running'}</span>
-          </li>
-        ))}
-      </ul>
+      {head(id, false)}
+      {own.bets.length > 0 && <BetRows bets={own.bets} metric={own.goal?.metric} />}
+      {below.map((x) => <div key={x}>{head(x, true)}<BetRows bets={look(x).bets} metric={look(x).goal?.metric} /></div>)}
     </CardContent></Card>
   )
 }
 
 const selectCls = 'h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm'
 
-function EditDialog({ cfg, goals, focus, onClose, onSaved }: { cfg: OverviewConfig; goals: Goal[]; focus: string; onClose: () => void; onSaved: (c: OverviewConfig) => void }) {
-  const [main, setMain] = useState(cfg.mainGoalId ?? '')
-  const [areas, setAreas] = useState<OverviewArea[]>(cfg.areas)
+function MainGoalDialog({ current, goals, onClose, onSaved }: { current: string | null; goals: Goal[]; onClose: () => void; onSaved: () => void }) {
+  const [main, setMain] = useState(goals.some((g) => g.id === current) ? current! : '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const leads = goals.filter((g) => canLead(g) || g.id === main)
-  const known = new Set(goals.map((g) => g.id))
-  const patch = (id: string, p: Partial<OverviewArea>) => setAreas((all) => all.map((a) => (a.id === id ? { ...a, ...p } : a)))
   const save = async () => {
     setBusy(true); setError('')
     try {
-      // A goal deleted since it was chosen is dropped here, so one dead pointer cannot block every save.
-      const live = (id: string | null) => (id && known.has(id) ? id : null)
-      const r = await api.saveOverview({ mainGoalId: live(main), areas: areas.map((a) => ({ ...a, goalId: live(a.goalId) })) })
+      const r = await api.saveOverview({ mainGoalId: main || null })
       if (r.error) return setError(r.error)
-      onSaved({ mainGoalId: r.mainGoalId, areas: r.areas })
+      onSaved()
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
-  }
-  const options = (keep: string | null) => {
-    const list = goals.filter((g) => g.status === 'active' || g.id === keep)
-    const measured = list.filter((g) => g.metric), rest = list.filter((g) => !g.metric)
-    return <>
-      <option value="">No goal chosen</option>
-      {measured.length > 0 && <optgroup label="Goals with a number">{measured.map((g) => <option key={g.id} value={g.id}>{g.metric!.name} ({g.title})</option>)}</optgroup>}
-      {rest.length > 0 && <optgroup label="Goals without a number">{rest.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}</optgroup>}
-    </>
   }
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent>
         <DialogHeader>
-          <DialogTitle>Edit Overview</DialogTitle>
-          <DialogDescription>Choose the main goal, and one goal to watch each part of the company.</DialogDescription>
+          <DialogTitle>Main goal</DialogTitle>
+          <DialogDescription>Overview shows this goal, the goals directly under it, and their bets.</DialogDescription>
         </DialogHeader>
         <label className="block text-sm font-medium">Main goal
           <select className={`${selectCls} mt-1 font-normal`} value={main} onChange={(e) => setMain(e.target.value)}>
             <option value="">No main goal</option>
-            {leads.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
+            {goals.filter((g) => canLead(g) || g.id === main).map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
           </select>
           <span className="mt-1 block text-xs font-normal text-muted-foreground">Only active goals with a number, a target and a date can be the main goal.</span>
         </label>
-        <fieldset>
-          <legend className="text-sm font-medium">Areas</legend>
-          <div className="mt-1 space-y-2">
-            {areas.map((a) => (
-              <div key={a.id} className="grid grid-cols-[1fr_auto] gap-2 sm:grid-cols-[12rem_1fr_auto]">
-                <Input value={a.name} maxLength={40} aria-label="Area name" onChange={(e) => patch(a.id, { name: e.target.value })} />
-                <select className={`${selectCls} order-last col-span-2 sm:order-none sm:col-span-1`} aria-label={`Goal watching ${a.name || 'this area'}`} autoFocus={a.id === focus} value={a.goalId ?? ''} onChange={(e) => patch(a.id, { goalId: e.target.value || null })}>{options(a.goalId)}</select>
-                <Button size="icon" variant="ghost" aria-label={`Remove ${a.name || 'area'}`} onClick={() => setAreas((all) => all.filter((x) => x.id !== a.id))}><Trash2 className="h-4 w-4" /></Button>
-              </div>
-            ))}
-          </div>
-          {areas.length < MAX_AREAS && <Button size="sm" variant="outline" className="mt-2" onClick={() => setAreas((all) => [...all, { id: `area-${Date.now().toString(36)}`, name: '', goalId: null }])}><Plus className="mr-1 h-4 w-4" />Add an area</Button>}
-        </fieldset>
         {error && <p role="alert" className="text-sm text-destructive">Could not save: {error}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => void save()} disabled={busy || areas.some((a) => !a.name.trim())}>{busy ? 'Saving…' : 'Save'}</Button>
+          <Button onClick={() => void save()} disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -276,12 +224,12 @@ function EditDialog({ cfg, goals, focus, onClose, onSaved }: { cfg: OverviewConf
 }
 
 export interface OverviewDecision { id: string; title: string; kind: string; agent: string }
-interface Data { cfg: OverviewData; goals: Goal[]; metrics: Record<string, GoalMetricStatus>; bets: Bet[] }
+interface Data { cfg: OverviewData; goals: Goal[]; metrics: Record<string, GoalMetricStatus>; bets: BoardBet[] }
 
 export function CompanyOverview({ decisions, working, doneToday }: { decisions: OverviewDecision[]; working: number; doneToday: number }) {
   const [data, setData] = useState<Data | null>(null)
   const [error, setError] = useState('')
-  const [editing, setEditing] = useState<string | null>(null) // area id to land on, '' = the whole form
+  const [editing, setEditing] = useState(false)
   const [allNeeds, setAllNeeds] = useState(false)
   const load = useCallback(async () => {
     try {
@@ -306,41 +254,28 @@ export function CompanyOverview({ decisions, working, doneToday }: { decisions: 
   const running = bets.filter((b) => LIVE_BET.has(b.state)).sort((a, b) => (a.judgeAt ?? Infinity) - (b.judgeAt ?? Infinity))
   const liveFor = (id: string) => { const ids = branch(id); return running.filter((b) => ids.has(b.goalId)).length }
 
+  const look: Look = (id) => ({ goal: byId.get(id), st: metrics[id], trend: trends[id], gap: cfg.gaps[id], bets: running.filter((b) => b.goalId === id) })
+
   const WORSE = ['worse', 'slipping', 'recovering']
   const worse = goals.filter((g) => g.metric && WORSE.includes(trends[g.id]?.standing) && !['achieved', 'unmeasured'].includes(metrics[g.id]?.verdict))
     .sort((a, b) => WORSE.indexOf(trends[a.id].standing) - WORSE.indexOf(trends[b.id].standing))
-  const isWorse = new Set(worse.map((g) => g.id))
-  const groups = [...new Set(running.map((b) => b.goalId))].map((id) => ({ id, bets: running.filter((b) => b.goalId === id) }))
-    .sort((a, b) => Number(isWorse.has(b.id)) - Number(isWorse.has(a.id)))
+  /** Worst first, then the goals that are holding. */
+  const rank = (id: string) => { const i = worse.findIndex((g) => g.id === id); return i < 0 ? worse.length : i }
+  const withBets = [...new Set(running.map((b) => b.goalId))].sort((a, b) => rank(a) - rank(b))
+  const drivers = main ? goals.filter((g) => g.parentId === main.id && g.status === 'active').sort((a, b) => rank(a.id) - rank(b.id)) : []
+  const inDrivers = new Set(drivers.flatMap((g) => [...branch(g.id)]))
+  // Everything the main goal does not cover, so nothing going wrong is hidden by the choice of main goal.
+  const alsoWorse = worse.filter((g) => g.id !== main?.id && !drivers.includes(g) && !(inDrivers.has(g.id) && withBets.includes(g.id)))
+  const otherBets = withBets.filter((id) => !inDrivers.has(id))
 
   // A bet proposed under a proposed goal is decided with that goal, so it is counted once, on the goal's row.
   const proposed = bets.filter((b) => b.state === 'proposed')
   const by = (who: string) => (who.startsWith('agent:') ? who.slice(6) : '')
   const needs = [
     ...decisions.map((d) => ({ key: d.id, href: `#/inbox/${d.id}`, kind: d.kind, title: d.title, by: d.agent })),
-    ...proposed.filter((b) => byId.get(b.goalId)?.status === 'active').map((b) => ({ key: b.id, href: `#/goals/${b.goalId}/bets`, kind: 'Proposed bet', title: b.title, by: by(b.createdBy) })),
+    ...proposed.filter((b) => byId.get(b.goalId)?.status === 'active').map((b) => ({ key: b.id, href: `#/goals/${b.goalId}`, kind: 'Proposed bet', title: b.title, by: by(b.createdBy) })),
     ...data.goals.filter((g) => g.status === 'draft').map((g) => { const n = proposed.filter((b) => b.goalId === g.id).length; return { key: g.id, href: `#/goals/${g.id}`, kind: n ? `Proposed goal with ${plural(n, 'bet')}` : 'Proposed goal', title: g.title, by: by(g.createdBy) } }),
   ]
-  const empty = cfg.areas.filter((a) => !a.goalId || !byId.has(a.goalId)).length
-  const suggested = (areaId: string) => {
-    const s = cfg.suggestions.find((x) => x.areaId === areaId), goal = s && data.goals.find((g) => g.id === s.goalId)
-    return s && goal ? { s, goal } : undefined
-  }
-  /** Use or decline an agent's suggestion for an area. Returns what went wrong, if anything. */
-  const answer = async (areaId: string, use: boolean): Promise<string | undefined> => {
-    const x = suggested(areaId)
-    if (!x) return 'That suggestion no longer exists.'
-    try {
-      if (!use) { const r = await api.declineOverviewSuggestion(areaId, x.goal.id); if (r.error) return r.error }
-      else {
-        if (x.goal.status === 'draft') { const r = await api.patchGoal(x.goal.id, { status: 'active' }); if (r.error) return r.error }
-        const known = new Set(data.goals.map((g) => g.id)), keep = (id: string | null) => (id && known.has(id) ? id : null)
-        const r = await api.saveOverview({ mainGoalId: keep(cfg.mainGoalId), areas: cfg.areas.map((a) => ({ ...a, goalId: a.id === areaId ? x.goal.id : keep(a.goalId) })) })
-        if (r.error) return r.error
-      }
-      await load()
-    } catch (e) { return e instanceof Error ? e.message : String(e) }
-  }
   const linkCls = 'shrink-0 text-xs font-medium text-primary hover:underline'
 
   return (
@@ -348,7 +283,7 @@ export function CompanyOverview({ decisions, working, doneToday }: { decisions: 
       {error && <p role="alert" className="text-sm text-destructive">Could not refresh, so these numbers may be old: {error}</p>}
 
       <Section title={needs.length ? `What needs me? ${plural(needs.length, 'thing')}` : 'What needs me?'}
-               action={<span className="flex items-center gap-3">{needs.length > NEEDS_SHOWN && <button type="button" onClick={() => setAllNeeds((v) => !v)} className={linkCls}>{allNeeds ? 'Show fewer' : `Show all ${needs.length}`}</button>}<Button size="sm" variant="outline" onClick={() => setEditing('')}>Edit page</Button></span>}>
+               action={needs.length > NEEDS_SHOWN && <button type="button" onClick={() => setAllNeeds((v) => !v)} className={linkCls}>{allNeeds ? 'Show fewer' : `Show all ${needs.length}`}</button>}>
         {!needs.length ? <Empty>Nothing is waiting for you.</Empty> : (
           <Rows>{(allNeeds ? needs : needs.slice(0, NEEDS_SHOWN)).map((x) => (
             <a key={x.key} href={x.href} className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted/50">
@@ -359,19 +294,26 @@ export function CompanyOverview({ decisions, working, doneToday }: { decisions: 
         )}
       </Section>
 
-      <Section title="Are we going to hit the main goal?">
+      <Section title="Are we going to hit the main goal?" action={chosen && <button type="button" onClick={() => setEditing(true)} className={linkCls}>Change goal</button>}>
         {main ? <MainGoal goal={main} st={metrics[main.id]} readings={cfg.readings} fc={cfg.forecast} /> : (
           <Card><CardContent>
             <h3 className="text-base font-semibold">{chosen ? (chosen.status === 'active' ? 'The main goal needs a number, a target and a date' : `The main goal is ${chosen.status}`) : 'What is the company trying to reach?'}</h3>
             <p className="mt-1 max-w-prose text-sm text-muted-foreground">{chosen ? <a href={`#/goals/${chosen.id}`} className="underline">{chosen.title}</a> : 'The main goal needs a number, a target and a date. This page then shows whether you are on pace to reach it.'}</p>
-            {goals.some(canLead) ? <Button className="mt-3" onClick={() => setEditing('')}>Choose the main goal</Button> : <Button className="mt-3" render={<a href="#/goals" />}>Open Goals</Button>}
+            {goals.some(canLead) ? <Button className="mt-3" onClick={() => setEditing(true)}>Choose the main goal</Button> : <Button className="mt-3" render={<a href="#/goals" />}>Open Goals</Button>}
           </CardContent></Card>
         )}
       </Section>
 
-      {worse.length > 0 && (
-        <Section title="What is getting worse?">
-          <Rows>{worse.map((g) => { const s = standing(metrics[g.id], trends[g.id]), n = liveFor(g.id); return (
+      {main && (
+        <Section title="What moves it?" note={drivers.length ? 'The goals under the main goal, worst first, with the bets running on each.' : undefined}>
+          {!drivers.length ? <Empty>No goals sit under the main goal yet. Open a goal from <a href="#/goals" className="underline">Goals</a> and set "Part of" to the main goal.</Empty>
+            : <div className="space-y-3">{drivers.map((g) => { const ids = branch(g.id); return <GoalBlock key={g.id} id={g.id} look={look} below={withBets.filter((x) => x !== g.id && ids.has(x))} /> })}</div>}
+        </Section>
+      )}
+
+      {alsoWorse.length > 0 && (
+        <Section title={drivers.length ? 'What else is getting worse?' : 'What is getting worse?'}>
+          <Rows>{alsoWorse.map((g) => { const s = standing(metrics[g.id], trends[g.id]), n = liveFor(g.id); return (
             <a key={g.id} href={`#/goals/${g.id}`} className="flex flex-col gap-0.5 px-4 py-2.5 hover:bg-muted/50 sm:flex-row sm:items-center sm:gap-4">
               <span className="min-w-0 flex-1"><span className="block text-sm font-medium">{g.metric!.name} <span className="tabular-nums">{fmt(trends[g.id].value, g.metric!)}</span></span>
                 <span className="block text-xs text-muted-foreground">{moves(trends[g.id], g.metric!)}. {n ? plural(n, 'bet') : 'No bets'} running.</span></span>
@@ -380,21 +322,15 @@ export function CompanyOverview({ decisions, working, doneToday }: { decisions: 
         </Section>
       )}
 
-      {cfg.areas.length > 0 && (
-        <Section title="Is the company healthy?" note={empty ? `${empty} of ${plural(cfg.areas.length, 'area')} ${empty === 1 ? 'has' : 'have'} no goal chosen.` : undefined}>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
-            {cfg.areas.map((a) => { const found = a.goalId ? byId.get(a.goalId) : undefined; const goal = found && ['achieved', 'abandoned'].includes(found.status) && suggested(a.id) ? undefined : found; return <AreaCard key={a.id} area={a} goal={goal} st={goal && metrics[goal.id]} trend={goal && trends[goal.id]} live={goal ? liveFor(goal.id) : 0} onPick={() => setEditing(a.id)} suggestion={suggested(a.id)} onAnswer={(use) => answer(a.id, use)} /> })}
-          </div>
+      {(otherBets.length > 0 || !running.length) && (
+        <Section title={drivers.length && running.length ? 'What else are we trying?' : 'What are we trying?'}>
+          {!running.length ? <Empty>No bets are running, so nothing is being tested right now.</Empty>
+            : <div className="space-y-3">{otherBets.map((id) => <GoalBlock key={id} id={id} look={look} />)}</div>}
         </Section>
       )}
 
-      <Section title="What are we trying?" note={running.length ? `${plural(running.length, 'bet')} on ${plural(groups.length, 'number')}.` : undefined}>
-        {!running.length ? <Empty>No bets are running, so nothing is being tested right now.</Empty>
-          : <div className="space-y-3">{groups.map((x) => <BetGroup key={x.id} goal={byId.get(x.id)} st={metrics[x.id]} trend={trends[x.id]} bets={x.bets} gap={cfg.gaps[x.id]} />)}</div>}
-      </Section>
-
       <a href="#/sessions" className="block border-t pt-3 text-xs text-muted-foreground hover:underline">{plural(working, 'session')} open, {doneToday} finished today</a>
-      {editing !== null && <EditDialog cfg={cfg} goals={goals} focus={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void load() }} />}
+      {editing && <MainGoalDialog current={cfg.mainGoalId} goals={goals} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void load() }} />}
     </div>
   )
 }

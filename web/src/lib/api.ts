@@ -1042,16 +1042,14 @@ export interface AddGoalReq {
 
 /** A bet's lifecycle — mirrors `BetState` in src/types.ts. `judging` is the server's doing (the window
  *  closed and the arithmetic ran); the three terminal states are a judgement someone commits to in words. */
-export interface OverviewArea { id: string; name: string; goalId: string | null }
-export interface OverviewConfig { mainGoalId: string | null; areas: OverviewArea[] }
+export interface OverviewConfig { mainGoalId: string | null }
 /** How a number moved over the last 30, 60 and 90 days (as much of that as its history covers). */
 export interface GoalTrend { value: number; at: number; changes: { days: number; change: number }[]; standing: 'early' | 'flat' | 'better' | 'worse' | 'slipping' | 'recovering' }
 /** Where the main number lands at its slowest and fastest recent pace. `paces` are per day. */
 export interface GoalForecast { low: number; high: number; paces: number[] }
 /** What a goal's running bets promise against what is missing. The server decides `reason`; nothing here redoes the sum. */
 export interface BetGap { reason?: 'short' | 'worse'; missing: number; promised: number; running: number; proposed: number; slots: number; askedAt?: number }
-export interface OverviewSuggestion { areaId: string; goalId: string; by: string; why: string; at: number }
-export interface OverviewData extends OverviewConfig { trends: Record<string, GoalTrend>; readings: GoalReading[]; gaps: Record<string, BetGap>; suggestions: OverviewSuggestion[]; forecast: GoalForecast | null }
+export interface OverviewData extends OverviewConfig { trends: Record<string, GoalTrend>; readings: GoalReading[]; gaps: Record<string, BetGap>; forecast: GoalForecast | null }
 export type BetState = 'proposed' | 'waiting' | 'running' | 'judging' | 'kept' | 'expanded' | 'killed'
 /** The ARITHMETIC verdict, computed server-side from the bet's own assets. Never writable from here. */
 export type BetVerdict = 'met' | 'short' | 'no_signal'
@@ -2525,9 +2523,8 @@ export const api = {
   planGoal: (id: string, steer?: { guidance?: string; maxTasks?: number; autoDispatch?: boolean }) => call<{ ok: boolean; sessionId?: string; error?: string }>('POST', `/api/goals/${id}/plan`, steer ?? {}),
   /** The bets on a goal (or every bet when `goalId` is omitted), each with its assets, plus per-state counts. */
   bets: (goalId?: string) => call<{ bets: (Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]; counts: Record<string, number>; canEdit: boolean; gap?: BetGap; askBlocked?: string; askedAt?: number; cap?: number; live?: number; capCeiling?: number; capDefault?: number; error?: string }>('GET', '/api/bets' + (goalId ? '?goal=' + encodeURIComponent(goalId) : '')),
-  /** The Overview page's main goal and watched areas (owner). */
+  /** The Overview page's main goal, and how every measured goal is moving (owner). */
   overview: () => call<OverviewData & { error?: string }>('GET', '/api/overview'),
-  declineOverviewSuggestion: (areaId: string, goalId: string) => call<{ ok: boolean; error?: string }>('POST', '/api/overview/decline', { areaId, goalId }),
   saveOverview: (cfg: OverviewConfig) => call<OverviewConfig & { error?: string }>('PUT', '/api/overview', cfg),
   /** The live-bet cap (owner/admin). `value` null = use the default; the server refuses anything past its ceiling. */
   saveBetsCap: (value: number | null) => call<{ ok: boolean; value?: number | null; resolved?: number; default?: number; ceiling?: number; error?: string }>('PUT', '/api/settings/bets', { value }),

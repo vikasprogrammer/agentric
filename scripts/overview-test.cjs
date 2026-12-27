@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-/* Overview settings: the main goal and the areas a company watches. Pins that an unwatched area survives a
- * save (the gap is the point), that a pointer to a missing goal is refused, and that only an owner may read
- * or write it. Isolated home; no ttyd. */
+/* Overview settings: the company's main goal. Pins that a pointer to a missing goal is refused, that a row saved
+ * with the old areas still gives its main goal, and that only an owner may read or write it. Isolated home; no ttyd. */
 const fs = require('fs'), os = require('os'), path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-overview-test-'));
@@ -31,20 +30,15 @@ const ok = (c, name, d) => { if (!c) fail++; console.log(`  ${c ? '✓' : '✗'}
   const goal = aos.goals.create({ tenant: aos.tenant, title: 'Revenue', createdBy: owner.id });
 
   const first = await call('GET');
-  ok(first.areas.length === 5 && first.areas.every((a) => a.goalId === null) && first.mainGoalId === null, 'starts with five areas and nothing watching them', first);
-  const areas = first.areas.map((a, i) => (i === 0 ? { ...a, goalId: goal.id } : a));
-  const saved = await call('PUT', { mainGoalId: goal.id, areas });
-  ok(saved.status === 200 && saved.mainGoalId === goal.id, 'owner sets the main goal', saved);
-  const again = await call('GET');
-  ok(again.areas.length === 5 && again.areas[0].goalId === goal.id && again.areas[1].goalId === null, 'unwatched areas survive the save', again);
+  ok(first.mainGoalId === null && first.areas === undefined, 'starts with no main goal', first);
+  const saved = await call('PUT', { mainGoalId: goal.id });
+  ok(saved.status === 200 && saved.mainGoalId === goal.id && (await call('GET')).mainGoalId === goal.id, 'owner sets the main goal', saved);
   ok(aos.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE type='settings.overview.updated'").get().n === 1, 'the change is audited');
-  const refuse = async (name, body) => { const r = await call('PUT', body); ok(r.status === 400 && !!r.error, name, r); };
-  await refuse('refuses a goal that does not exist', { mainGoalId: 'goal_nope', areas });
-  await refuse('refuses an unnamed area', { mainGoalId: null, areas: [{ id: 'a', name: ' ', goalId: null }] });
-  await refuse('refuses two areas with one id', { mainGoalId: null, areas: [{ id: 'a', name: 'A' }, { id: 'a', name: 'B' }] });
-  await refuse('refuses more than eight areas', { mainGoalId: null, areas: Array.from({ length: 9 }, (_, i) => ({ id: `a${i}`, name: `A${i}` })) });
-  ok((await call('GET')).mainGoalId === goal.id, 'a refused save changes nothing');
-  ok((await call('GET', undefined, adminCookie)).status === 403 && (await call('PUT', { mainGoalId: null, areas: [] }, adminCookie)).status === 403, 'an admin can neither read nor change it');
+  const bad = await call('PUT', { mainGoalId: 'goal_nope' });
+  ok(bad.status === 400 && !!bad.error && (await call('GET')).mainGoalId === goal.id, 'refuses a goal that does not exist, and changes nothing', bad);
+  aos.settings.setOverview({ mainGoalId: goal.id, areas: [{ id: 'trust', name: 'Trust', goalId: null }] });
+  ok(aos.settings.overview().mainGoalId === goal.id && aos.settings.overview().areas === undefined, 'a row saved with the old areas keeps its main goal');
+  ok((await call('GET', undefined, adminCookie)).status === 403 && (await call('PUT', { mainGoalId: null }, adminCookie)).status === 403, 'an admin can neither read nor change it');
 
   // How a number is moving. The history below is the live shape that broke the first forecast: monthly
   // readings that turn daily. A straight-line fit jumped by hundreds when the oldest reading left its window.
@@ -74,7 +68,7 @@ const ok = (c, name, d) => { if (!c) fail++; console.log(`  ${c ? '✓' : '✗'}
   const main = aos.goals.create({ tenant: aos.tenant, title: 'MRR', createdBy: owner.id, dueAt: Date.now() + 100 * DAY, metric: { name: 'MRR', target: 500, everyDays: 1 } });
   const measure = (daysAgo, value) => aos.db.prepare('INSERT INTO goal_readings (id, goal_id, value, at, source, created_at) VALUES (?,?,?,?,?,?)').run(`x${daysAgo}`, main.id, value, Date.now() - daysAgo * DAY, 'x', Date.now());
   measure(60, 100); measure(30, 150); measure(10, 180);
-  await call('PUT', { mainGoalId: main.id, areas });
+  await call('PUT', { mainGoalId: main.id });
   ok((await call('GET')).forecast === null, 'no forecast when the last reading is overdue');
   measure(0, 200);
   const live = await call('GET');
@@ -90,10 +84,12 @@ const ok = (c, name, d) => { if (!c) fail++; console.log(`  ${c ? '✓' : '✗'}
   const { tm } = registry.default();
   const section = () => tm.buildCompanyMd('x').split('# Company goals')[1].split('\n\n').slice(2, 3)[0].split('\n').filter((l) => l.startsWith('- '));
   const lines = section();
-  ok(lines.length === 12 && lines[0].startsWith('- MAIN GOAL: MRR') && lines[1].includes('watches "Customers stay"') && lines[2] === '- Child of MRR (behind the main goal)', 'agents see the main goal, the area goals, then its children', lines.slice(0, 4));
+  ok(lines.length === 12 && lines[0].startsWith('- MAIN GOAL: MRR') && lines[1] === '- Child of MRR (behind the main goal)', 'agents see the main goal, then the goals under it', lines.slice(0, 4));
   ok(tm.buildCompanyMd('x').includes('MRR: 200 on') && tm.buildCompanyMd('x').includes('the main goal comes first'), 'with its current number');
-  await call('PUT', { mainGoalId: null, areas: [] });
+  await call('PUT', { mainGoalId: null });
   ok(section().length === 12 && section()[0].startsWith('- Busy goal') && !tm.buildCompanyMd('x').includes('the main goal comes first'), 'with no main goal the list is unchanged: most recent first');
+  const under = async (id, parentId) => (await fetch(`${base}/api/goals/${id}`, { method: 'PATCH', headers: { cookie: ownerCookie, 'content-type': 'application/json' }, body: JSON.stringify({ parentId }) })).status;
+  ok(await under(main.id, child.id) === 400 && await under(main.id, main.id) === 400 && await under(goal.id, main.id) === 200 && aos.goals.get(goal.id).parentId === main.id, 'a goal can be put under another, never under itself or its own child');
   server.close(); registry.stopAll?.();
   fs.rmSync(HOME, { recursive: true, force: true });
   console.log(fail ? `${fail} failed` : 'all passed');

@@ -136,11 +136,20 @@ const { workContextFor } = require(path.join(ROOT, 'dist/edge/work-context.js'))
     const ev = aos.db.prepare("SELECT body FROM task_events WHERE task_id = ? AND kind = 'link' ORDER BY created_at").all(r.id).map((e) => e.body);
     assert(ev.some((b) => b === `goal:${gA.id} (from task:${goalTask.id})`), 'the link event names where the goal came from', ev);
 
+    const before = aos.tasks.list({ tenant: T }).length;
     r = await create('ses_auto', { title: 'Fix the German strings', suggestedAssignee: 'agent:qa' });
+    assert(!r.ok && r.error.includes(bet2.id) && r.error.includes('Exit survey') && aos.tasks.list({ tenant: T }).length === before, 'work on a goal with a running bet must say which bet; nothing is filed', r);
+    r = await create('ses_auto', { title: 'Fix the exit form', betId: bet2.id, suggestedAssignee: 'agent:qa' });
+    assert(r.ok && aos.tasks.get(r.id).betId === bet2.id, 'naming the bet files it there', r);
+    r = await create('ses_task', { title: 'Same goal, named', goalId: gA.id, suggestedAssignee: 'agent:qa' });
+    assert(r.ok && aos.tasks.get(r.id).betId === bet1.id, "naming the goal the run already works for keeps the run's bet", r);
+    r = await create('ses_task', { title: 'Serves the goal, not the bet', betId: 'none', suggestedAssignee: 'agent:qa' });
+    assert(r.ok && aos.tasks.get(r.id).goalId === gA.id && !aos.tasks.get(r.id).betId, 'betId "none" files it under the goal alone', r);
+    r = await create('ses_auto', { title: 'Fix the German strings', betId: 'none', suggestedAssignee: 'agent:qa' });
     t = aos.tasks.get(r.id);
     assert(r.ok && t.goalId === gB.id && !t.betId, "an automation run's filing inherits the automation's goal", t);
 
-    r = await create('ses_task', { title: 'Explicitly elsewhere', goalId: gB.id, suggestedAssignee: 'agent:qa' });
+    r = await create('ses_task', { title: 'Explicitly elsewhere', goalId: gB.id, betId: 'none', suggestedAssignee: 'agent:qa' });
     t = aos.tasks.get(r.id);
     assert(t.goalId === gB.id && !t.betId, 'an explicit goalId wins over the session context', t);
 

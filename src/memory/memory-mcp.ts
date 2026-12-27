@@ -1427,7 +1427,7 @@ const TOOLS = [
         labels: { type: 'array', items: { type: 'string' }, description: 'Optional freeform labels.' },
         parentId: { type: 'string', description: 'Parent task id, to file this as a sub-task.' },
         goalId: { type: 'string', description: 'Link this task to a strategic goal it advances (see goal_list for ids). Its progress then counts toward that goal. Omit it when you are working FOR a goal already (a goal-room run, a task or automation that belongs to one) — the task inherits that goal.' },
-        betId: { type: 'string', description: 'Link this task to a bet it is work for (see bet_list). Sets the goal to the bet\'s goal.' },
+        betId: { type: 'string', description: 'The bet this is work for (see bet_list); sets the goal too. Inherited when your run already works for a bet. On a goal with running bets it is required: the bet\'s id, or "none" for work that serves the goal but no bet.' },
         goal: { type: 'string', description: 'Single-line definition of done. On a headless dispatch the worker runs under it as a `/goal` and converges until it holds. Alias of `criteria`.' },
         criteria: { type: 'string', description: 'Single-line, transcript-verifiable acceptance condition, e.g. "all tests in test/auth pass". Synonym of `goal`.' },
         poke_on_done: { type: 'boolean', description: 'Wake me when it finishes, without polling. ON by default when you delegate to another agent. Asymmetric on purpose: a hand-back or a dead delegate wakes you even if you have exited; a plain completion does not — read the task later, or use `wait`. Ignored when you assign to yourself.' },
@@ -1805,7 +1805,7 @@ const TOOLS = [
         target: { type: 'string', description: 'Optional free-text target caption, e.g. "20% MoM signup growth".' },
         metric: METRIC_SCHEMA,
         due: { type: 'string', description: 'Optional date the goal should be reached by, `YYYY-MM-DD`.' },
-        area: { type: 'string', description: 'Optional. The id of an Overview area with no goal (goal_list shows them). Suggests this goal as the one that watches it; the owner decides.' },
+        parentId: { type: 'string', description: 'Optional. The open goal this one serves, e.g. the main goal (goal_list marks it).' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Optional freeform labels.' },
       },
       required: ['title'],
@@ -1836,7 +1836,6 @@ const TOOLS = [
         metric: { ...METRIC_SCHEMA, description: 'Suggest the number this goal is judged by, or a correction to it. On a goal that already has one, pass ONLY the fields to change. Always waits for a human.' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Replace the goal\'s labels.' },
         dueAt: { type: ['number', 'null'], description: 'New soft deadline (epoch ms), or null to clear it.' },
-        area: { type: 'string', description: 'Optional. The id of an Overview area with no goal (goal_list shows them). Suggests this goal as the one that watches it; the owner decides.' },
         note: { type: 'string', description: 'A comment to append to the goal\'s activity timeline.' },
         dryRun: { type: 'boolean', description: 'Preview the lane (apply now vs wait for approval) without writing anything.' },
       },
@@ -3483,15 +3482,13 @@ async function goalList(args: Record<string, unknown>): Promise<string> {
   if (args.query) u.searchParams.set('q', String(args.query));
   if (typeof args.limit === 'number') u.searchParams.set('limit', String(args.limit));
   const res = await fetch(u, { headers: H() });
-  type Area = { id: string; name: string; goalId?: string | null };
-  const data = (await res.json()) as { goals?: Array<{ id: string; title: string; status: string; target?: string }>; overview?: { mainGoalId: string; areas: Area[]; empty: Area[] } };
-  const ov = data.overview;
-  const role = (id: string) => (ov?.mainGoalId === id ? ' [MAIN GOAL]' : ov?.areas.filter((a) => a.goalId === id).map((a) => ` [watches ${a.name}]`).join('') ?? '');
+  const data = (await res.json()) as { goals?: Array<{ id: string; title: string; status: string; target?: string }>; mainGoalId?: string | null };
+  const role = (id: string) => (data.mainGoalId === id ? ' [MAIN GOAL]' : '');
   const goals = data.goals ?? [];
   if (!goals.length) return 'No goals match. If you see a direction worth making explicit, suggest one with goal_propose.';
   return goals
     .map((g) => `- [${g.status}] ${g.id} — ${g.title}${g.target ? ` (target: ${g.target})` : ''}${role(g.id)}`)
-    .join('\n') + (ov?.empty.length ? `\nOverview areas with no goal: ${ov.empty.map((a) => `${a.name} (area "${a.id}")`).join(', ')}. Suggest one with the \`area\` field of goal_propose or goal_update.` : '') + '\n(Use goal_get <id> for detail.)';
+    .join('\n') + '\n(Use goal_get <id> for detail.)';
 }
 
 async function goalGet(args: Record<string, unknown>): Promise<string> {
@@ -3714,7 +3711,7 @@ async function goalPropose(args: Record<string, unknown>): Promise<string> {
       labels: Array.isArray(args.labels) ? args.labels.map(String) : undefined,
       metric: args.metric, // passed through untouched: the server names the field that is wrong
       due: args.due !== undefined ? String(args.due) : undefined,
-      area: args.area ? String(args.area) : undefined,
+      parentId: args.parentId ? String(args.parentId) : undefined,
     }),
   });
   const d = (await res.json()) as { ok?: boolean; id?: string; metric?: string | null; error?: string };
@@ -3740,7 +3737,6 @@ async function goalUpdate(args: Record<string, unknown>): Promise<string> {
       ...(Array.isArray(args.labels) ? { labels: args.labels.map(String) } : {}),
       ...('dueAt' in args ? { dueAt: args.dueAt === null ? null : Number(args.dueAt) } : {}),
       ...(args.note !== undefined ? { note: String(args.note) } : {}),
-      ...(args.area ? { area: String(args.area) } : {}),
       ...(args.dryRun === true ? { dryRun: true } : {}),
     }),
   });

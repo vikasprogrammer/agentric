@@ -4,7 +4,7 @@
  * agent sessions: each session is a real tmux shell, attachable in the browser via ttyd,
  * with every side effect gated through the same Agentric gateway.
  */
-import { emptyAreas, openSuggestions, parseOverview, suggestionRefused } from './state/overview';
+import { parseOverview } from './state/overview';
 import { askBlocked, askForBets, betGap, lastBetAsk, MAX_ASKED_BETS } from './edge/bet-asks';
 import { forecast, trend } from './state/trend';
 import * as http from 'http';
@@ -199,13 +199,6 @@ const WEB_DIST = path.resolve(__dirname, '../web/dist');
 function betRunner(os: AgentOS, bet: Bet): string | undefined {
   const id = bet.runner ?? (bet.createdBy.startsWith('agent:') ? bet.createdBy.slice('agent:'.length) : '');
   return id !== STRATEGIST_ID && isCodingRuntime(os.agents.get(id)?.runtime) ? id : undefined;
-}
-
-/** Record an agent's suggestion for an Overview area. The caller has already checked `suggestionRefused`. */
-function suggestForArea(os: AgentOS, session: string, agent: string, areaId: string, goalId: string, why: string): void {
-  // The newest hundred: old ones for areas since filled only matter as "already declined".
-  os.settings.setOverviewSuggestions([...os.settings.overviewSuggestions(), { areaId, goalId, by: agent, why: why.slice(0, 400), at: Date.now() }].slice(-100), `agent:${agent}`);
-  os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'overview.suggested', data: { areaId, goalId } });
 }
 
 /** The agents Agentric ships with: the boot-seeded fleet (department generalists + agent-author) plus
@@ -2433,9 +2426,20 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       // without the agent naming it. An explicit goalId/betId wins; a parentId inherits the parent's in
       // the store, which is more specific than the session's.
       const explicitGoal = typeof b.goalId === 'string' && b.goalId ? b.goalId : undefined;
-      const explicitBet = typeof b.betId === 'string' && b.betId ? b.betId : undefined;
-      const ctx = explicitGoal || explicitBet || typeof b.parentId === 'string'
-        ? {} : workContextFor(os.db, tm.sessionProvenance(session));
+      const noBet = b.betId === 'none';
+      const explicitBet = typeof b.betId === 'string' && b.betId && !noBet ? b.betId : undefined;
+      const own = explicitBet || typeof b.parentId === 'string' ? {} : workContextFor(os.db, tm.sessionProvenance(session));
+      // Naming the goal the run already works for must not lose the bet it works for.
+      const ctx = explicitGoal && explicitGoal !== own.goalId ? {} : own;
+      // Goal → Bet → Task: work on a goal with running bets belongs to one of them or says it does not. The
+      // agent knows which; the server never guesses, because a wrong link credits a bet with work it did not get.
+      const taskGoal = explicitGoal ?? ctx.goalId;
+      if (taskGoal && !explicitBet && !noBet && !ctx.betId && typeof b.parentId !== 'string') {
+        const live = os.bets.list(os.tenant, { goalId: taskGoal, state: 'live' }).filter((x) => x.state !== 'proposed');
+        if (live.length) {
+          return sendJson(res, 200, { ok: false, error: `this goal has running bets, so say which one this work is for. Call again with betId set to one of these, or betId "none" if it serves the goal but no bet: ${live.map((x) => `${x.id} (${x.title})`).join('; ')}` });
+        }
+      }
       const task = os.tasks.create({
         tenant: os.tenant, title, body: b.body !== undefined ? String(b.body) : '',
         assignee: proposed ? undefined : (assignee ?? suggestion),
@@ -2449,7 +2453,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         effort: tuning.effort,
         autoDispatch: wantsAutoDispatch,
         goalId: explicitGoal ?? ctx.goalId,
-        betId: explicitBet ?? ctx.betId,
+        betId: explicitBet ?? (noBet ? undefined : ctx.betId),
         linkedVia: explicitGoal || explicitBet ? undefined : ctx.via,
         criteria: typeof b.criteria === 'string' && b.criteria ? b.criteria : undefined,
         dependsOn: Array.isArray(b.dependsOn) ? b.dependsOn.map(String) : undefined,
@@ -2575,7 +2579,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       labels: Array.isArray(b.labels) ? b.labels.map(String) : undefined,
       mode: b.mode === 'headless' || b.mode === 'interactive' ? b.mode : undefined,
       goalId: b.goalId === null ? null : (typeof b.goalId === 'string' ? b.goalId : undefined),
-      betId: b.betId === null ? null : (typeof b.betId === 'string' && b.betId ? b.betId : undefined),
+      betId: b.betId === null || b.betId === 'none' ? null : (typeof b.betId === 'string' && b.betId ? b.betId : undefined),
       criteria: b.criteria === null ? null : (typeof b.criteria === 'string' ? b.criteria : undefined),
       dependsOn: Array.isArray(b.dependsOn) ? b.dependsOn.map(String) : undefined,
       startAt: b.startAt === null ? null : (typeof b.startAt === 'number' && Number.isFinite(b.startAt) ? b.startAt : undefined),
@@ -2659,11 +2663,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       query: url.searchParams.get('q') || undefined,
       limit: Number(url.searchParams.get('limit')) || undefined,
     });
-    // What the owner chose for the Overview page, so an agent can see which parts of the company nobody watches.
-    const cfg = os.settings.overview(), get = (id: string) => os.goals.get(id);
-    const waiting = new Set(openSuggestions(cfg, os.settings.overviewSuggestions(), get).map((s) => s.areaId));
-    const overview = cfg.mainGoalId ? { mainGoalId: cfg.mainGoalId, areas: cfg.areas, empty: emptyAreas(cfg, get).filter((a) => !waiting.has(a.id)) } : undefined;
-    return sendJson(res, 200, { goals, overview });
+    return sendJson(res, 200, { goals, mainGoalId: os.settings.overview().mainGoalId });
   }
   if (method === 'GET' && p === '/api/goals/get') {
     const session = url.searchParams.get('session') || '';
@@ -2785,7 +2785,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // A bet that never ran is one no person has agreed to. An agent may withdraw it, never start it; checking the
     // clock and not the state also closes the detour through `killed`.
     if (!before.startedAt && state && state !== 'proposed' && state !== 'killed') {
-      return sendJson(res, 403, { error: `bet "${before.title}" is waiting for a person, and only a person can start it (the goal's Bets tab). You can withdraw it with state: "killed" and a lesson.` });
+      return sendJson(res, 403, { error: `bet "${before.title}" is waiting for a person, and only a person can start it (the goal's Work tab). You can withdraw it with state: "killed" and a lesson.` });
     }
     // A terminal verdict has to come with the lesson. The whole point of the object is that the next bet
     // is chosen from what the last one taught; "killed" with no reason teaches nothing.
@@ -2867,20 +2867,18 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       dueAt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.due)) ? Date.parse(`${b.due}T12:00:00Z`) : NaN;
       if (!Number.isFinite(dueAt)) return sendJson(res, 400, { error: 'due must be a date (YYYY-MM-DD)' });
     }
-    const area = b.area ? String(b.area) : '';
-    const refused = area ? suggestionRefused(os.settings.overview(), os.settings.overviewSuggestions(), (id) => os.goals.get(id), area) : undefined;
-    if (refused) return sendJson(res, 400, { error: refused });
+    const parentId = b.parentId ? String(b.parentId) : undefined;
+    if (parentId && !['active', 'draft'].includes(os.goals.get(parentId)?.status ?? '')) return sendJson(res, 400, { error: 'parentId must be an open goal (see goal_list)' });
     try {
       const goal = os.goals.create({
         tenant: os.tenant, title, body: b.body !== undefined ? String(b.body) : '',
-        status: 'draft', metric: pm?.metric, dueAt,
+        status: 'draft', metric: pm?.metric, dueAt, parentId,
         target: typeof b.target === 'string' && b.target ? b.target : undefined,
         owner: tm.sessionRunAs(session),
         labels: Array.isArray(b.labels) ? b.labels.map(String) : undefined,
         createdBy: `agent:${agent}`,
       });
       os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: `agent:${agent}`, type: 'goal.proposed', data: { id: goal.id, title: goal.title, ...(goal.metric ? { metric: goal.metric } : {}) } });
-      if (area) suggestForArea(os, session, agent, area, goal.id, goal.body);
       // Metric first: the card is clamped in the feed, and the number is the part being approved.
       const metricLine = goal.metric ? `**Judged by:** ${describeMetric(goal.metric)}` : '**Judged by:** no metric suggested';
       tm.postGoalCard({ goalId: goal.id, agent, title: `Goal proposed — ${goal.title}`, body: `${metricLine}\n\n${goal.body || '(no description)'}`, audience: { kind: 'admins' } });
@@ -2900,20 +2898,6 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const agent = tm.sessionAgent(session);
     if (!agent) return sendJson(res, 404, { error: 'unknown session' });
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
-    // Suggesting a goal for an Overview area edits nothing on the goal, so it needs no trust tier: it only waits for
-    // the owner. Any other field in the same call still takes the normal lane.
-    if (b.area) {
-      const goalId = String(b.id || ''), area = String(b.area), why = String(b.rationale || '').trim();
-      if (!why) return sendJson(res, 200, { ok: false, error: 'a rationale is required: the owner reads it' });
-      const refused = suggestionRefused(os.settings.overview(), os.settings.overviewSuggestions(), (id) => os.goals.get(id), area, goalId);
-      if (refused) return sendJson(res, 200, { ok: false, error: refused });
-      if (b.dryRun !== true) suggestForArea(os, session, agent, area, goalId, why);
-      const others = ['status', 'title', 'body', 'target', 'metric', 'labels', 'dueAt', 'note'].some((k) => b[k] !== undefined);
-      const message = b.dryRun === true ? 'Dry run: this would wait for the owner on the Overview page.' : 'Suggested. The owner sees it on the Overview page and decides.';
-      if (!others) return sendJson(res, 200, { ok: true, outcome: 'proposed', message });
-      const r = tm.proposeGoalUpdate(session, agent, b);
-      return sendJson(res, 200, r.ok ? { ...r, message: `${message} ${r.message ?? ''}` } : { ...r, error: `${message} The other changes were not made: ${r.error ?? 'refused'}` });
-    }
     return sendJson(res, 200, tm.proposeGoalUpdate(session, agent, b));
   }
 
@@ -5889,6 +5873,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const b = await readBody(req);
     const rm = readMetric(b, os.goals.get(goalId[1])?.metric);
     if (rm.error) return sendJson(res, 400, { error: rm.error });
+    if (typeof b.parentId === 'string') {
+      if (!os.goals.get(b.parentId)) return sendJson(res, 400, { error: 'that parent goal no longer exists' });
+      const seen = new Set<string>(); // also stops at a loop made before this check
+      for (let at: string | undefined = b.parentId; at && !seen.has(at); at = os.goals.get(at)?.parentId) {
+        if (at === goalId[1]) return sendJson(res, 400, { error: 'a goal cannot sit under itself' });
+        seen.add(at);
+      }
+    }
     const goal = os.goals.update(goalId[1], {
       title: typeof b.title === 'string' ? b.title : undefined,
       body: typeof b.body === 'string' ? b.body : undefined,
@@ -6572,17 +6564,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     return sendJson(res, 200, { ok: true, auditRetentionDays: days, pruned: dropped });
   }
 
-  // ── Overview page: the main goal and the areas being watched ──
-  if (p === '/api/overview/decline' && method === 'POST') {
-    if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
-    const b = await readBody(req);
-    const match = (s: { areaId: string; goalId: string }) => s.areaId === b.areaId && s.goalId === b.goalId;
-    const all = os.settings.overviewSuggestions();
-    if (!all.some(match)) return sendJson(res, 404, { error: 'that suggestion no longer exists' });
-    os.settings.setOverviewSuggestions(all.map((s) => (match(s) ? { ...s, declined: true } : s)), me.email);
-    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'overview.suggestion.declined', data: { areaId: b.areaId, goalId: b.goalId } });
-    return sendJson(res, 200, { ok: true });
-  }
+  // ── Overview page: which goal is the main one ──
   if (p === '/api/overview' && (method === 'GET' || method === 'PUT')) {
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
     if (method === 'GET') {
@@ -6598,14 +6580,13 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       // A number nobody has updated has no pace to project.
       const live = main?.status === 'active' && main.dueAt && os.goals.metricStatus(main.id)?.verdict !== 'unmeasured';
       const gaps = Object.fromEntries(os.goals.measured(os.tenant).map((g) => [g.id, { ...betGap(os, g), askedAt: lastBetAsk(os, g.id) }]));
-      const suggestions = openSuggestions(cfg, os.settings.overviewSuggestions(), (id) => os.goals.get(id));
-      return sendJson(res, 200, { ...cfg, trends, readings, gaps, suggestions, forecast: live ? forecast(trends[main.id], main.dueAt!) : null });
+      return sendJson(res, 200, { ...cfg, trends, readings, gaps, forecast: live ? forecast(trends[main.id], main.dueAt!) : null });
     }
     let cfg;
     try { cfg = parseOverview(await readBody(req), (id) => !!os.goals.get(id)); }
     catch (e) { return sendJson(res, 400, { error: (e as Error).message }); }
     const saved = os.settings.setOverview(cfg, me.email);
-    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'settings.overview.updated', data: { mainGoalId: saved.mainGoalId, areas: saved.areas } });
+    os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: me.email, type: 'settings.overview.updated', data: { mainGoalId: saved.mainGoalId } });
     return sendJson(res, 200, saved);
   }
 

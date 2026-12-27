@@ -7,7 +7,7 @@
  * Governance over a real terminal = the agent-runner / Claude PreToolUse hook calls
  * POST /api/gate before each effect; risky ones become inbox approval cards and BLOCK.
  */
-import { emptyAreas, goalsForPrompt, openSuggestions } from './state/overview';
+import { goalsForPrompt } from './state/overview';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6591,12 +6591,12 @@ export class TerminalManager {
           active
             .map(({ goal: g, role }) => `- ${role === 'MAIN GOAL' ? 'MAIN GOAL: ' : ''}${g.title}${role && role !== 'MAIN GOAL' ? ` (${role})` : ''}${g.target ? ` — target: ${g.target}` : ''}${g.body ? `\n  ${g.body.replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''}${role === 'MAIN GOAL' ? progress(g) : ''}`)
             .join('\n');
-        // Only once an owner has set the page up: five empty default areas must not make every agent propose goals.
-        const cfg = this.os.settings.overview(), get = (id: string) => this.os.goals.get(id);
-        const waiting = new Set(openSuggestions(cfg, this.os.settings.overviewSuggestions(), get).map((x) => x.areaId));
-        const empty = hasMain ? emptyAreas(cfg, get).filter((a) => !waiting.has(a.id)) : [];
-        if (empty.length) goalsSection += `\n\nParts of the company no goal watches yet: ${empty.map((a) => `${a.name} (area "${a.id}")`).join(', ')}. ` +
-          'If your own work shows which number would tell the owner how one of these is going, suggest it with the `area` field of `goal_propose`, or of `goal_update` for a goal that exists. The owner decides. Do not go looking for one.';
+        // One proposal at a time: while one waits under the main goal, nobody is invited to add another.
+        const main = hasMain ? active[0].goal : undefined;
+        if (main && !this.os.goals.list({ tenant: this.os.tenant, status: 'draft' }).some((g) => g.parentId === main.id)) {
+          goalsSection += '\n\nIf your own work shows a number that decides the main goal and none of the goals above covers it ' +
+            `(customer trust, say, or new customers getting something working early), propose it with \`goal_propose({ parentId: "${main.id}", metric })\`. The owner decides. Do not go looking for one.`;
+        }
       }
     }
     // Code-review steer — the fleet-wide policy for how an agent reviews a diff / PR before it opens or
