@@ -32,7 +32,7 @@ that flips: any session running as you authors its commits and pull requests und
 the history reflects who the work was actually for. The bot stays the fallback for runs with no
 connected human.
 
-- **You:** **Connections → Connected → Mine → Connect GitHub** (one click, OAuth). Do this once. If an
+- **You:** **Connections → Only you → Connect GitHub** (one click, OAuth). Do this once. If an
   agent tries to do git work as you before you've connected, it'll nudge you to.
 - **Owner/admin, once per workspace:** set up the company GitHub App first — **Connections → Creds →
   GitHub → Create GitHub App** walks it in one click (App-manifest flow), then **Install the App** on
@@ -47,5 +47,5 @@ like every credential — never appears in prompts, audit, or approval cards.
 | --- | --- |
 | Set how *your* runs behave | **Profile → My context** |
 | Have chat runs act as you | **Profile → Chat IDs** |
-| Have git commits authored as you | **Connections → Connected → Mine → Connect GitHub** |
+| Have git commits authored as you | **Connections → Only you → Connect GitHub** |
 | Manage *other people* (roles, access, invites) | **Team** |

@@ -107,10 +107,11 @@ flavours:
   only into runs acting as *you*. This is what makes "email that person" go out from your real
   mailbox, landing in your real Sent — not a spoofed From header.
 
-You can also **share** one of your connected apps with the team. Worth understanding before you flip
-that switch: a shared app still acts **as you**. Teammates borrow the connection, they don't get your
-account — they reach exactly what you shared and nothing else of yours, and they can't add or revoke
-connections under your name. Unsharing is instant and needs no re-authorisation.
+The **Connections** page groups everything by who can use it: **Everyone** or **Only you**. To share one
+of your connected apps, change its menu to **Everyone**. Worth understanding before you do: a shared app
+still acts **as you**. Teammates borrow the connection, they don't get your account — they reach exactly
+what you shared and nothing else of yours, and they can't add or revoke connections under your name.
+Setting it back to **Only you** is instant and needs no re-authorisation.
 
 ## It's all still governed
 

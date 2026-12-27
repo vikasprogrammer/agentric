@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.527.0] - 2026-12-26
+
+### Changed
+- **The Connections page groups connections by who can use them.** It grouped by where a connection was stored, under
+  headings about who could use it, so an app shared with the team sat under "only load in sessions you start", a company
+  app claimed by one person sat under "shared by every agent", and your own shared MCP server was listed twice. Each
+  connection is now listed once, under Everyone, Only you or Only <person>, with whose account it uses beside it. One
+  menu replaces the Share, Just me and Make it personal buttons, chat channels have their own strip, and the list can be
+  searched. The API and the access rules are unchanged. Covered by `connection-access-test`.
+  **For users:** Connections now shows who can use each connection and whose account it acts as, and one menu changes who can use it. [Open Connections](#/connectors)
+
 ## [0.526.4] - 2026-12-25
 
 ### Fixed

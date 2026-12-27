@@ -6502,7 +6502,7 @@ export class TerminalManager {
             `You are running as **${who}**, who hasn't linked their GitHub account — so any \`git push\` or ` +
             'pull request would be authored by the shared workspace app, not them. If this task involves ' +
             'committing code or opening a PR, use `ask` to tell them to connect their GitHub in one click: ' +
-            '**Connections → Connected → Mine → Connect GitHub**. Once they do, commits land under their own name.'
+            '**Connections → Only you → Connect GitHub**. Once they do, commits land under their own name.'
           : '# Git identity — GitHub is not set up for this workspace\n\n' +
             "No company GitHub App is configured, so `git`/`gh` can't act as a specific person (a push would " +
             'use the shared bot token if one exists, else fail to authenticate). If this task needs to push ' +

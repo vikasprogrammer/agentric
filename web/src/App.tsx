@@ -10155,7 +10155,7 @@ function GithubSetupGuide() {
           <p className="border-t pt-2">
             <strong className="text-foreground">After it's created,</strong> click <strong>Install the App</strong> (appears below) to
             grant it your repositories — a GitHub App can only touch repos it's installed on. Then each teammate links their own
-            account from <strong>Connections → Connected → Mine → Connect GitHub</strong>, and sessions running as them commit under
+            account from <strong>Connections → Only you → Connect GitHub</strong>, and sessions running as them commit under
             their name.
           </p>
           <p className="border-t pt-2 text-[11px]">
@@ -10491,7 +10491,7 @@ function ProfilePage({ me, prefs, onSavePrefs, onProfileChange }: {
         </div>
       </section>
 
-      {/* Git identity — connect your own GitHub (OAuth). Reuses the same card as Connections → Mine. */}
+      {/* Git identity — connect your own GitHub (OAuth). Reuses the same link as Connections → Only you. */}
       <section id="pf-git" className="space-y-2 scroll-mt-4">
         <div className="text-[11px] uppercase tracking-wider text-muted-foreground">My git identity</div>
         <p className="text-sm text-muted-foreground">
@@ -22334,7 +22334,7 @@ function IntegrationsSettings({ me }: { me: Member }) {
           {githubFlash === 'created' && (
             <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-400">
               <strong>GitHub App created.</strong> Credentials were saved automatically — now install it on your repositories below,
-              then have each teammate connect from Connections → Mine.
+              then have each teammate connect from Connections → Only you.
             </div>
           )}
           {githubFlash === 'error' && (
