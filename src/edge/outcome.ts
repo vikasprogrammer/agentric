@@ -311,7 +311,7 @@ function taskIdOf(spawnedBy: string | null): string | undefined {
  */
 export function deriveRunOutcomes(
   os: AgentOS,
-  opts: { since?: number; until?: number; findTranscript?: typeof findTranscript } = {},
+  opts: { since?: number; until?: number; findTranscript?: typeof findTranscript; agent?: string } = {},
 ): RunOutcome[] {
   const db = os.db;
   const find = opts.findTranscript ?? findTranscript;
@@ -326,9 +326,13 @@ export function deriveRunOutcomes(
         // `paused` joins `running` in the exclusion: a paused run has not finished, so scoring it would
         // stamp a verdict on work a human explicitly intends to come back to — and the only branch it
         // could land in reads "stopped-midway", which is the opposite of what the status means.
-        "WHERE created_at >= ? AND created_at < ? AND status NOT IN ('running','paused')",
+        "WHERE created_at >= ? AND created_at < ? AND status NOT IN ('running','paused')" +
+        // One agent's runs only (a retro pack, one scorecard row). Task closes come from the audit, so they are
+        // unaffected; the one difference from the fleet view is a task RE-ASSIGNED to another agent, whose
+        // later attempt is not seen here, so this agent's earlier run is not marked `task-retried`. Rare.
+        (opts.agent ? ' AND agent = ?' : ''),
     )
-    .all<Row>(since, until);
+    .all<Row>(...(opts.agent ? [since, until, opts.agent] : [since, until]));
 
   // Which runs closed a task, by run id — `task.completed` is the audit the dispatcher writes when an
   // agent closes its own loop, and unlike a `task_events` status row it carries the run that did it

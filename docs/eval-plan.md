@@ -55,11 +55,22 @@ changes made just before it. The card closes when the agent recovers. The guard 
 
 ## Layer 2: did this change work? (observational, per change)
 
+**Shipped (v0.531.0, first half):** each day an agent's instructions changed is a change point (retros
+apply several edits a night, which cannot be told apart from outside). Up to 20 attempted conversations
+before it are compared with up to 20 after, inside each kind of work, with the same evidence rule as the
+agent verdict at a lower sample bar (8 a side); later change days inside the after-window are counted as
+`overlaps`. It shows on the scorecard under each agent and goes into the agent's next retro pack as "What
+happened after your recent changes", with an instruction to read the runs and consider putting the old
+text back when a day reads WORSE. On the busiest tenant's first six weeks: 83 change days, 40 no clear
+change, 24 too early, 18 too few runs, 1 better, none worse. The busiest agent took 21 retro edits in a
+week without a measurable effect either way, which is itself the finding: most prompt edits do not move
+the number, and layer 3 is what can tell a small real effect from none.
+
+Still to do in this layer:
+
 Generalise the retro recurrence check (`recurrence()` in `retro.ts`), which today can judge only 6 of 163
 applied findings because most findings fix no specific failed run:
 
-- Every applied change, retro or not, gets a before/after on the SAME trigger groups as layer 1: the N
-  conversations before the change against the N after, N = min(available, 20).
 - Each retro finding states what would show it worked: a failure that should stop, a cost that should
   fall, a denial that should go away. A finding that can name nothing measurable is a fact correction, and
   is labelled as such instead of being counted as a fix.
@@ -115,6 +126,6 @@ closing their own task hours or days before a server restart killed the pane. v3
 1. **Scorer fix + scorecard + degradation card** (this PR). Fixes `died-early` (a run that reported is not
    dead) and stops `retro:` runs being scored as the agent's own work.
 2. **Scorer audit.** Done for v2 (round 4, above); repeat on fresh conversations whenever the rules change.
-3. **Per-change before/after** on the scorecard and in the retro pack; findings state their measure.
+3. **Per-change before/after** on the scorecard and in the retro pack (done); findings state their measure.
 4. **Record-only gate + replay harness** for the two high-volume agents.
 5. **Retro v2 auto-apply** gated on layers 2 and 3.

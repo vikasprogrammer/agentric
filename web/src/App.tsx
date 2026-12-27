@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type ScorecardResp, type AgentScorecard, type ScoreVerdict } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type ScorecardResp, type AgentScorecard, type ScoreVerdict, type EffectVerdict } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -18459,6 +18459,13 @@ const SCORE_VERDICT: Record<ScoreVerdict, { label: string; cls: string }> = {
 const scorePct = (x: number | null | undefined) => (x == null ? '—' : `${Math.round(x * 100)}%`)
 const scorePts = (x: number) => `${x >= 0 ? '+' : ''}${Math.round(x * 100)}`
 const CHANGE_KIND: Record<AgentScorecard['changes'][number]['kind'], string> = { retro: 'retro', person: 'person', self: 'self-edit', 'other-agent': 'another agent', system: 'system' }
+const EFFECT: Record<EffectVerdict, { label: string; cls: string }> = {
+  worse: { label: 'worse after', cls: 'border-red-300 text-red-700 dark:text-red-400' },
+  better: { label: 'better after', cls: 'border-emerald-300 text-emerald-700 dark:text-emerald-400' },
+  'no-clear-change': { label: 'no clear change', cls: 'text-muted-foreground' },
+  'too-early': { label: 'too early', cls: 'border-dashed text-muted-foreground' },
+  'too-few-runs': { label: 'too few runs', cls: 'border-dashed text-muted-foreground' },
+}
 
 /** Six weekly success-rate bars. A week with under 5 attempted conversations is drawn faint: its rate is
  *  mostly noise, and the hover says so. */
@@ -18553,9 +18560,22 @@ function ScorecardView({ me, focus, onFocus }: { me: Member; focus: string; onFo
                         </div>
                       )}
                       <div>
-                        <div className="mb-1 font-medium">Changes to its instructions ({a.changes.length})</div>
-                        {a.changes.length
-                          ? <ul className="max-h-56 space-y-0.5 overflow-auto">{[...a.changes].reverse().map((c) => <li key={c.rev}><span className="font-mono text-[11px] text-muted-foreground">{new Date(c.at).toISOString().slice(0, 10)}</span> <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal">{CHANGE_KIND[c.kind]}</Badge> {c.summary}{c.tuning && <span className="text-amber-700"> · {c.tuning}</span>}</li>)}</ul>
+                        <div className="mb-1 font-medium">Changes to its instructions, and what followed ({a.changes.length} in {a.changePoints.length} day{a.changePoints.length === 1 ? '' : 's'})</div>
+                        <p className="mb-1.5 text-[11px] text-muted-foreground">Success on the same kinds of work, up to 20 conversations before each day's changes against up to 20 after. It shows what followed a change, not proof the change caused it; when a later change falls inside the after-window it is counted under "overlaps".</p>
+                        {a.changePoints.length
+                          ? <ul className="max-h-72 space-y-1.5 overflow-auto">{a.changePoints.map((p) => {
+                              const e = EFFECT[p.verdict]
+                              return (
+                                <li key={p.day}>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-[11px] text-muted-foreground">{p.day}</span>
+                                    <Badge variant="outline" className={'px-1 py-0 text-[10px] font-normal ' + e.cls}>{e.label}</Badge>
+                                    <span className="tabular-nums text-muted-foreground">{p.before.success}/{p.before.d} → {p.after.success}/{p.after.d}{p.diff != null && p.verdict !== 'too-early' && p.verdict !== 'too-few-runs' ? ` (${scorePts(p.diff)} points, ${scorePts(p.lo!)} to ${scorePts(p.hi!)})` : ''}{p.overlaps ? ` · ${p.overlaps} later change day${p.overlaps === 1 ? '' : 's'} overlap` : ''}</span>
+                                  </div>
+                                  <ul className="ml-4 list-disc">{p.summaries.map((t, i) => <li key={i}><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px] font-normal">{CHANGE_KIND[a.changes.find((c) => c.rev === p.revs[i])?.kind ?? 'system']}</Badge>{t}{a.changes.find((c) => c.rev === p.revs[i])?.tuning && <span className="text-amber-700"> · {a.changes.find((c) => c.rev === p.revs[i])?.tuning}</span>}</li>)}</ul>
+                                </li>
+                              )
+                            })}</ul>
                           : <p className="text-muted-foreground">None in the last {w.weeks} weeks.</p>}
                       </div>
                     </td>

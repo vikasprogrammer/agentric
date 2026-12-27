@@ -90,6 +90,34 @@ export interface ChangeMark {
   tuning?: string;
 }
 
+/** Conversations compared on each side of a change (layer 2). Twenty is enough to see a 30-point move and
+ *  short enough that the next day's change is usually not inside the window on a busy agent. */
+export const EFFECT_N = 20;
+/** Comparable conversations each side needs before a change's effect is called at all. Smaller than the
+ *  agent verdict's bar because the effect is per change, and a wide interval already says "unclear". */
+export const EFFECT_MIN = 8;
+
+export type EffectVerdict = 'better' | 'worse' | 'no-clear-change' | 'too-early' | 'too-few-runs';
+
+/** One day's changes to an agent and what happened around them (layer 2 of docs/eval-plan.md). Changes are
+ *  grouped by day because retros apply several at once: they cannot be told apart from outside. */
+export interface ChangePoint {
+  day: string;
+  at: number;
+  revs: number[];
+  kinds: ChangeMark['kind'][];
+  summaries: string[];
+  before: { d: number; success: number };
+  after: { d: number; success: number };
+  /** Mix-adjusted change in success rate, after − before, when both sides had work. */
+  diff: number | null;
+  lo: number | null;
+  hi: number | null;
+  verdict: EffectVerdict;
+  /** Later change days that fall inside the after-window: the effect is theirs too. */
+  overlaps: number;
+}
+
 export interface AgentScorecard {
   agent: string;
   weeks: RateCell[];               // oldest → newest
@@ -102,6 +130,8 @@ export interface AgentScorecard {
   why: string;
   triggers: TriggerRow[];
   changes: ChangeMark[];
+  /** Each day's changes with a before/after on the same kinds of work, newest first. */
+  changePoints: ChangePoint[];
 }
 
 export interface Scorecard {
@@ -224,6 +254,54 @@ function changesOf(os: AgentOS, agent: string, since: number): ChangeMark[] {
   return out;
 }
 
+/**
+ * Before/after for each day an agent's instructions changed: the last {@link EFFECT_N} attempted
+ * conversations before against the first {@link EFFECT_N} after, compared inside each kind of work like
+ * the agent verdict. Observational: it says what happened around a change, not that the change caused it,
+ * and `overlaps` says when later changes share the after-window.
+ */
+export function changeEffects(list: ConversationOutcome[], changes: ChangeMark[], now = Date.now()): ChangePoint[] {
+  const attempted = list.filter((c) => c.verdict !== 'abandoned' && c.verdict !== 'noop').sort((a, b) => a.at - b.at);
+  const days = new Map<string, ChangeMark[]>();
+  for (const m of [...changes].sort((a, b) => a.at - b.at)) {
+    const d = new Date(m.at).toISOString().slice(0, 10);
+    days.set(d, [...(days.get(d) ?? []), m]);
+  }
+  const points = [...days.entries()];
+  const out: ChangePoint[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const [day, marks] = points[i];
+    const at = marks[0].at;
+    // The whole day's changes are one change point, so "after" starts after its LAST change.
+    const end = marks[marks.length - 1].at;
+    const before = attempted.filter((c) => c.at < at).slice(-EFFECT_N);
+    const after = attempted.filter((c) => c.at >= end).slice(0, EFFECT_N);
+    const lastAfter = after.length ? after[after.length - 1].at : end;
+    const overlaps = points.slice(i + 1).filter(([, m]) => m[0].at <= lastAfter).length;
+    const strata = new Map<string, { s1: number; d1: number; s2: number; d2: number }>();
+    for (const [side, rows] of [['after', after], ['before', before]] as const) {
+      for (const c of rows) {
+        const k = strata.get(c.trigger) ?? { s1: 0, d1: 0, s2: 0, d2: 0 };
+        if (side === 'after') { k.d1++; if (c.verdict === 'success') k.s1++; } else { k.d2++; if (c.verdict === 'success') k.s2++; }
+        strata.set(c.trigger, k);
+      }
+    }
+    const sd = stratifiedDiff([...strata.values()]);
+    let verdict: EffectVerdict;
+    if (!sd || sd.d1 < EFFECT_MIN || sd.d2 < EFFECT_MIN) verdict = now - end < 7 * DAY && after.length < EFFECT_N ? 'too-early' : 'too-few-runs';
+    else if (sd.hi < 0 && sd.diff <= -MIN_EFFECT) verdict = 'worse';
+    else if (sd.lo > 0 && sd.diff >= MIN_EFFECT) verdict = 'better';
+    else verdict = 'no-clear-change';
+    out.push({
+      day, at, revs: marks.map((m) => m.rev), kinds: [...new Set(marks.map((m) => m.kind))], summaries: marks.map((m) => m.summary),
+      before: { d: before.length, success: before.filter((c) => c.verdict === 'success').length },
+      after: { d: after.length, success: after.filter((c) => c.verdict === 'success').length },
+      diff: sd?.diff ?? null, lo: sd?.lo ?? null, hi: sd?.hi ?? null, verdict, overlaps,
+    });
+  }
+  return out.reverse();
+}
+
 /** Build the scorecard for every agent with work in the last {@link WEEKS} weeks (or just `agents`). */
 export function buildScorecard(os: AgentOS, opts: { now?: number; agents?: string[] } = {}): Scorecard {
   const now = opts.now ?? Date.now();
@@ -231,7 +309,9 @@ export function buildScorecard(os: AgentOS, opts: { now?: number; agents?: strin
   const since = now - span;
   const want = opts.agents ? new Set(opts.agents) : undefined;
 
-  const convos = foldConversations(deriveRunOutcomes(os, { since, until: now })).filter((c) => !want || want.has(c.agent));
+  // The change-effect windows reach back before the oldest change in the period, so read one extra window.
+  const one = opts.agents?.length === 1 ? opts.agents[0] : undefined;
+  const convos = foldConversations(deriveRunOutcomes(os, { since: since - EFFECT_N * DAY, until: now, ...(one ? { agent: one } : {}) })).filter((c) => !want || want.has(c.agent));
   const runs = os.db
     .prepare(
       "SELECT id, agent, claude_session_id, spawned_by, created_at, cost_usd, gov_approvals, gov_denied FROM term_sessions " +
@@ -276,7 +356,8 @@ export function buildScorecard(os: AgentOS, opts: { now?: number; agents?: strin
       ? { diff: sd.diff, lo: sd.lo, hi: sd.hi, comparableRecent: sd.d1, comparableBaseline: sd.d2, coverage: attempted ? sd.d1 / attempted : 0 }
       : null;
     const { verdict, why } = verdictOf(change);
-    agents.push({ agent, weeks, recent, baseline, change, verdict, why, triggers, changes: changesOf(os, agent, since) });
+    const changes = changesOf(os, agent, since);
+    agents.push({ agent, weeks, recent, baseline, change, verdict, why, triggers, changes, changePoints: changeEffects(list, changes, now) });
   }
   // Worst news first, then the busiest.
   const order: Record<ScoreVerdict, number> = { degrading: 0, improving: 1, steady: 2, 'too-few-runs': 3 };

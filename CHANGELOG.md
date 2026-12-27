@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.531.0] - 2026-12-27
+
+### Added
+- **The scorecard shows what followed each change to an agent.** Each day an agent's instructions changed
+  (retros apply several edits a night, so a day is the unit) gets a before/after: up to 20 conversations
+  before against up to 20 after, on the same kinds of work, called better or worse only when the change is
+  bigger than the noise, with later changes in the window counted as overlaps. The same lines go into the
+  agent's next retro, which is told to read the runs and consider putting the old text back when a day
+  reads worse. Layer 2 of `docs/eval-plan.md`.
+  **For admins:** open an agent on Insights → Scorecard to see each day its instructions changed and whether its success rate moved afterwards. [Open Insights](#/insights)
+
 ## [0.530.1] - 2026-12-27
 
 ### Fixed

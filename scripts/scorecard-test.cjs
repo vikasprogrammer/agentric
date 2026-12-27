@@ -116,6 +116,28 @@ console.log('\n\x1b[1mScorecard — is each agent getting better or worse?\x1b[0
   assert(audits === 3, 'only transitions are audited (fall, recover, fall)', String(audits));
 }
 
+// ── layer 2: what followed each day of changes ────────────────────────────────────────────────────
+{
+  const { effectLines } = require(path.join(ROOT, 'dist/edge/retro.js'));
+  const conv = (daysAgo, ok, trigger = 'automation:au_x') => ({ convoId: 'c' + Math.random(), agent: 'a', verdict: ok ? 'success' : 'failure', basis: 'reported', runs: 1, at: NOW - daysAgo * DAY, trigger });
+  const list = [];
+  for (let i = 0; i < 20; i++) list.push(conv(30 - i * 0.5, i % 10 !== 0));   // 90% before day 20
+  for (let i = 0; i < 20; i++) list.push(conv(19 - i * 0.5, i % 5 < 2));      // 40% after
+  const mark = (daysAgo, rev, kind = 'retro', summary = 'retro 2026-12-01: tighten step 3') => ({ at: NOW - daysAgo * DAY, rev, kind, author: 'owner@x', summary });
+  const pts = SC.changeEffects(list, [mark(19.8, 1), mark(19.7, 2, 'person', 'shorter intro')], NOW);
+  assert(pts.length === 1 && pts[0].revs.join() === '1,2', "one day's changes are one change point (retros apply several at once)");
+  assert(pts[0].verdict === 'worse' && pts[0].before.success === 18 && pts[0].after.success === 8, 'a 90% → 40% fall after a change reads worse', JSON.stringify(pts[0]));
+  const early = SC.changeEffects(list, [mark(1, 3)], NOW)[0];
+  assert(early.verdict === 'too-early', 'a change from yesterday with little work since is too early', early.verdict);
+  const two = SC.changeEffects(list, [mark(19.8, 1), mark(15, 4)], NOW);
+  assert(two.find((p) => p.revs[0] === 1).overlaps === 1, 'a later change inside the after-window is counted as an overlap');
+  assert(two[0].revs[0] === 4, 'newest change day first');
+  const lines = effectLines(pts);
+  assert(lines.length === 3 && /WORSE/.test(lines[1]) && /18\/20 → 8\/20/.test(lines[1]) && /tighten step 3/.test(lines[1]) && !/retro 2026/.test(lines[1]), 'the retro pack names the change, the numbers and WORSE', lines.join('\n'));
+  assert(/Proposing the old text back/.test(lines[2]), '…and tells the retro what to do about it');
+  assert(effectLines([]).length === 0, 'no changes, no section');
+}
+
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`\nscorecard: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

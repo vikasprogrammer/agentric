@@ -24,6 +24,7 @@ import type { TerminalManager } from '../terminal';
 import type { AgentManifest } from '../types';
 import { newId } from '../id';
 import { deriveRunOutcomes, foldConversations, type OutcomeBasis, type RunVerdict } from './outcome';
+import { buildScorecard, type ChangePoint } from './scorecard';
 import {
   agentEditable, applyAgentEdit, assessClaudeMdEdit, assessClaudeMdSize, contentHash, readAgentSnapshot,
   resolveClaudeMd, CLAUDE_MD_BUDGET, CLAUDE_MD_BUDGET_WARN, type ClaudeMdEdit, type ClaudeMdPatch,
@@ -155,6 +156,8 @@ export interface RetroPack {
   prompt: { chars: number; budget: number; runs30d: number; bytesTimesRuns: number };
   /** Decided findings (applied/rejected/…), newest first, with recurrence. */
   prior: PriorFinding[];
+  /** What followed each recent day of changes to this agent (scorecard layer 2), newest first. */
+  effects: ChangePoint[];
   /** This agent's findings still awaiting review. */
   open: OpenFinding[];
   /** Other agents' pending proposals to change this agent's CLAUDE.md. */
@@ -325,6 +328,36 @@ function noteSummary(payload: Record<string, unknown>): string {
   return '(empty)';
 }
 
+/** The last few days this agent's instructions changed, with what followed (docs/eval-plan.md layer 2).
+ *  Never fails a pack: the scorecard is a read-only aid, so an error just leaves the section out. */
+function recentEffects(os: AgentOS, agent: string, until: number): ChangePoint[] {
+  try {
+    const a = buildScorecard(os, { now: until, agents: [agent] }).agents.find((x) => x.agent === agent);
+    return (a?.changePoints ?? []).filter((p) => until - p.at <= 21 * DAY).slice(0, 6);
+  } catch { return []; }
+}
+
+const WHO: Record<string, string> = { retro: 'retros', person: 'a person', self: 'you, mid-run', 'other-agent': 'another agent', system: 'the system' };
+/** The pack's "what happened after your recent changes" lines. Exported for the test. */
+export function effectLines(effects: ChangePoint[]): string[] {
+  if (!effects.length) return [];
+  const pts = (x: number) => `${x >= 0 ? '+' : ''}${Math.round(x * 100)}`;
+  const L = ['**What happened after your recent changes** (success on the same kinds of work, the conversations before each day\'s changes against those after; it shows what followed a change, not proof the change caused it):'];
+  for (const p of effects) {
+    const what = `${p.summaries.length} change${p.summaries.length === 1 ? '' : 's'} by ${p.kinds.map((k) => WHO[k] ?? k).join(' and ')}: ${p.summaries.slice(0, 2).map((x) => `"${clip(x.replace(/^retro \S+: /, '').replace(/ \(approved by [^)]*\)$/, ''), 90)}"`).join(', ')}${p.summaries.length > 2 ? ', …' : ''}`;
+    const nums = `${p.before.success}/${p.before.d} → ${p.after.success}/${p.after.d}`;
+    const verdict = p.verdict === 'worse' ? `WORSE (${pts(p.diff!)} points, 95% interval ${pts(p.lo!)} to ${pts(p.hi!)})`
+      : p.verdict === 'better' ? `better (${pts(p.diff!)} points)`
+      : p.verdict === 'no-clear-change' ? 'no clear change'
+      : p.verdict === 'too-early' ? 'too early to tell' : 'too few runs to tell';
+    L.push(`- ${p.day}, ${what}: ${verdict}, ${nums}${p.overlaps ? `; ${p.overlaps} later change day${p.overlaps === 1 ? '' : 's'} overlap` : ''}`);
+  }
+  if (effects.some((p) => p.verdict === 'worse')) {
+    L.push('  A day marked WORSE: open the runs after it before adding more text. Proposing the old text back is a fine finding.');
+  }
+  return L;
+}
+
 /**
  * The deterministic evidence for one agent over `[since, until)`. Reads only; spawns nothing.
  */
@@ -381,6 +414,7 @@ export function buildPack(os: AgentOS, agent: string, since: number, until: numb
     lessons, notes,
     prompt: { chars: claudeMd.length, budget: CLAUDE_MD_BUDGET, runs30d, bytesTimesRuns: claudeMd.length * runs30d },
     prior, open,
+    effects: recentEffects(os, agent, until),
     proposals: openProposalsFor(os, agent),
     // Every run in the window is citable, not just the shown ones: a finding about a success pattern
     // (or a prune) may legitimately point at a run that didn't fail.
@@ -633,6 +667,8 @@ export function buildTask(p: RetroPack, day: string): string {
     for (const pr of p.proposals) L.push(`- from ${pr.from}, ${fmtTs(pr.createdAt)}${pr.rationale ? `: ${clip(pr.rationale, 300).replace(/\n+/g, ' ')}` : ''}`);
     L.push('');
   }
+  const eff = effectLines(p.effects ?? []);
+  if (eff.length) { L.push(...eff); L.push(''); }
   if (p.prior.length) {
     L.push('**Your earlier findings:**');
     for (const f of p.prior) {
