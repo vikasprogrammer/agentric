@@ -50,8 +50,14 @@ console.log('\n\x1b[1mDerived outcome — rules over observed facts, not the age
   assert(verdictOf(up).verdict === 'success' && verdictOf(up).basis === 'human-rating', '👍 outranks a reported failure');
   assert(verdictOf(down).verdict === 'failure' && verdictOf(down).basis === 'human-rating', '👎 outranks a reported success');
 
-  const crashed = mkRun({ status: 'crashed', outcome: 'success' });
-  assert(verdictOf(crashed).verdict === 'failure' && verdictOf(crashed).basis === 'crashed', 'a crash outranks a reported success');
+  const crashed = mkRun({ status: 'crashed' });
+  assert(verdictOf(crashed).verdict === 'failure' && verdictOf(crashed).basis === 'crashed', 'a crash with nothing recorded is a failure');
+  // Scorer v3: round-4 blind labels found 3 of 3 `crashed` runs were finished work, killed by a server
+  // restart after they had reported. A crash outranks silence, not what the run already recorded.
+  const crashedAfterReport = mkRun({ status: 'crashed', outcome: 'success' });
+  assert(verdictOf(crashedAfterReport).basis === 'reported' && verdictOf(crashedAfterReport).verdict === 'success', 'a crash AFTER a report does not erase the report');
+  const saidUnknown = mkRun({ status: 'crashed', outcome: 'unknown' });
+  assert(verdictOf(saidUnknown).basis === 'crashed', "a report of 'unknown' says nothing, so the crash stands");
 
   const early = mkRun({ activeMs: 9_000, toolCalls: 2 });
   assert(verdictOf(early).basis === 'died-early' && verdictOf(early).verdict === 'failure', 'an automation run dead in 9s is a failure');
@@ -90,6 +96,15 @@ console.log('\n\x1b[1mDerived outcome — rules over observed facts, not the age
 
   const stopped = mkRun({ spawnedBy: 'task:tsk_stop', status: 'stopped', toolCalls: 90 });
   assert(verdictOf(stopped).verdict === 'incomplete' && verdictOf(stopped).basis === 'stopped-midway', 'a killed unattended run is incomplete, never a success');
+
+  // …unless the run itself closed its task first (its id on the task.completed audit): it finished, and
+  // was stopped afterwards (scorer v3).
+  const closedThenStopped = mkRun({ spawnedBy: 'task:tsk_closed', status: 'stopped', toolCalls: 90 });
+  aos.audit.append({ ts: NOW - 3000_000, runId: closedThenStopped, tenant: aos.tenant, principal: 'agent:worker', type: 'task.completed', data: { taskId: 'tsk_closed' } });
+  const crashedAfterClose = mkRun({ spawnedBy: 'task:tsk_closed2', status: 'crashed', toolCalls: 40 });
+  aos.audit.append({ ts: NOW - 3000_000, runId: crashedAfterClose, tenant: aos.tenant, principal: 'agent:worker', type: 'task.completed', data: { taskId: 'tsk_closed2' } });
+  assert(verdictOf(closedThenStopped).verdict === 'success' && verdictOf(closedThenStopped).basis === 'task-completed', 'a run stopped AFTER closing its own task succeeded');
+  assert(verdictOf(crashedAfterClose).verdict === 'success' && verdictOf(crashedAfterClose).basis === 'task-completed', 'a run that crashed AFTER closing its own task succeeded');
 }
 
 // ── the transcript layer (Step 1b) ─────────────────────────────────────────────────────────────────

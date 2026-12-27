@@ -19,6 +19,8 @@ if (!process.env.AGENT_OS_HOME) { console.error('refusing to run without AGENT_O
 
 const { loadAgentOS } = require(path.join(ROOT, 'dist/kernel.js'));
 const { deriveRunOutcomes, foldConversations } = require(path.join(ROOT, 'dist/edge/outcome.js'));
+const { registerTranscriptRoot } = require(path.join(ROOT, 'dist/edge/conversation.js'));
+for (const dir of (process.env.AOS_TRANSCRIPT_ROOTS || '').split(':').filter(Boolean)) registerTranscriptRoot(dir);
 
 // Which label set to score. Defaults to round 1; pass a path to score a later, independent round.
 const LABELS = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, 'outcome-labels.json');
@@ -65,7 +67,37 @@ if (unscorable.length) {
 console.log(`  exact agreement        ${agree}/${judged.length}  ${pct(agree)}`);
 console.log(`  sign agreement         ${signAgree}/${judged.length}  ${pct(signAgree)}   (landed vs didn't)`);
 console.log(`  baseline: always-success  ${alwaysSuccess}/${judged.length}  ${pct(alwaysSuccess)}`);
-console.log(`  of which the report alone got right: ${reportedOnly}\n`);
+console.log(`  of which the report alone got right: ${reportedOnly}`);
+
+// The sample is STRATIFIED by basis (rare rules over-drawn), so its raw agreement is not the agreement of
+// the scorecard's population. Re-weight each stratum by its share of all scorable conversations: that is the
+// number to quote for "how often is a verdict on the scorecard right". The strata are the ones the sample
+// was DRAWN from (`_strata` in the labels file, written by the sampler): weighting by the CURRENT basis would
+// let a rule change re-weight the very sample measuring it. Older label files without `_strata` fall back
+// to the current basis.
+{
+  const strata = JSON.parse(fs.readFileSync(LABELS, 'utf8'))._strata;
+  const all = [...convos.values()].filter((c) => c.verdict !== 'abandoned');
+  const share = new Map(strata ? Object.entries(strata.share) : []);
+  if (!strata) for (const c of all) share.set(c.basis, (share.get(c.basis) ?? 0) + 1 / all.length);
+  const stratumOf = (r) => (strata ? strata.stratumOf[r.id] ?? r.basis : r.basis);
+  let w = 0, wExact = 0, wSign = 0;
+  const per = new Map();
+  for (const r of judged) { const k = stratumOf(r); const a = per.get(k) ?? []; a.push(r); per.set(k, a); }
+  for (const [basis, list] of per) {
+    const sh = share.get(basis) ?? 0;
+    w += sh;
+    wExact += sh * (list.filter((r) => r.human === r.derived).length / list.length);
+    wSign += sh * (list.filter((r) => sign(r.human) === sign(r.derived)).length / list.length);
+  }
+  const uncovered = [...share].filter(([b]) => !per.has(b)).map(([b, sh]) => `${b} ${Math.round(sh * 100)}%`);
+  if (w) console.log(`  population-weighted:   exact ${Math.round((wExact / w) * 100)}%, sign ${Math.round((wSign / w) * 100)}%  (each ${strata ? 'sampling stratum' : 'basis'} weighted by its share of the population${uncovered.length ? `; not sampled: ${uncovered.join(', ')}` : ''})`);
+  console.log(`  per ${strata ? 'sampling stratum' : 'basis'} (agree/labelled, share of population):`);
+  for (const [basis, list] of [...per].sort((a, b) => (share.get(b[0]) ?? 0) - (share.get(a[0]) ?? 0))) {
+    console.log(`    ${basis.padEnd(16)} ${list.filter((r) => r.human === r.derived).length}/${list.length}   ${Math.round((share.get(basis) ?? 0) * 100)}%`);
+  }
+  console.log('');
+}
 
 const confusion = new Map();
 for (const r of judged) {
