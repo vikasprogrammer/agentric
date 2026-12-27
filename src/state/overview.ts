@@ -1,6 +1,6 @@
 /**
  * The Overview page's one setting: which goal is the company's main one. Everything else on the page follows the
- * goal tree under it, so there is no second list to keep in step with the goals. (Until v0.529.0 the page also kept
+ * goal tree under it, so there is no second list to keep in step with the goals. (Until v0.530.0 the page also kept
  * "areas", each pointing at a goal; they repeated the goals under the main one and could miss one.)
  */
 import type { Goal } from '../types';

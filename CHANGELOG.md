@@ -8,7 +8,7 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
-## [0.529.0] - 2026-12-27
+## [0.530.0] - 2026-12-27
 
 ### Changed
 - **A goal has one Work tab: its bets, each with its tasks.** Bets and tasks were two tabs, and a bet showed only a count.
@@ -27,6 +27,30 @@ new version heading in the same commit.
 
 ### Added
 - **A goal can be put under another goal** with "Part of" on the goal's page. Loops are refused.
+
+## [0.529.0] - 2026-12-27
+
+### Added
+- **Agent scorecard: is each agent getting better or worse?** Insights opens on a new Scorecard tab (the
+  retro suggestions move to the tab beside it). Per agent: six weekly success-rate bars, the last 14 days
+  against the 28 before with 95% intervals, cost per success, approvals and gate refusals per run, and
+  every change to its instructions in the period, labelled by who made it (a retro, a person, the agent
+  itself). The verdict compares like with like (each automation, then task / goal / … separately), so a
+  fortnight of harder work does not read as a worse agent, and it only calls a change of 10+ points whose
+  interval excludes zero with 15+ comparable conversations on each side. An hourly, spawn-free sweep posts
+  one card to admins when an agent turns "getting worse" and closes it when it recovers. Layer 1 of
+  `docs/eval-plan.md`, which also lays out per-change before/after and replay evals.
+  **For admins:** Insights now shows whether each agent is improving, steady or getting worse, judged on
+  the same kinds of work, with the changes made to it alongside; you get a card if one gets worse. [Open Insights](#/insights)
+
+### Fixed
+- **Fast automation runs that reported success were scored as crashes.** The `died-early` rule (an
+  automation run under 30 s that called a tool is a runtime death) was written when no such run had ever
+  called `report`. Agents got faster: on one tenant 193 runs in six weeks finished in ~25 s with 7-10 tool
+  calls and a reported success, and each was scored a failure. That made two agents look like they had
+  collapsed (94% → 41% and 71% → 14%), raised false runtime-death alerts and fed fake failures into their
+  retros. A run that reported is now never a died-early death, and retro runs are no longer scored as the
+  agent's own work (scorer v2, `SCORER_VERSION` in `src/edge/outcome.ts`).
 
 ## [0.528.0] - 2026-12-27
 

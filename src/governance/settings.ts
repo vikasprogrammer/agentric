@@ -1234,7 +1234,7 @@ export class SettingsStore {
   }
 
   // ── Overview page (src/state/overview.ts) ──
-  /** The main goal, or none. A row written before v0.529.0 also holds areas, which are ignored. */
+  /** The main goal, or none. A row written before v0.530.0 also holds areas, which are ignored. */
   overview(): OverviewConfig {
     try {
       const v = JSON.parse(this.getRow(OVERVIEW_KEY)?.value ?? '') as OverviewConfig;

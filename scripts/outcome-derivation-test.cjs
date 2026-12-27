@@ -68,6 +68,14 @@ console.log('\n\x1b[1mDerived outcome — rules over observed facts, not the age
 
 // ── the guards that cost a wrong answer on live data ───────────────────────────────────────────────
 {
+  // Scorer v2: agents got faster. A 25 s automation run that called 8 tools and reported success was alive
+  // to the end (193 such runs in six weeks on one tenant were scored deaths).
+  const fast = mkRun({ activeMs: 25_000, toolCalls: 8, outcome: 'success' });
+  assert(verdictOf(fast).verdict === 'success' && verdictOf(fast).basis === 'reported', 'a fast automation run that REPORTED is not a died-early death');
+  const retro = mkRun({ spawnedBy: 'retro:rtr_1', outcome: 'failure' });
+  assert(verdictOf(retro) === undefined, "a retro run is not scored as the agent's work");
+  assert(verdictOf(fast).trigger === 'automation:au_1' && verdictOf(mkRun({ spawnedBy: 'task:tsk_x' })).trigger === 'task', 'each run carries its trigger group');
+
   const shortTask = mkRun({ spawnedBy: 'task:tsk_short', activeMs: 8_000, toolCalls: 3 });
   assert(verdictOf(shortTask).basis !== 'died-early', 'a TASK run finishing in 8s is not a died-early failure (smoke tests are fast)');
 

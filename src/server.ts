@@ -71,6 +71,9 @@ import { summarizeConversation } from './edge/summarize';
 import { artifactThumb } from './edge/artifact-thumbs';
 import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
 import { listFindings, pendingCounts, pendingFindings } from './edge/retro';
+import { buildScorecard, type Scorecard } from './edge/scorecard';
+/** One scorecard per tenant runtime, kept a minute: it is recomputed from runs, never stored. */
+const scorecardCache = new WeakMap<object, { at: number; card: Scorecard }>();
 import { workContextFor } from './edge/work-context';
 import { automationEditBase, buildAutomationEditBrief, planAutomationEdit, planAutomationLifecycle, agentAutomationView, editStateOf, EDITABLE_TYPES, LIFECYCLE_ACTIONS, type AutomationLifecycle } from './edge/automation-edit';
 import { chooseAgent, dispatch, routerBrain, routableAgents, addressedAgent, RouteDecision } from './edge/router';
@@ -3754,6 +3757,16 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // /api/automations/proposals). Rewriting another agent's system prompt is a privilege-bearing act — the
   // approve gate is OWNER-only AND the owner must be able to run the target (owners run everything, so this
   // is belt-and-suspenders that also future-proofs a narrower run model). Nothing is applied until approve.
+  // ── The agent scorecard (docs/eval-plan.md): is each agent getting better or worse? ─────────────────
+  // Recomputed from recorded runs (~0.2 s on the busiest tenant) and cached a minute per tenant.
+  if (method === 'GET' && p === '/api/scorecard') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const hit = scorecardCache.get(os);
+    if (hit && Date.now() - hit.at < 60_000) return sendJson(res, 200, hit.card);
+    const card = buildScorecard(os);
+    scorecardCache.set(os, { at: Date.now(), card });
+    return sendJson(res, 200, card);
+  }
   // ── Retros (docs/retro-plan.md): an agent's findings about itself, reviewed here ──────────────────
   if (method === 'GET' && p === '/api/retro/findings') {
     const agent = url.searchParams.get('agent') || '';

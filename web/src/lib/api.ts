@@ -1258,6 +1258,22 @@ export interface AutomationProposal {
  *  only the changed keys (the delta); `claudeMd`, when present, is the full replacement system prompt. */
 /** Nightly self-retros (docs/retro-plan.md). */
 export interface RetroConfig { enabled: boolean; hour: number; maxConcurrent: number }
+/** The agent scorecard (docs/eval-plan.md; server: src/edge/scorecard.ts). Rates are fractions 0..1. */
+export type ScoreVerdict = 'improving' | 'degrading' | 'steady' | 'too-few-runs'
+export interface ScoreCell { from: number; to: number; n: number; success: number; failure: number; partial: number; incomplete: number; noop: number; unknown: number; rate: number | null; lo: number | null; hi: number | null }
+export interface ScoreWindow extends ScoreCell { runs: number; costPerSuccess: number | null; approvalsPerRun: number | null; deniedPerRun: number | null }
+export interface AgentScorecard {
+  agent: string
+  weeks: ScoreCell[]
+  recent: ScoreWindow
+  baseline: ScoreWindow
+  change: { diff: number; lo: number; hi: number; comparableRecent: number; comparableBaseline: number; coverage: number } | null
+  verdict: ScoreVerdict
+  why: string
+  triggers: Array<{ trigger: string; label: string; recent: { d: number; success: number }; baseline: { d: number; success: number } }>
+  changes: Array<{ at: number; rev: number; kind: 'retro' | 'person' | 'self' | 'other-agent' | 'system'; author: string; summary: string; tuning?: string }>
+}
+export interface ScorecardResp { scorer: number; at: number; windows: { recentDays: number; baselineDays: number; weeks: number }; agents: AgentScorecard[]; error?: string }
 export interface RetroRecurrence { verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked'; after: number; recurrences: number }
 export interface RetroFinding {
   id: string
@@ -2567,6 +2583,7 @@ export const api = {
   retroFindings: (agent: string) => call<{ findings: RetroFinding[]; runs: RetroRun[]; pendingNotes: number; config: RetroConfig; canApprove: boolean; error?: string }>('GET', '/api/retro/findings?agent=' + encodeURIComponent(agent)),
   decideRetroFinding: (id: string, approve: boolean) => call<{ ok?: boolean; status?: string; rev?: number | null; conflict?: boolean; error?: string }>('POST', `/api/retro/findings/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, {}),
   retroPending: () => call<{ findings: Array<RetroFinding & { applies: boolean; canApprove: boolean }>; config: RetroConfig; error?: string }>('GET', '/api/retro/pending'),
+  scorecard: () => call<ScorecardResp>('GET', '/api/scorecard'),
   retroPendingCounts: () => call<{ counts: Record<string, number>; error?: string }>('GET', '/api/retro/pending/counts'),
   decideRetroFindings: (ids: string[], approve: boolean) => call<{ results?: Array<{ id: string; agent: string; ok: boolean; status?: string; conflict?: boolean; error?: string }>; error?: string }>('POST', '/api/retro/findings/bulk', { ids, approve }),
   runRetro: (agent: string, force: boolean) => call<{ spawned?: boolean; retroId?: string; sessionId?: string; reason?: string; triggers?: string[]; error?: string }>('POST', '/api/retro/run', { agent, force }),

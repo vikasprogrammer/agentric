@@ -640,8 +640,18 @@ Key modules:
   is decided by the SERVER (`approvalFor`, human for every v1 finding). Applied via `applyAgentEdit` after
   re-resolving against the current prompt; recurrence of the cited failure feeds the next pack. ⚠ While
   `retro_config.enabled`, `/api/agents/update` QUEUES an agent's own CLAUDE.md change (`retro_notes`)
-  instead of applying it: the retro is the prompt's one writer. Off by default. Reviewed fleet-wide on **Insights** (one list, approve/reject each or all; an amber
+  instead of applying it: the retro is the prompt's one writer. Off by default. Reviewed fleet-wide on **Insights → Retro suggestions** (one list, approve/reject each or all; an amber
   marker on the agents list). Pinned by `scripts/retro-test.cjs`.
+- `src/edge/scorecard.ts` — the **agent scorecard** (layer 1 of `docs/eval-plan.md`): is each agent getting
+  better or worse? Recomputed on demand from recorded runs via `outcome.ts` (never snapshotted, so a scorer
+  fix re-draws history instead of looking like an agent change; `SCORER_VERSION` names the rules). Success =
+  success ÷ (scorable − noop) with Wilson intervals; the verdict compares the last 14 days with the 28 before
+  WITHIN each trigger group (Cochran–Mantel–Haenszel), and calls a change only with ≥15 comparable
+  conversations per side, an interval excluding zero and ≥10 points. Hourly spawn-free sweep → one admin card
+  when an agent turns `degrading` (guard: `scorecard.reviewed` audit). `GET /api/scorecard`, Insights →
+  Scorecard. ⚠ Check the scorer before believing a trend: the first live look showed two "collapsing" agents
+  that had only got faster (`died-early` scored fast reporting runs as deaths, fixed in scorer v2). Pinned by
+  `scripts/scorecard-test.cjs`.
 - `src/edge/consolidation.ts` — the **consolidation gardener** (lever 4 of the learning loop): selects
   recent fleet **episodes + lessons** since a watermark (`learning.consolidated` audit) and spawns a
   governed **headless `consolidator` agent** (provisioned into `<home>/agents/consolidator`) that

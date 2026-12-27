@@ -1,0 +1,106 @@
+# Eval plan: are the agents getting better or worse?
+
+Retros change an agent's prompt every night (`docs/retro-plan.md`). Nothing yet says whether those
+changes, or any other change, made the agent better. On the first live tenant, 160+ retro findings were
+approved in one-minute batches without being read, so the human review measured nothing either. This plan
+builds the measurement in three layers, cheapest first, and then lets the measurement take over most of
+that review.
+
+## What the live data says (northwind, 6 weeks to 2026-12-27)
+
+- **Volume decides what can be measured.** Two agents run about 90 conversations a week; most run 7 to 15.
+  At 10 runs a week, a weekly success rate moves by ±25 points on noise alone. Week-on-week comparisons
+  per agent are not evidence, and a scorecard that shows them as trends would teach people to read noise.
+- **A degraded agent went unnoticed for three weeks**, or seemed to: one agent's success rate read 14-25%
+  from 71%. Nothing in the console flagged it.
+- **The scorer was wrong, not the agent.** That collapse, and a 94% → 41% fall on the busiest agent, were
+  both the `died-early` rule (`src/edge/outcome.ts`): an automation run under 30 s that called a tool was
+  scored a runtime death, on the evidence that no such run had ever called `report`. Agents got faster:
+  193 runs in six weeks finished in about 25 s with 7 to 10 tool calls and reported success, and every one
+  was scored a failure. It also fed the runtime-death alert and every retro pack for those agents. So the
+  first rule of this plan: **check the scorer before believing a trend it draws.**
+
+## Layer 1: the scorecard (observational, no extra spend)
+
+One row per agent, recomputed on demand from the runs already recorded. Nothing is snapshotted: every
+week is scored by the CURRENT rules, so a scorer fix re-scores history instead of showing up as a jump in
+the agent's line. `SCORER_VERSION` in `outcome.ts` names the rules a scorecard was drawn with.
+
+Per agent:
+
+- **Success rate** = success ÷ (scorable − noop), with a Wilson 95% interval, for each of the last six
+  weeks and for two comparison windows: the **last 14 days** against the **28 days before**. `noop`
+  (a run that called nothing) is shown beside it, not inside it: an automation that wakes, finds nothing
+  and stops should not read as a failure, and a broken one that does nothing every time shows up as a
+  noop share instead.
+- **Cost per successful conversation** (a conversation's cost is the max of its runs: cost is cumulative
+  per transcript), **approvals asked per run** and **gate denials per run** for the same two windows.
+- **Unknown share**, so a rate sitting on a large residual of undecided runs is visibly weak.
+- **What changed and when**: every prompt revision in the window, labelled by who made it (retro, a
+  person, the agent itself, the system) and whether it changed the model or effort.
+
+**The verdict** (`improving`, `degrading`, `steady`, `too few runs`) compares the two windows **within the
+same kind of work**: runs are grouped by trigger (each automation separately, then task / poke / goal /
+other), the difference is taken inside each group and combined with Cochran–Mantel–Haenszel weights. That
+stops "more hard tickets this fortnight" from reading as the agent getting worse. It calls a change only
+when both windows hold at least 15 comparable conversations, the 95% interval of the difference excludes
+zero, and the difference is at least 10 points. Anything else is `steady` or `too few runs`, said plainly.
+
+**One card per agent, only on a change of verdict.** Off the scheduler tick (hourly, spawn-free), an agent
+that turns `degrading` gets one owner/admin card naming the drop, the kind of work it is in and the
+changes made just before it. The card closes when the agent recovers. The guard is the
+`scorecard.reviewed` audit event, the same pattern as the goal review, so a restart never re-alarms.
+
+**Where it lives:** Insights gets a Scorecard tab beside the retro suggestions (`GET /api/scorecard`).
+
+## Layer 2: did this change work? (observational, per change)
+
+Generalise the retro recurrence check (`recurrence()` in `retro.ts`), which today can judge only 6 of 163
+applied findings because most findings fix no specific failed run:
+
+- Every applied change, retro or not, gets a before/after on the SAME trigger groups as layer 1: the N
+  conversations before the change against the N after, N = min(available, 20).
+- Each retro finding states what would show it worked: a failure that should stop, a cost that should
+  fall, a denial that should go away. A finding that can name nothing measurable is a fact correction, and
+  is labelled as such instead of being counted as a fix.
+- A change whose after-window is clearly worse is flagged on the scorecard and to the reviewer, with a
+  one-click revert (revisions already make every prompt change revertable).
+
+This only answers for agents with volume. For the rest it says "not enough runs to tell", and that is
+the honest answer.
+
+## Layer 3: replay evals (controlled, costs tokens)
+
+The only layer that can say a change CAUSED an improvement, and the only one that works for low-volume
+agents.
+
+- **Eval sets from real work.** Per agent, a frozen set of 10 to 30 past tasks: recent successes (to catch
+  regressions) and the failures its retros cited (to check a fix). Each item keeps the task text, the
+  inputs the run saw, and what the good run did.
+- **Record-only gate.** Every side effect already passes the gateway, so a replay runs the agent with the
+  gate in a mode that records each intended effect and executes none, returning canned results for reads
+  where it can. This is the piece to build; everything else reuses existing machinery.
+- **Paired comparison.** Old prompt against new prompt on the same items, judged against the recorded good
+  run (did it reach the same outcome, take the same effects, at what cost), with the bootstrap interval
+  and refusal-to-call-noise logic `npm run bench:output-style` already has.
+- Start with the two high-volume agents, where layer 2 can cross-check layer 3.
+
+## Closing the loop with retros
+
+Once layers 2 and 3 exist, the approval rule changes (retro plan v2):
+
+- A low-risk finding (a fact correction, removing stale text, a small edit within budget) is replayed; if
+  it is no worse, it applies automatically and appears in a daily digest.
+- A finding that makes the replay worse is rejected or reverted, and the reviewer is told.
+- A human still decides anything touching safety rules, permissions or another agent, and large growth.
+
+## Order of work
+
+1. **Scorer fix + scorecard + degradation card** (this PR). Fixes `died-early` (a run that reported is not
+   dead) and stops `retro:` runs being scored as the agent's own work.
+2. **Scorer audit.** Re-run the blind-label falsifier (`scripts/outcome-label-sample.cjs` /
+   `outcome-label-score.cjs`) on a fresh 50-conversation sample, and repeat it whenever the scorer
+   changes. Publish agreement next to the scorecard.
+3. **Per-change before/after** on the scorecard and in the retro pack; findings state their measure.
+4. **Record-only gate + replay harness** for the two high-volume agents.
+5. **Retro v2 auto-apply** gated on layers 2 and 3.
