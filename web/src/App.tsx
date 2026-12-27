@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type ScorecardResp, type AgentScorecard, type ScoreVerdict } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -1178,8 +1178,9 @@ function onNavClick(go: () => void) {
  *  which resolves to no session and lands on a dead terminal. Returns the target, or null for an ordinary
  *  session-backed notification. Legacy cards (predating the routed args) fall back to the Insights page. */
 function insightTarget(m: Msg): { route: Route; detail?: string; label: string } | null {
-  if (m.type !== 'notification' || !m.sessionId?.startsWith('insight:')) return null
   const a = (m.args ?? {}) as { route?: string; detail?: string }
+  // A system card that names its page (the scorecard's degradation card) deep-links the same way.
+  if (m.type !== 'notification' || !(m.sessionId?.startsWith('insight:') || (m.sessionId?.startsWith('system:') && a.route))) return null
   const route = (ROUTES as string[]).includes(a.route ?? '') ? (a.route as Route) : 'insights'
   const label = a.detail === 'policy' ? 'Policy' : ROUTE_TITLES[route] ?? 'Insights'
   return { route, detail: a.detail, label }
@@ -5654,7 +5655,7 @@ const REVIEW_KINDS: Record<string, { page: Route; detail?: string; label: string
   'secret.request': { page: 'settings', detail: 'secrets', label: 'Settings → Secrets' },
   'automation.proposed': { page: 'automations', label: 'Automations' },
   'agent.update.proposed': { page: 'agents', label: 'Agents' },
-  'retro.findings': { page: 'insights', label: 'Insights' },
+  'retro.findings': { page: 'insights', detail: 'retro', label: 'Insights' },
   'goal.update.proposed': { page: 'goals', label: 'Goals' },
   'app.proposed': { page: 'apps', label: 'Apps' },
   'bet.proposed': { page: 'goals', label: 'Goals' },
@@ -18440,8 +18441,145 @@ function agoLabel(ts: number): string {
  * reflection page was retired in v0.514.0; its digest, decisions and alerts settings moved to
  * Settings → Reports and consolidation to Settings → Memory.
  */
+/** Insights: the scorecard (is each agent getting better or worse?) and the retro suggestions. The detail
+ *  picks the tab: '' / `scorecard` / `scorecard:<agent>` → scorecard; `retro` or an agent id → suggestions
+ *  (the agents list's amber marker links `insights/<agent>`). */
 function InsightsPage({ me, agentFilter, nav }: { me: Member; agentFilter: string; nav: (r: Route, detail?: string) => void }) {
-  return <RetroReviewList me={me} agentFilter={agentFilter} onFilter={(a) => nav('insights', a)} />
+  const onScorecard = !agentFilter || agentFilter === 'scorecard' || agentFilter.startsWith('scorecard:')
+  const focus = agentFilter.startsWith('scorecard:') ? agentFilter.slice('scorecard:'.length) : ''
+  const retroFilter = onScorecard || agentFilter === 'retro' ? '' : agentFilter
+  const tab = (on: boolean, label: string, to: string) => (
+    <a href={navHref('insights', to)} onClick={onNavClick(() => nav('insights', to))} className={'border-b-2 px-1 pb-1.5 text-sm ' + (on ? 'border-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground')}>{label}</a>
+  )
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-4 border-b">{tab(onScorecard, 'Scorecard', 'scorecard')}{tab(!onScorecard, 'Retro suggestions', 'retro')}</div>
+      {onScorecard
+        ? <ScorecardView me={me} focus={focus} onFocus={(a) => nav('insights', a ? `scorecard:${a}` : 'scorecard')} />
+        : <RetroReviewList me={me} agentFilter={retroFilter} onFilter={(a) => nav('insights', a || 'retro')} />}
+    </div>
+  )
+}
+
+const SCORE_VERDICT: Record<ScoreVerdict, { label: string; cls: string }> = {
+  degrading: { label: 'getting worse', cls: 'border-red-300 text-red-700 dark:text-red-400' },
+  improving: { label: 'improving', cls: 'border-emerald-300 text-emerald-700 dark:text-emerald-400' },
+  steady: { label: 'no clear change', cls: 'text-muted-foreground' },
+  'too-few-runs': { label: 'too few runs', cls: 'border-dashed text-muted-foreground' },
+}
+const scorePct = (x: number | null | undefined) => (x == null ? '—' : `${Math.round(x * 100)}%`)
+const scorePts = (x: number) => `${x >= 0 ? '+' : ''}${Math.round(x * 100)}`
+const CHANGE_KIND: Record<AgentScorecard['changes'][number]['kind'], string> = { retro: 'retro', person: 'person', self: 'self-edit', 'other-agent': 'another agent', system: 'system' }
+
+/** Six weekly success-rate bars. A week with under 5 attempted conversations is drawn faint: its rate is
+ *  mostly noise, and the hover says so. */
+function ScoreBars({ weeks }: { weeks: AgentScorecard['weeks'] }) {
+  return (
+    <div className="flex h-8 items-end gap-0.5">
+      {weeks.map((w, i) => {
+        const d = w.n - w.noop
+        const tip = `week of ${new Date(w.from).toISOString().slice(0, 10)}: ` + (d ? `${w.success} of ${d} succeeded (${scorePct(w.rate)}, 95% interval ${scorePct(w.lo)}–${scorePct(w.hi)})${d < 5 ? ', too few to read much into' : ''}` : 'no work')
+        return (
+          <div key={i} title={tip} className="flex h-full w-2.5 items-end rounded-sm bg-muted">
+            {w.rate != null && <div className={'w-full rounded-sm ' + (d < 5 ? 'bg-foreground/25' : 'bg-foreground/70')} style={{ height: `${Math.max(6, w.rate * 100)}%` }} />}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function ScorecardView({ me, focus, onFocus }: { me: Member; focus: string; onFocus: (agent: string) => void }) {
+  const isAdmin = me.role === 'owner' || me.role === 'admin'
+  const [data, setData] = useState<ScorecardResp | null>(null)
+  const [err, setErr] = useState('')
+  const [showThin, setShowThin] = useState(false)
+  useEffect(() => { if (isAdmin) api.scorecard().then((r) => { if (r.error) setErr(r.error); else setData(r) }).catch((e) => setErr(String(e))) }, [isAdmin])
+  if (!isAdmin) return null
+  if (err) return <p className="text-sm text-red-700">⚠ {err}</p>
+  if (!data) return <p className="text-sm text-muted-foreground">Scoring the last six weeks…</p>
+  const judged = data.agents.filter((a) => a.verdict !== 'too-few-runs' || a.agent === focus)
+  const thin = data.agents.filter((a) => a.verdict === 'too-few-runs' && a.agent !== focus)
+  const rows = showThin ? [...judged, ...thin] : judged
+  const w = data.windows
+  return (
+    <div className="space-y-3">
+      <div>
+        <h2 className="flex items-center gap-2 text-base font-semibold"><Gauge className="h-4 w-4" /> Are the agents getting better?</h2>
+        <p className="mt-0.5 max-w-3xl text-xs text-muted-foreground">
+          Each agent's success rate, scored from what the system saw happen, not from what the agent reported. The verdict compares the last {w.recentDays} days with the {w.baselineDays} before on the same kinds of work, and only calls a change that is bigger than the noise. Runs that did nothing, chat replies and retros are left out. Scoring rules v{data.scorer}.
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-lg border">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/40 text-left text-[11px] text-muted-foreground">
+            <tr>
+              <th className="px-3 py-2 font-medium">Agent</th>
+              <th className="px-3 py-2 font-medium">Last {w.weeks} weeks</th>
+              <th className="px-3 py-2 font-medium">Last {w.recentDays} days</th>
+              <th className="px-3 py-2 font-medium">{w.baselineDays} days before</th>
+              <th className="px-3 py-2 font-medium">Change</th>
+              <th className="px-3 py-2 font-medium">Verdict</th>
+              <th className="px-3 py-2 text-right font-medium" title="spend per successful conversation, last 14 days">$ / success</th>
+              <th className="px-3 py-2 text-right font-medium" title="approvals asked of a person per run, last 14 days">Approvals / run</th>
+              <th className="px-3 py-2 text-right font-medium" title="gate refusals per run, last 14 days">Refusals / run</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {rows.map((a) => {
+              const open = a.agent === focus
+              const v = SCORE_VERDICT[a.verdict]
+              const dr = a.recent.n - a.recent.noop, db = a.baseline.n - a.baseline.noop
+              return [
+                <tr key={a.agent} className={'cursor-pointer hover:bg-muted/30 ' + (open ? 'bg-muted/30' : '')} onClick={() => onFocus(open ? '' : a.agent)}>
+                  <td className="px-3 py-2"><span className="flex items-center gap-1">{open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}{a.agent}</span></td>
+                  <td className="px-3 py-2"><ScoreBars weeks={a.weeks} /></td>
+                  <td className="px-3 py-2 tabular-nums">{scorePct(a.recent.rate)} <span className="text-[11px] text-muted-foreground">of {dr}</span></td>
+                  <td className="px-3 py-2 tabular-nums">{scorePct(a.baseline.rate)} <span className="text-[11px] text-muted-foreground">of {db}</span></td>
+                  <td className="px-3 py-2 tabular-nums">{a.change ? <>{scorePts(a.change.diff)} <span className="text-[11px] text-muted-foreground">({scorePts(a.change.lo)} to {scorePts(a.change.hi)})</span></> : '—'}</td>
+                  <td className="px-3 py-2"><Badge variant="outline" className={'px-1.5 py-0 text-[10px] font-normal ' + v.cls}>{v.label}</Badge></td>
+                  <td className="px-3 py-2 text-right tabular-nums">{a.recent.costPerSuccess == null ? '—' : `$${a.recent.costPerSuccess.toFixed(2)}`}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{a.recent.approvalsPerRun == null ? '—' : a.recent.approvalsPerRun.toFixed(2)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{a.recent.deniedPerRun == null ? '—' : a.recent.deniedPerRun.toFixed(2)}</td>
+                </tr>,
+                open && (
+                  <tr key={a.agent + ':detail'} className="bg-muted/10">
+                    <td colSpan={9} className="space-y-3 px-4 py-3 text-xs">
+                      <p>{a.why} <a className="underline" href={navHref('agent', a.agent)}>Open {a.agent}</a></p>
+                      {a.triggers.length > 0 && (
+                        <div>
+                          <div className="mb-1 font-medium">By kind of work</div>
+                          <table className="text-xs">
+                            <thead className="text-muted-foreground"><tr><th className="pr-6 text-left font-normal">Started by</th><th className="pr-6 text-right font-normal">{w.baselineDays} days before</th><th className="text-right font-normal">Last {w.recentDays} days</th></tr></thead>
+                            <tbody>
+                              {a.triggers.slice(0, 8).map((t) => (
+                                <tr key={t.trigger}>
+                                  <td className="pr-6">{t.label}</td>
+                                  <td className="pr-6 text-right tabular-nums">{t.baseline.d ? `${t.baseline.success}/${t.baseline.d} (${scorePct(t.baseline.success / t.baseline.d)})` : '—'}</td>
+                                  <td className="text-right tabular-nums">{t.recent.d ? `${t.recent.success}/${t.recent.d} (${scorePct(t.recent.success / t.recent.d)})` : '—'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      <div>
+                        <div className="mb-1 font-medium">Changes to its instructions ({a.changes.length})</div>
+                        {a.changes.length
+                          ? <ul className="max-h-56 space-y-0.5 overflow-auto">{[...a.changes].reverse().map((c) => <li key={c.rev}><span className="font-mono text-[11px] text-muted-foreground">{new Date(c.at).toISOString().slice(0, 10)}</span> <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal">{CHANGE_KIND[c.kind]}</Badge> {c.summary}{c.tuning && <span className="text-amber-700"> · {c.tuning}</span>}</li>)}</ul>
+                          : <p className="text-muted-foreground">None in the last {w.weeks} weeks.</p>}
+                      </div>
+                    </td>
+                  </tr>
+                ),
+              ]
+            })}
+          </tbody>
+        </table>
+      </div>
+      {thin.length > 0 && <button className="text-xs text-muted-foreground underline" onClick={() => setShowThin((x) => !x)}>{showThin ? 'Hide' : 'Show'} {thin.length} agent{thin.length === 1 ? '' : 's'} with too few runs to judge</button>}
+    </div>
+  )
 }
 
 type PendingRetroFinding = RetroFinding & { applies: boolean; canApprove: boolean }
