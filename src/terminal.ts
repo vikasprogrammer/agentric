@@ -1688,6 +1688,25 @@ export class TerminalManager {
     }));
   }
 
+  /** One agent's newest sessions — the "recent runs" half of the agent page. The console's poll holds only
+   *  live rows plus the viewer's OWN ended tail, so an agent's history can't be read off it. Walks ids
+   *  newest-first (idx_sessions_agent) and stops at `limit` rows the viewer may read; `SCAN` bounds the walk
+   *  for a member who can see few of a busy agent's runs. */
+  recentAgentSessions(agent: string, viewer: Member, limit = 8, taskClip?: number): Session[] {
+    const SCAN = 400;
+    return this.withRowCache(() => {
+      const ids: string[] = [];
+      const rows = this.db
+        .prepare('SELECT id, spawned_by, run_as FROM term_sessions WHERE agent = ? AND archived_at IS NULL ORDER BY created_at DESC LIMIT ?')
+        .all<{ id: string; spawned_by: string | null; run_as: string | null }>(agent, SCAN);
+      for (const r of rows) {
+        if (!this.canReadRow(r.id, r.spawned_by, r.run_as, viewer)) continue;
+        if (ids.push(r.id) >= limit) break;
+      }
+      return this.listSessions(viewer, taskClip, ids);
+    });
+  }
+
   /** The soft-archived sessions (hidden from `listSessions`) — for the "show archived / restore" view.
    *  Same viewer-visibility rule as the live list; no liveness/cost work (they're terminal + settled). */
   listArchivedSessions(viewer?: Member, taskClip?: number): Session[] {

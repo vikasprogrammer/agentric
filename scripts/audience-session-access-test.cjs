@@ -120,6 +120,16 @@ mkCard(escalated, { type: 'update', audienceKind: 'admins', audienceId: null });
 assert(!tm.canViewSession(escalated, kriti), 'an approvers/admins card does not reach a plain member');
 assert(!tm.listMessages(kriti, 'all').some((c) => c.sessionId === escalated), 'nor do those cards');
 
+console.log("\nan agent's recent runs follow the same rule");
+const recent = (who, limit) => tm.recentAgentSessions('support', who, limit).map((s) => s.id);
+assert(recent(owner).join() === [escalated, triage].join(), 'the owner gets every run, newest first', recent(owner).join());
+assert(recent(kriti).join() === triage, 'a member gets only the runs she may read', recent(kriti).join());
+const mineRuns = [1, 2, 3].map(() => mkRun({ spawned_by: dan.id, run_as: dan.id, status: 'done' }));
+const hidden = mkRun({ spawned_by: dan.id, run_as: dan.id, status: 'done', archived_at: T0 });
+const other = mkRun({ agent: 'billing', spawned_by: dan.id, run_as: dan.id, status: 'done' });
+assert(recent(dan, 2).join() === [mineRuns[2], mineRuns[1]].join(), 'the limit keeps the newest', recent(dan, 2).join());
+assert(!recent(dan, 50).includes(hidden) && !recent(dan, 50).includes(other), 'archived runs and other agents stay out');
+
 console.log('\na card whose session is gone grants nothing');
 const ghost = mkRun();
 mkCard(ghost);

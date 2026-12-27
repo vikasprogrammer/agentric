@@ -4099,6 +4099,13 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   //   operates on the ≤241-char string, so the wire output is byte-identical to before).
   // A change made from the console must show on that console's very next list fetch.
   if (method !== 'GET' && p.startsWith('/api/sessions')) fullLists.delete(tm);
+  // One agent's newest runs, for the agent page. Same viewer scoping as the list (canReadRow).
+  if (method === 'GET' && p === '/api/sessions/recent') {
+    const agent = url.searchParams.get('agent') || '';
+    if (!agent) return sendJson(res, 400, { error: 'agent is required' });
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(url.searchParams.get('limit'))) || 8));
+    return sendJson(res, 200, tm.recentAgentSessions(agent, me, limit, LIST_CLIP).map((s) => (s.task ? { ...s, task: clipText(s.task, LIST_CLIP) } : s)));
+  }
   if (method === 'GET' && p === '/api/sessions') {
     // `?ids=a,b,c` → the batch by-id fetch (Sessions-pagination Phase 1): return just those sessions, so a
     // consumer that only needs a handful (the Tasks board resolving `lastSessionId → isLive`) stops pulling
