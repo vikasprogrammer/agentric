@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Asking for bigger bets (src/edge/bet-asks.ts), and agents suggesting a goal for an Overview area.
+/* Asking for bigger bets (src/edge/bet-asks.ts), and agents suggesting a goal under the main one.
  *
  * What must hold: an ask happens only when the bets cannot close the gap or the number falls with none running;
  * it cannot repeat, burst or run while a person still has bets to decide; and NOTHING an agent does can start a
@@ -135,22 +135,16 @@ const DAY = 86_400_000;
   boot();
   ok(!needs(third), 'and does not bring back one that was closed');
 
-  console.log('Suggesting a goal for an Overview area');
-  const areas = [{ id: 'trust', name: 'Trust', goalId: null }, { id: 'money', name: 'Money', goalId: short.id }];
-  ok(!tm.buildCompanyMd('x').includes('no goal watches yet'), 'agents are told nothing until the owner sets the page up');
-  await call('PUT', '/api/overview', { mainGoalId: short.id, areas });
-  ok(tm.buildCompanyMd('x').includes('no goal watches yet: Trust (area "trust")'), 'then they see the empty area');
-  ok(/already has a goal/.test((await other('/api/goals/propose', { title: 'X', area: 'money' })).error) && !aos.goals.list({ tenant: aos.tenant, status: 'draft' }).length, 'a filled area refuses, and no stray goal is made');
-  ok(/"trust"/.test((await other('/api/goals/propose', { title: 'X', area: 'nope' })).error), 'an unknown area names the ones that are empty');
-  ok(/no goal watches/.test(tm.buildCompanyMd('x')) && (await other('/api/goals/update', { id: enough.id, area: 'trust', rationale: 'It shows it.' })).ok, 'an agent suggests a goal that exists, whatever its track record');
-  ok(!tm.buildCompanyMd('x').includes('no goal watches yet') && /already suggested/.test((await other('/api/goals/propose', { title: 'Y', area: 'trust' })).error), 'one suggestion per area');
-  const page = await call('GET', '/api/overview');
-  ok(page.suggestions.length === 1 && page.suggestions[0].by === worker && page.areas[0].goalId === null && page.gaps[enough.id], 'the owner sees it and nothing changed by itself', page.suggestions);
-  ok((await call('POST', '/api/overview/decline', { areaId: 'trust', goalId: enough.id })).ok && !(await call('GET', '/api/overview')).suggestions.length, 'the owner declines');
-  ok(/already declined/.test((await other('/api/goals/update', { id: enough.id, area: 'trust', rationale: 'Again.' })).error), 'and it is not suggested again');
-  const drafted = await other('/api/goals/propose', { title: 'Reviews', body: 'why', area: 'trust' });
+  console.log('Suggesting a goal under the main goal');
+  const invited = () => tm.buildCompanyMd('x').includes(`parentId: "${short.id}"`);
+  ok(!invited(), 'agents are not invited until there is a main goal');
+  await call('PUT', '/api/overview', { mainGoalId: short.id });
+  ok(invited(), 'then they may propose a number it is missing');
+  ok(/open goal/.test((await other('/api/goals/propose', { title: 'X', parentId: 'nope' })).error) && !aos.goals.list({ tenant: aos.tenant, status: 'draft' }).length, 'an unknown parent refuses, and no stray goal is made');
+  const drafted = await other('/api/goals/propose', { title: 'Reviews', body: 'why', parentId: short.id });
   const list = await fetch(`${base}/api/goals/list?session=${spawned[0].id}`, { headers: { 'x-aos-secret': `sec-${spawned[0].id}` } }).then((r) => r.json());
-  ok(drafted.ok && (await call('GET', '/api/overview')).suggestions[0]?.goalId === drafted.id && list.overview.mainGoalId === short.id, 'a new goal can be proposed for an area', drafted);
+  ok(drafted.ok && aos.goals.get(drafted.id).parentId === short.id && aos.goals.get(drafted.id).status === 'draft' && list.mainGoalId === short.id, 'a proposed goal waits under it as a draft', drafted);
+  ok(!invited(), 'and nobody is invited to add another while one waits');
 
   server.close(); registry.stopAll?.();
   fs.rmSync(HOME, { recursive: true, force: true });

@@ -80,7 +80,7 @@ publishing problem, not evidence against the hypothesis. Only then does `met` ap
 or the number is getting worse and no bet runs on the goal or below it (`worse`). A goal with no bets and a steady or
 rising number is left alone, and so is one whose number is stale. With **Ask for bigger bets** on (Goals page, off by
 default) the scheduler asks the strategist for new ones: one goal per hourly sweep, two a day, one ask per goal per
-fortnight, never while proposed bets wait. The Bets tab has the same ask as a button.
+fortnight, never while proposed bets wait. The Work tab has the same ask as a button.
 
 - **Only a person starts a bet.** The strategist's bets are saved `proposed` whatever it passes, and no agent can move a
   bet that never ran to anything but `killed`. The agent route enforces both.

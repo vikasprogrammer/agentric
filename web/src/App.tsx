@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ChangeEvent as ReactChangeEvent } from 'react'
-import { Inbox as InboxIcon, MessagesSquare, TerminalSquare, Play, Plus, Check, X, Square, Rocket, Plug, Trash2, Users, User, LogOut, Copy, Zap, Brain, Building2, ChevronDown, SlidersHorizontal, Pencil, FileText, HelpCircle, CheckCircle2, XCircle, Clock, Send, LayoutGrid, List, ArrowLeft, Bot, FolderTree, Folder, File as FileIcon, FileCode, Save, ChevronRight, Sparkles, Package, Image as ImageIcon, Film, Download, Search, BookText, BookOpen, History as HistoryIcon, ScrollText, Bell, AlertTriangle, Activity, Lightbulb, Moon, Upload, FolderPlus, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, RefreshCw, ThumbsUp, ThumbsDown, Target, ExternalLink, Paperclip, KeyRound, Blocks, FilePlus, Maximize2, Minimize2, Filter, Share2, Lock, Gauge, Timer, ListTodo } from 'lucide-react'
+import { Inbox as InboxIcon, MessagesSquare, TerminalSquare, Play, Plus, Check, X, Square, Rocket, Plug, Trash2, Users, User, LogOut, Copy, Zap, Brain, Building2, ChevronDown, SlidersHorizontal, Pencil, FileText, HelpCircle, CheckCircle2, XCircle, Clock, Send, LayoutGrid, List, ArrowLeft, Bot, FolderTree, Folder, File as FileIcon, FileCode, Save, ChevronRight, Sparkles, Package, Image as ImageIcon, Film, Download, Search, BookText, BookOpen, History as HistoryIcon, ScrollText, Bell, AlertTriangle, Activity, Lightbulb, Moon, Upload, FolderPlus, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, RefreshCw, ThumbsUp, ThumbsDown, Target, ExternalLink, Paperclip, KeyRound, Blocks, FilePlus, Maximize2, Minimize2, Filter, Share2, Lock, Gauge, Timer } from 'lucide-react'
 // The session-status glyph set (see STATE_META) — one icon per state, plus the chain rail's verdict icons.
 import { LoaderCircle, RotateCcw, CircleSmall, CircleStop, CircleCheck, CircleX, CircleSlash, Circle, CircleDot, CircleDashed, Ban, Pause, Copy as CopyIcon } from 'lucide-react'
 import { ArchiveRestore, UserCheck, GitPullRequest, GitPullRequestClosed, GitMerge, Wrench, Code2, Bug, MessageSquare, Mail, Megaphone, PenTool, Database, Server, Cloud, Shield, Calendar, LineChart, BarChart3, DollarSign, ShoppingCart, Headphones, Cog, Compass, Flag, Heart, Star, Globe, GitBranch, Palette, Camera, Music, Feather, Wand2, Boxes, Terminal, Webhook, CalendarClock, Hash, Cpu, MoreHorizontal, Power, PowerOff, Pin, PinOff, type LucideIcon } from 'lucide-react'
@@ -10903,7 +10903,7 @@ const goalTaskCount = (p: GoalProgress): string =>
 const goalMetricCount = (st: GoalMetricStatus): string =>
   `${st.latest ? st.latest.value : '—'}${st.metric.target != null ? ` of ${st.metric.target}` : ''}`
 
-type GoalTab = 'tasks' | 'bets' | 'description' | 'activity' | 'chat'
+type GoalTab = 'work' | 'description' | 'activity' | 'chat'
 
 /** Why a linked task has no Run button, compressed to fit a row (the full sentence is the `title=`).
  *  Codes, not prose matching, so the label can't drift from the server's refusal. */
@@ -11027,7 +11027,7 @@ function GoalUpdateProposalsCard({ goalId, metric, members, onResolved }: { goal
  * It is the SAME conversation every time you come back (server-side: the newest resident session under this
  * goal), so context accumulates the way a Slack thread does. Turns render through the shared
  * ChatBubble/ActivityCard, so a tool call the strategist makes — filing a task, dispatching one — shows up
- * inline as an activity line, and the Tasks tab next to it reflects it on the next refresh.
+ * inline as an activity line, and the Work tab next to it reflects it on the next refresh.
  */
 function GoalChat({ goalId, chat, onChanged, nav }: {
   goalId: string
@@ -11168,9 +11168,9 @@ const GOAL_VERDICT: Record<GoalMetricStatus['verdict'], { label: string; cls: st
  *  `proposed`/`waiting` are both "queued behind a person", and the three terminal states are all "closed".
  *  "Judged" is the one that earns its own lane — the arithmetic has run and somebody still owes a call. */
 const BET_COLUMNS: { key: string; label: string; states: BetState[]; rail: string; head: string }[] = [
+  { key: 'judged', label: 'Result in, needs your decision', states: ['judging'], rail: 'bg-amber-500', head: 'text-amber-600' },
   { key: 'proposed', label: 'Proposed', states: ['proposed', 'waiting'], rail: 'bg-muted-foreground/40', head: 'text-muted-foreground' },
   { key: 'running', label: 'Running', states: ['running'], rail: 'bg-emerald-500', head: 'text-emerald-600' },
-  { key: 'judged', label: 'Judged', states: ['judging'], rail: 'bg-amber-500', head: 'text-amber-600' },
   { key: 'closed', label: 'Closed', states: ['kept', 'expanded', 'killed'], rail: 'bg-muted-foreground/25', head: 'text-muted-foreground' },
 ]
 
@@ -11325,15 +11325,15 @@ function GoalChart({ metric, readings, bets, redefined = [] }: { metric: GoalMet
   )
 }
 
-/** The BETS BOARD — every falsifiable attempt at this goal's number, in the four lanes a human acts on.
+/** The BETS BOARD — every falsifiable attempt at this goal's number, each with the tasks filed for it.
  *
  *  Two things it deliberately does not do. Lift is summed over the bet's OWN assets, never over the goal's
  *  metric: that is what keeps two concurrent bets separable (docs/bets-plan.md §1). And `verdict` /
  *  `observedLift` are the server's arithmetic — displayed, never offered as an input. The half a human owns
  *  is the decision and the lesson, and a terminal state without a lesson is refused server-side, so the
  *  error that comes back is shown verbatim rather than guessed at here. */
-function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: string; metric?: GoalMetric; readings?: GoalReading[]; redefined?: number[]; onCount?: (n: number) => void }) {
-  const [bets, setBets] = useState<(Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } })[]>([])
+function BetsBoard({ goalId, metric, readings, redefined, onBets, onChanged, tasks, taskRow }: { goalId: string; metric?: GoalMetric; readings?: GoalReading[]; redefined?: number[]; onBets: (b: Bet[]) => void; onChanged: () => void; tasks: Task[]; taskRow: (t: Task) => ReactNode }) {
+  const [bets, setBets] = useState<(Bet & { assets: BetAsset[] })[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [canEdit, setCanEdit] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -11344,14 +11344,15 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
   const [capHint, setCapHint] = useState('')
   const [ask, setAsk] = useState<{ gap?: BetGap; blocked?: string; at?: number }>({})
   const [askHint, setAskHint] = useState('')
+  const [full, setFull] = useState<Record<string, boolean>>({}) // bets whose whole hypothesis is showing
 
   const load = useCallback(async () => {
     const r = await api.bets(goalId)
     setBets(r.bets ?? []); setCounts(r.counts ?? {}); setCanEdit(!!r.canEdit); setLoaded(true)
     setAsk({ gap: r.gap, blocked: r.askBlocked, at: r.askedAt })
     setCap(r.cap != null && r.live != null ? { cap: r.cap, live: r.live, ceiling: r.capCeiling ?? r.cap } : null)
-    onCount?.((r.bets ?? []).length)
-  }, [goalId, onCount])
+    onBets(r.bets ?? [])
+  }, [goalId, onBets])
   useEffect(() => { setLoaded(false); setLesson({}); setHint({}); void load() }, [load])
 
   const say = (id: string, msg: string) => setHint((h) => ({ ...h, [id]: msg }))
@@ -11372,6 +11373,7 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
     if (!r.ok) return say(id, r.error || 'could not record the decision')
     setLesson((m) => ({ ...m, [id]: '' }))
     await load()
+    onChanged() // starting a bet files its first task
   }
 
   const askNow = async () => {
@@ -11394,7 +11396,8 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
     return measured.reduce((s, a) => s + (a.value as number), 0) - (b.baseline ?? 0)
   }
 
-  const card = (b: Bet & { assets: BetAsset[]; tasks?: { total: number; done: number; open: number } }) => {
+  const card = (b: Bet & { assets: BetAsset[] }) => {
+    const work = tasks.filter((t) => t.betId === b.id), counted = work.filter((t) => t.status !== 'cancelled')
     const lift = liftOf(b)
     const v = b.verdict ? BET_VERDICT[b.verdict] : null
     const elapsed = b.startedAt ? Math.max(1, Math.min(b.windowDays, Math.ceil((Date.now() - b.startedAt) / 86_400_000))) : null
@@ -11402,14 +11405,19 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
     const unindexed = b.assets.filter((a) => a.indexed === false).length
     const pending = (lesson[b.id] ?? '').trim() || (b.lesson ?? '').trim()
     return (
-      <div key={b.id} className="space-y-1.5 rounded-md border bg-background p-2.5">
+      <div key={b.id} className="space-y-2 rounded-md border bg-background p-3">
         <div className="flex items-start gap-1.5">
           <Target className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 break-words text-xs font-medium leading-snug">{b.title}</span>
+          <span className="min-w-0 flex-1 break-words text-sm font-medium leading-snug">{b.title}</span>
           {v && <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${roleChip(v.role)}`} title={b.verdictNote || v.tip}>{v.label}</span>}
         </div>
         {b.lever && <Badge variant="outline" className="px-1 py-0 text-[10px]">{b.lever}</Badge>}
-        {b.hypothesis && <p className="break-words text-[11px] leading-snug text-muted-foreground">{b.hypothesis}</p>}
+        {b.hypothesis && (
+          <div className="text-xs leading-snug text-muted-foreground">
+            <p className={`break-words ${full[b.id] ? '' : 'line-clamp-2'}`}>{b.hypothesis}</p>
+            {b.hypothesis.length > 160 && <button type="button" aria-expanded={!!full[b.id]} className="mt-0.5 text-primary hover:underline" onClick={() => setFull((m) => ({ ...m, [b.id]: !m[b.id] }))}>{full[b.id] ? 'Show less' : 'Show more'}</button>}
+          </div>
+        )}
 
         {/* The window. A running bet says which day of its own window it is on; a closed one says when the
             call was made, so "judged three weeks ago" never reads as "still going". */}
@@ -11440,13 +11448,12 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
 
         {/* Goal → Bet → Task: the work filed for this bet. Tasks are the effort, assets the evidence — a bet
             with tasks done and no assets shipped has nothing to be judged on yet. */}
-        {b.tasks && b.tasks.total > 0 && (
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <ListTodo className="h-3 w-3 shrink-0" />
-            <span className="tabular-nums">{b.tasks.done} of {b.tasks.total} task{b.tasks.total === 1 ? '' : 's'} done{b.tasks.open ? ` · ${b.tasks.open} open` : ''}</span>
+        {(work.length > 0 || b.state === 'running') && (
+          <div className="space-y-1.5 border-t pt-2">
+            <div className="text-[11px] font-medium text-muted-foreground">{work.length ? `Tasks · ${counted.filter((t) => t.status === 'done').length} of ${counted.length} done` : 'No tasks filed for this bet yet.'}</div>
+            {work.map(taskRow)}
           </div>
         )}
-
         {/* The assets are the evidence, so they are links, not a count — and an unmeasured or unindexed one
             says so in words instead of showing a zero somebody would read as a result. */}
         {b.assets.length > 0 && (
@@ -11480,13 +11487,13 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
           <div className="space-y-1.5 border-t pt-1.5">
             <p className="text-[11px] text-muted-foreground">{b.runBy ? `Start gives the work to ${b.runBy} now.` : 'Start begins the window. No agent is set to do the work.'}</p>
             <div className="flex gap-1">
-              <Button size="sm" className="h-6 flex-1 text-[11px]" disabled={busy === b.id} onClick={() => decide(b.id, 'running')}><Play className="mr-1 h-3 w-3" />Start</Button>
-              <Button size="sm" variant="outline" className="h-6 flex-1 text-[11px]" disabled={busy === b.id} onClick={() => decide(b.id, 'killed')}><X className="mr-1 h-3 w-3" />Decline</Button>
+              <Button size="sm" className="h-7 text-xs" disabled={busy === b.id} onClick={() => decide(b.id, 'running')}><Play className="mr-1 h-3 w-3" />Start</Button>
+              <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy === b.id} onClick={() => decide(b.id, 'killed')}><X className="mr-1 h-3 w-3" />Decline</Button>
             </div>
           </div>
         )}
         {canEdit && b.state === 'running' && (
-          <Button size="sm" variant="outline" className="h-6 w-full text-[11px]" disabled={busy === b.id} onClick={() => judge(b.id)}>
+          <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy === b.id} onClick={() => judge(b.id)}>
             <Gauge className="mr-1 h-3 w-3" />Judge now
           </Button>
         )}
@@ -11497,7 +11504,7 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
                       className="min-h-0 text-[11px]" />
             <div className="flex flex-wrap gap-1">
               {BET_CLOSE.map((c) => (
-                <Button key={c.state} size="sm" variant={c.variant} className="h-6 flex-1 text-[11px]"
+                <Button key={c.state} size="sm" variant={c.variant} className="h-7 text-xs"
                         disabled={busy === b.id || !pending} onClick={() => decide(b.id, c.state)}>
                   <c.icon className="mr-1 h-3 w-3" />{c.label}
                 </Button>
@@ -11530,22 +11537,15 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
     return (
       <div className="space-y-3">
         {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={[]} redefined={redefined} />}
-        <div className="rounded-md border border-dashed p-3">
-          <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Bets</div>
-          <p className="mt-1 text-xs text-muted-foreground">No bets have been opened on this goal yet.</p>
-        </div>
+        {metric && <p className="text-xs text-muted-foreground">No bets on this goal yet. A bet is one attempt to move its number, with a date to judge it.</p>}
         {askBar}
       </div>
     )
   }
 
   return (
-    // Container queries, not viewport ones: this board lives in the goal room's 320px rail, where the
-    // Tasks board's `sm:/lg:` viewport breakpoints would lay four 70px columns on a wide screen. Keyed on
-    // its OWN width it is one stacked column here and in the phone layout, and a real four-lane board the
-    // moment it is given the room.
-    <div className="@container space-y-3">
-      {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={bets} redefined={redefined} />}
+    <div className="space-y-3">
+      {metric && readings && readings.length > 1 && <GoalChart metric={metric} readings={readings} bets={bets.filter((b) => !['kept', 'expanded', 'killed'].includes(b.state))} redefined={redefined} />}
       {askBar}
       <div className="rounded-md border p-3">
       <div className="flex items-baseline justify-between gap-2">
@@ -11574,33 +11574,23 @@ function BetsBoard({ goalId, metric, readings, redefined, onCount }: { goalId: s
         </div>
       </div>
       {capHint && <div className="mt-1 text-right text-[10px] text-amber-600 dark:text-amber-500">⚠ {capHint}</div>}
-      {/* Lanes size THEMSELVES (auto-fit, 250px floor) rather than snapping to a column count: this board
-          lives in the goal room's main column, which is ~750px on a 1440 laptop — a fixed four-lane grid
-          there gives 170px lanes full of truncated URLs. And an EMPTY lane is not drawn at all: most of the
-          time Proposed and Judged are empty, and two dashed placeholders either side of the real work push
-          Running into a third of the width it could have. The empty ones are named in one line underneath,
-          so nothing silently disappears. */}
-      <div className="mt-2 grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(250px,1fr))]">
+      {/* One bet per row, full width, because each one now carries its tasks. What waits for a person comes
+          first; closed bets are history, so they fold away. */}
+      <div className="mt-2 space-y-4">
         {BET_COLUMNS.filter((col) => bets.some((b) => col.states.includes(b.state))).map((col) => {
           const inCol = bets.filter((b) => col.states.includes(b.state))
           const n = col.states.reduce((s, st) => s + (counts[st] ?? 0), 0)
-          return (
-            <div key={col.key} className="min-w-0">
-              <div className="mb-1.5 flex items-center gap-2 px-0.5 text-[11px] uppercase tracking-wider">
-                <span className={`h-[3px] w-5 rounded-full ${col.rail}`} />
-                <span className={`font-medium ${col.head}`}>{col.label}</span>
-                <span className="ml-auto font-mono text-muted-foreground">{n}</span>
-              </div>
-              <div className="space-y-2">{inCol.map(card)}</div>
-            </div>
-          )
+          const head = <>
+            <span className={`h-[3px] w-5 rounded-full ${col.rail}`} />
+            <span className={`font-medium ${col.head}`}>{col.label}</span>
+            <span className="font-mono text-muted-foreground">{n}</span>
+          </>
+          const headCls = 'mb-1.5 flex items-center gap-2 px-0.5 text-[11px] uppercase tracking-wider'
+          return col.key === 'closed'
+            ? <details key={col.key}><summary className={`${headCls} cursor-pointer`}>{head}<span className="normal-case tracking-normal text-muted-foreground">show</span></summary><div className="space-y-2">{inCol.map(card)}</div></details>
+            : <div key={col.key}><div className={headCls}>{head}</div><div className="space-y-2">{inCol.map(card)}</div></div>
         })}
       </div>
-        {bets.length > 0 && BET_COLUMNS.some((col) => !bets.some((b) => col.states.includes(b.state))) && (
-          <div className="mt-2 text-[11px] text-muted-foreground">
-            Nothing {BET_COLUMNS.filter((col) => !bets.some((b) => col.states.includes(b.state))).map((c) => c.label.toLowerCase()).join(' or ')}.
-          </div>
-        )}
       </div>
     </div>
   )
@@ -11835,30 +11825,24 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   // permalink. Same scheme as the task room, which this page's detail view mirrors.
   const [routeGoalId, routeTab] = (goalId || '').split('/')
   const selId = routeGoalId || null
-  const roomTab: GoalTab = routeTab === 'bets' || routeTab === 'description' || routeTab === 'activity' || routeTab === 'chat' ? routeTab : 'tasks'
+  const roomTab: GoalTab = routeTab === 'description' || routeTab === 'activity' || routeTab === 'chat' ? routeTab : 'work' // old /bets links land here too
   const openGoal = (id: string) => nav('goals', id)
-  const openGoalTab = (id: string, tab: GoalTab) => nav('goals', tab === 'tasks' ? id : `${id}/${tab}`)
+  const openGoalTab = (id: string, tab: GoalTab) => nav('goals', tab === 'work' ? id : `${id}/${tab}`)
   // Same rule as the task room: back to wherever you opened this goal from (the feed, an inbox card, the
   // goals list), not always the list.
   const closeGoal = () => { setEditing(false); backTo('goals').go() }
   const [detail, setDetail] = useState<{ goal: Goal; events: GoalEvent[]; tasks: Task[]; runs: Record<string, TaskRunState>; progress?: GoalProgress; chat?: GoalChatState | null; metricStatus?: GoalMetricStatus | null; readings?: GoalReading[] } | null>(null)
-  // The open goal's bets, to title the room's task groups (Goal → Bet → Task). Refetched with the goal.
-  const [roomBets, setRoomBets] = useState<Bet[]>([])
+  // The open goal's bets, handed up by the board that loads them; null until then.
+  const [roomBets, setRoomBets] = useState<Bet[] | null>(null)
   const roomGoalId = detail?.goal.id
-  useEffect(() => {
-    if (!roomGoalId) { setRoomBets([]); return }
-    let live = true
-    api.bets(roomGoalId).then((r) => { if (live) setRoomBets(r.bets ?? []) }).catch(() => {})
-    return () => { live = false }
-  }, [roomGoalId])
+  // Every goal, for "Part of": the list above can be narrowed by a search.
+  const [allGoals, setAllGoals] = useState<Goal[]>([])
+  useEffect(() => { setRoomBets(null); if (roomGoalId) api.goals().then((r) => setAllGoals(r.goals ?? [])).catch(() => {}) }, [roomGoalId])
   // Elapsed clocks on live runs tick locally — the detail poll below only moves server truth.
   const [now, setNow] = useState(Date.now())
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [])
   const [runHint, setRunHint] = useState('') // dispatch feedback, kept out of the goal-level `hint`
   const [confirmRunAll, setConfirmRunAll] = useState(false)
-  /** Count for the Bets tab badge — the board reports it up when it loads, so the tab says how many
-   *  attempts this goal has without the room fetching them twice. */
-  const [betCount, setBetCount] = useState(0)
   const [busy, setBusy] = useState(false)
   const [hint, setHint] = useState('')
   // create form
@@ -12094,7 +12078,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" className="h-7" disabled={busy} onClick={() => setSigningOff(true)}><Check className="mr-1 h-3.5 w-3.5" />Mark achieved</Button>
-          <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => { setPlanNote(''); setHint(''); openGoalTab(detail.goal.id, 'tasks'); setShowPlan(true) }}>
+          <Button size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => { setPlanNote(''); setHint(''); openGoalTab(detail.goal.id, 'work'); setShowPlan(true) }}>
             <Wand2 className="mr-1 h-3.5 w-3.5" />Not yet — plan the gap
           </Button>
         </div>
@@ -12128,6 +12112,23 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
             </SelectContent>
           </Select>
         ) : <div className="h-8 text-sm text-muted-foreground">{detail.goal.owner ? ownerChip(detail.goal.owner) : '—'}</div>}
+      </Field>
+      {/* The tree Overview follows: the goals directly under the main goal are what it shows. */}
+      <Field label="Part of">
+        {(() => {
+          const all = allGoals, title = (id?: string) => (id ? all.find((g) => g.id === id)?.title ?? 'Another goal' : 'No parent goal')
+          if (!isAdmin) return <div className="text-sm text-muted-foreground">{detail.goal.parentId ? title(detail.goal.parentId) : '—'}</div>
+          const under = new Set([detail.goal.id]); for (const id of under) for (const g of all) if (g.parentId === id) under.add(g.id)
+          return (
+            <Select value={detail.goal.parentId || 'none'} onValueChange={(v) => patch(detail.goal.id, { parentId: !v || v === 'none' ? null : v })}>
+              <SelectTrigger className="h-8 w-full min-w-0"><SelectValue>{(v) => <span className="truncate">{title(!v || v === 'none' ? undefined : (v as string))}</span>}</SelectValue></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">No parent goal</SelectItem>
+                {all.filter((g) => !under.has(g.id) && (g.status === 'active' || g.id === detail.goal.parentId)).map((g) => <SelectItem key={g.id} value={g.id}>{g.title}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )
+        })()}
       </Field>
       <Field label="Target">
         {isAdmin
@@ -12174,11 +12175,12 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     </div>
   )
 
-  /** Tasks tab — the work grounded under this goal, and the strategist step that fills it. */
-  const tasksTab = () => detail && (
+  /** Work tab — goal → bet → task on one page: each bet with its tasks, then the work that serves no bet, and the
+   *  strategist step that fills it. */
+  const workTab = () => detail && (
     <div className="h-full overflow-y-auto p-4">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Linked tasks{detail.tasks.length ? ` · ${detail.tasks.length}` : ''}</span>
+        <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Work{detail.tasks.length ? ` · ${detail.tasks.length} task${detail.tasks.length === 1 ? '' : 's'}` : ''}</span>
         <div className="flex items-center gap-2">
           {detail.progress && detail.progress.total > 0 && <span className="text-[11px] text-muted-foreground">{goalTaskCount(detail.progress)}</span>}
           {/* Start the whole ready front of the plan. Two-step by design: each task is a paid session, so
@@ -12247,36 +12249,27 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
           )}
         </div>
       )}
-      <div className="space-y-1.5">
-        {detail.tasks.length === 0 && (
+      <BetsBoard key={detail.goal.id} goalId={detail.goal.id} metric={detail.goal.metric} readings={detail.readings}
+        redefined={detail.events.filter((e) => e.kind === 'metric' && e.body?.startsWith('changed')).map((e) => e.createdAt)}
+        onBets={setRoomBets} onChanged={() => void refreshDetail(detail.goal.id)} tasks={detail.tasks} taskRow={taskRow} />
+      {(() => {
+        const other = detail.tasks.filter((t) => !t.betId || (roomBets && !roomBets.some((x) => x.id === t.betId)))
+        const finished = other.filter((t) => t.status === 'done' || t.status === 'cancelled'), open = other.filter((t) => !finished.includes(t))
+        if (!detail.tasks.length && !roomBets?.length) return (
           <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-sm text-muted-foreground">
             <ListChecks className="h-6 w-6 opacity-40" />
             No tasks linked yet — set this goal on a task to ground work under it.
           </div>
-        )}
-        {(() => {
-          // Goal → Bet → Task: when any of this goal's work points at a bet, group it under that bet so the
-          // room reads as "these attempts, and the work behind each". Work under no bet keeps its own group.
-          // No bets in play → the flat list exactly as before.
-          const betIds = [...new Set(detail.tasks.map((t) => t.betId).filter(Boolean) as string[])]
-          if (!betIds.length) return detail.tasks.map(taskRow)
-          const order = [...betIds.sort((a, b) => (roomBets.find((x) => x.id === a)?.title ?? a).localeCompare(roomBets.find((x) => x.id === b)?.title ?? b)), '']
-          return order.map((bid) => {
-            const items = detail.tasks.filter((t) => (t.betId ?? '') === bid)
-            if (!items.length) return null
-            const bet = bid ? roomBets.find((x) => x.id === bid) : undefined
-            return (
-              <div key={bid || 'none'} className="space-y-1.5">
-                <div className="flex items-center gap-1.5 pt-1 text-[11px] font-medium text-muted-foreground">
-                  {bid ? <><Target className="h-3 w-3" />Bet: <span className="truncate text-foreground">{bet?.title ?? bid}</span>{bet && <span className="font-normal capitalize">· {bet.state}</span>}</> : 'Not under a bet'}
-                  <span className="font-normal">· {items.filter((t) => t.status === 'done').length}/{items.length} done</span>
-                </div>
-                {items.map(taskRow)}
-              </div>
-            )
-          })
-        })()}
-      </div>
+        )
+        if (!other.length) return null
+        return (
+          <div className="mt-4 space-y-1.5">
+            {!!roomBets?.length && <div className="text-[11px] font-medium text-muted-foreground"><span className="uppercase tracking-wider">Other work</span> · tasks that serve this goal but no bet</div>}
+            {open.map(taskRow)}
+            {finished.length > 0 && <details><summary className="cursor-pointer py-1 text-xs text-muted-foreground hover:text-foreground">{finished.length} finished</summary><div className="space-y-1.5 pt-1">{finished.map(taskRow)}</div></details>}
+          </div>
+        )
+      })()}
     </div>
   )
 
@@ -12304,7 +12297,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
                   href={navHref('tasks', t.id)}
                   onClick={(e) => { e.stopPropagation(); onNavClick(() => nav('tasks', t.id))(e) }}
                   className={`min-w-0 flex-1 truncate text-foreground no-underline hover:underline ${t.status === 'cancelled' ? 'line-through opacity-60' : ''}`}
-                >{t.title}</a>
+                >{t.title.replace(/^\[bet_\w+\]\s*/, '')}</a>
                 {unmet > 0 && <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 text-[10px] text-amber-600" title="Waiting on unfinished blocker tasks">⏳ waiting on {unmet}</span>}
                 {live ? (
                   <a
@@ -12416,7 +12409,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     const g = detail.goal
     const ready = goalComplete(g, detail.progress, detail.metricStatus)
     const tabBtn = (id: GoalTab, label: ReactNode) => (
-      <a href={navHref('goals', id === 'tasks' ? g.id : `${g.id}/${id}`)} onClick={onNavClick(() => openGoalTab(g.id, id))} className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-medium no-underline transition-colors ${roomTab === id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>{label}</a>
+      <a href={navHref('goals', id === 'work' ? g.id : `${g.id}/${id}`)} onClick={onNavClick(() => openGoalTab(g.id, id))} className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-medium no-underline transition-colors ${roomTab === id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>{label}</a>
     )
     return (
       <div className="flex h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-lg border bg-background">
@@ -12446,21 +12439,17 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
               </div>
             ) : (
               <>
-                {/* Scrolls rather than clips: at phone widths four tabs don't fit the column. */}
+                {/* Scrolls rather than clips: at phone widths the tabs don't fit the column. */}
                 <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b px-2">
-                  {tabBtn('tasks', <><ListChecks className="h-3.5 w-3.5" />Tasks{detail.tasks.length > 0 && <span className="ml-0.5 text-[11px] opacity-70">{detail.tasks.length}</span>}</>)}
-                  {/* Bets sit beside Tasks, in the main column: a four-lane board is unreadable in the
-                      320px rail, and "what are we attempting" is peer to "what are we doing". */}
-                  {tabBtn('bets', <><Target className="h-3.5 w-3.5" />Bets{betCount > 0 && <span className="ml-0.5 text-[11px] opacity-70">{betCount}</span>}</>)}
+                  {tabBtn('work', <><ListChecks className="h-3.5 w-3.5" />Work{detail.tasks.length > 0 && <span className="ml-0.5 text-[11px] opacity-70">{detail.tasks.length}</span>}</>)}
                   {tabBtn('description', <><FileText className="h-3.5 w-3.5" />Description</>)}
                   {tabBtn('activity', <><HistoryIcon className="h-3.5 w-3.5" />Activity</>)}
                   {/* Chat can file and dispatch this goal's work, so it's offered on the same terms as every
-                      other goal action: owner/admin. A member sees three tabs. */}
+                      other goal action: owner/admin. A member does not see it. */}
                   {isAdmin && tabBtn('chat', <><MessageSquare className="h-3.5 w-3.5" />Chat{detail.chat?.working ? <LoaderCircle className="ml-0.5 h-3 w-3 animate-spin text-emerald-600" /> : null}</>)}
                 </div>
                 <div className="min-h-0 flex-1 overflow-hidden">
-                  {roomTab === 'tasks' && tasksTab()}
-                  {roomTab === 'bets' && <div className="h-full overflow-y-auto p-4"><BetsBoard key={g.id} goalId={g.id} metric={g.metric} readings={detail.readings} redefined={detail.events.filter((e) => e.kind === 'metric' && e.body?.startsWith('changed')).map((e) => e.createdAt)} onCount={setBetCount} /></div>}
+                  {roomTab === 'work' && workTab()}
                   {roomTab === 'chat' && (isAdmin
                     ? <GoalChat goalId={g.id} chat={detail.chat} onChanged={() => { void refreshDetail(g.id); void load() }} nav={nav} />
                     : <div className="p-4 text-sm text-muted-foreground">Owner or admin required.</div>)}

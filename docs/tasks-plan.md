@@ -929,9 +929,14 @@ the bet's, moving the goal elsewhere drops the bet, unlinking the goal unlinks b
 is dropped rather than stored dangling. Still inert as before — a bet never spawns anything.
 
 **Console.** The task panel gets a **Bet** picker under Goal (the goal's live bets) and the "Part of goal"
-card names the bet. The goal room's Tasks tab groups work under each bet ("Not under a bet" last) once any
-bet has work; bet cards say "n of m tasks done"; `bet_list` tells the agent the same and how to file
-more. Automations get **Works toward goal** in the form and a goal label on the card.
+card names the bet. The goal room has one **Work** tab: each bet with its tasks under it, then "Other work".
+
+**An agent has to say which bet.** Work an agent files on a goal with running bets is refused until it passes
+`betId`, a bet's id or `"none"`, unless the run already works for a bet or files a sub-task. The refusal lists the
+bets. The server never picks: before this rule almost no task was linked, and a guessed link would credit a bet
+with work it did not get.
+
+Automations get **Works toward goal** in the form and a goal label on the card.
 
 Pinned by `scripts/goal-spine-test.cjs`.
 

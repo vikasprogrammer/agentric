@@ -2,7 +2,7 @@
  * Asking for bigger bets: when the bets on a goal cannot close its gap, or its number is getting worse with
  * nothing being tried, the strategist is asked to propose new ones.
  *
- * The arithmetic is here and spawn-free, and it is the only copy: the Overview page, the goal's Bets tab and the
+ * The arithmetic is here and spawn-free, and it is the only copy: the Overview page, the goal's Work tab and the
  * scheduler all read it. What comes back is always a PROPOSED bet. That is held by the server (the agent bet
  * routes), not by the prompt, so an ask can never start work that no person agreed to.
  */

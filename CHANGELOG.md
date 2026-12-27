@@ -8,6 +8,26 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.529.0] - 2026-12-27
+
+### Changed
+- **A goal has one Work tab: its bets, each with its tasks.** Bets and tasks were two tabs, and a bet showed only a count.
+  Each bet is now a full-width row with its tasks under it, bets that need a decision first and closed ones folded away,
+  then "Other work" for tasks that serve the goal but no bet. Old `/bets` links open the same tab.
+  **For users:** A goal's bets and tasks are now on one Work tab, with each task under the bet it is for. [Open Goals](#/goals)
+- **Agents say which bet a task is for.** Work filed on a goal with running bets is refused until `task_create` names a
+  bet or passes `betId: "none"`; the refusal lists the bets. A run that already works for a bet keeps it, now also when
+  it names its own goal. Before this almost no task was linked. Covered by `goal-spine-test`.
+- **Overview follows the goals instead of separate areas.** Areas pointed at goals that already sat under the main goal,
+  and could miss one. The page now shows every goal directly under the main goal, worst first, with its running bets and
+  how many of their tasks are done. Numbers getting worse and bets outside the main goal stay in their own sections. The
+  `area` field on `goal_propose` and `goal_update` is replaced by `parentId` on `goal_propose`, and
+  `POST /api/overview/decline` is gone.
+  **For admins:** Overview now shows the goals under your main goal, with the bets and tasks behind each one. [Open Overview](#/overview)
+
+### Added
+- **A goal can be put under another goal** with "Part of" on the goal's page. Loops are refused.
+
 ## [0.528.0] - 2026-12-27
 
 ### Changed
