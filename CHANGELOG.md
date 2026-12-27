@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.530.1] - 2026-12-27
+
+### Fixed
+- **Finished work killed later by a restart no longer counts as a failure.** A blind audit of the outcome
+  rules (60 conversations, labelled without seeing the scorer's verdicts) agreed with them 94% of the time
+  weighted by how often each rule fires, but found every run scored `crashed` or `stopped-midway` had in fact
+  finished: each had reported and closed its own task before a server restart killed its pane. A crash or a
+  stop now never overrides a run's own report or its own recorded task close (scorer v3). The audit scripts
+  now take the tenant's account transcript folders, sample more per rule, and weight agreement by the
+  strata the sample was drawn from. Details in `docs/eval-plan.md` → Scorer audits.
+
 ## [0.530.0] - 2026-12-27
 
 ### Changed

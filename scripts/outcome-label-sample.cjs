@@ -13,6 +13,10 @@
  *
  *   AGENT_OS_HOME=<snapshot> node scripts/outcome-label-sample.cjs <outdir>
  *
+ * `AOS_PER_BASIS=<n>` samples more per basis (default 5). `AOS_TRANSCRIPT_ROOTS=<dir>:<dir>` adds the tenant's
+ * runtime-account config dirs as transcript roots: a pooled account keeps its transcripts under its own
+ * config dir, which only a running server registers, so without them most rows read "(no transcript)".
+ *
  * ⚠ Point AGENT_OS_HOME at a SNAPSHOT (`sqlite3 live.db ".backup snap.db"`), never the live home — this
  * opens the DB through the kernel, which migrates on open.
  * ⚠ The evidence file quotes real transcripts. It is written outside the repo and must not be committed;
@@ -23,14 +27,15 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 const OUT = process.argv[2] || path.join(require('os').tmpdir(), 'aos-outcome-sample');
-const PER_BASIS = 5;
+const PER_BASIS = Number(process.env.AOS_PER_BASIS) || 5;
 const TAIL_CHARS = 1400;   // how much of the transcript tail to quote per conversation
 
 if (!process.env.AGENT_OS_HOME) { console.error('refusing to run without AGENT_OS_HOME (use a snapshot, not the live home)'); process.exit(1); }
 
 const { loadAgentOS } = require(path.join(ROOT, 'dist/kernel.js'));
 const { deriveRunOutcomes, foldConversations } = require(path.join(ROOT, 'dist/edge/outcome.js'));
-const { readConversation } = require(path.join(ROOT, 'dist/edge/conversation.js'));
+const { readConversation, registerTranscriptRoot } = require(path.join(ROOT, 'dist/edge/conversation.js'));
+for (const dir of (process.env.AOS_TRANSCRIPT_ROOTS || '').split(':').filter(Boolean)) registerTranscriptRoot(dir);
 
 const os = loadAgentOS();
 let convos = foldConversations(deriveRunOutcomes(os));
@@ -96,5 +101,16 @@ for (const c of picked) {
 fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(path.join(OUT, 'evidence.json'), JSON.stringify(evidence, null, 2));
 fs.writeFileSync(path.join(OUT, 'derived.json'), JSON.stringify(truth, null, 2));
+// The sampling design, for the score script's weighting: which stratum each row was DRAWN from and each
+// stratum's share of the population, both under the rules in force now. A later rule change can move a row
+// to another basis; weighting by the current basis would then re-weight the sample by the very change being
+// measured (round 4: a fix that moved two rows into the 97%-weight stratum read as a fall from 94% to 86%).
+// Copy this into the labels file as `_strata` when committing the labels.
+{
+  const scorable = convos.filter((c) => c.verdict !== 'abandoned');
+  const share = {};
+  for (const c of scorable) share[c.basis] = (share[c.basis] ?? 0) + 1 / scorable.length;
+  fs.writeFileSync(path.join(OUT, 'strata.json'), JSON.stringify({ share, stratumOf: Object.fromEntries(truth.map((t) => [t.id, t.basis])) }, null, 2));
+}
 console.log(`${evidence.length} conversations → ${OUT}/evidence.json  (derived verdicts held in derived.json — label first)`);
 console.log(`bases sampled: ${[...new Set(truth.map((t) => t.basis))].join(', ')}`);

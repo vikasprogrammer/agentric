@@ -94,13 +94,27 @@ Once layers 2 and 3 exist, the approval rule changes (retro plan v2):
 - A finding that makes the replay worse is rejected or reverted, and the reviewer is told.
 - A human still decides anything touching safety rules, permissions or another agent, and large growth.
 
+## Scorer audits
+
+Every trend on the scorecard is only as good as the outcome rules under it, so the rules are checked against
+blind labels: `scripts/outcome-label-sample.cjs` draws conversations no earlier round touched, stratified by
+the rule that decided them; labellers who never see the derived verdicts judge each one from its task and
+transcript; `scripts/outcome-label-score.cjs` scores the rules, weighting each stratum by its share of all
+conversations (the strata the sample was DRAWN from, kept in the labels file as `_strata`).
+
+**Round 4 (2026-12-27, scorer v2 → v3, `scripts/outcome-labels-4.json`).** 60 conversations from the busiest
+tenant, 56 judgeable. Population-weighted agreement: **94% exact, 95% on whether the work landed**; the
+agent's own report, which decides 97% of verdicts, agreed on 19 of 20. Two rules were wrong in a way the
+labels made plain, and v3 fixes both: all 3 `crashed` runs and the 1 `stopped-midway` run had finished,
+closing their own task hours or days before a server restart killed the pane. v3 changes 3 verdicts in the
+30-day corpus, too few to move the headline. Left open for the next round: 19 runs a month report
+`partial` yet close their task as done; both labelled examples were successes, too few to change the rule.
+
 ## Order of work
 
 1. **Scorer fix + scorecard + degradation card** (this PR). Fixes `died-early` (a run that reported is not
    dead) and stops `retro:` runs being scored as the agent's own work.
-2. **Scorer audit.** Re-run the blind-label falsifier (`scripts/outcome-label-sample.cjs` /
-   `outcome-label-score.cjs`) on a fresh 50-conversation sample, and repeat it whenever the scorer
-   changes. Publish agreement next to the scorecard.
+2. **Scorer audit.** Done for v2 (round 4, above); repeat on fresh conversations whenever the rules change.
 3. **Per-change before/after** on the scorecard and in the retro pack; findings state their measure.
 4. **Record-only gate + replay harness** for the two high-volume agents.
 5. **Retro v2 auto-apply** gated on layers 2 and 3.

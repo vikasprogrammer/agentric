@@ -46,8 +46,12 @@ const DAY = 24 * 3_600_000;
  *  1 — the rules as first shipped (insights-revisit Step 1/1b).
  *  2 — `died-early` needs the run to have NOT reported (193 fast, reporting, successful runs in six weeks
  *      on one tenant were scored deaths), and `retro:` runs are no longer scored as the agent's work.
+ *  3 — a crash or a stop no longer overrides what the run itself recorded: `crashed` needs no report and
+ *      no task close of its own, and a run's OWN `task.completed` audit outranks `stopped`. Round-4 blind
+ *      labels (scripts/outcome-labels-4.json): 3 of 3 `crashed` and the 1 `stopped-midway` were finished
+ *      work — each had closed its task hours or days before a server restart killed its pane.
  */
-export const SCORER_VERSION = 2;
+export const SCORER_VERSION = 3;
 
 /** Ordered loosely worst→best; `abandoned` is outside the ordering (it leaves the denominator). */
 export type RunVerdict = 'success' | 'partial' | 'incomplete' | 'noop' | 'failure' | 'abandoned' | 'unknown';
@@ -362,6 +366,10 @@ export function deriveRunOutcomes(
     const closedByThisRun = doneAt != null && doneAt >= r.created_at && doneAt <= r.ended + 5 * 60_000;
 
     const unattended = !isHumanSpawned(r.spawned_by);
+    // The run recorded a result of its own. `unknown` is a value agents do send, and it says nothing.
+    const reported = !!r.outcome && r.outcome !== 'unknown';
+    // This run closed its task: the dispatcher's audit names the run, so this is observed, not inferred.
+    const closedOwnTask = closers.has(r.id);
 
     if (r.rating === 'up') { verdict = 'success'; basis = 'human-rating'; }
     else if (r.rating === 'down') { verdict = 'failure'; basis = 'human-rating'; }
@@ -370,12 +378,15 @@ export function deriveRunOutcomes(
     // labels called four such runs successes that v1 scored `abandoned`. Same posture as chat: out of the
     // denominator, not counted as not-success.
     else if (!unattended) { verdict = 'abandoned'; basis = 'human-session'; }
-    else if (r.status === 'crashed') { verdict = 'failure'; basis = 'crashed'; }
+    // A crash is infra and invisible to the agent, so it outranks silence. It does NOT outrank what the run
+    // already recorded: a pane killed by a server restart two days after the agent reported and closed its
+    // task did its work (scorer v3).
+    else if (r.status === 'crashed' && !reported && !closedOwnTask) { verdict = 'failure'; basis = 'crashed'; }
     // Above no-tool-calls: "died on the first API call" is a truer account than "made no tool calls". It
     // must NOT outrank a report: a run that called `report` was alive to the end. When this rule was
     // written no run under 30 s had ever reported (0 of 44); agents then got faster, and 193 runs in six
     // weeks finished in ~25 s with 7-10 tool calls and a reported success, each scored a death (scorer v2).
-    else if ((r.spawned_by ?? '').startsWith('automation:') && r.active_ms != null && r.active_ms < DIED_EARLY_MS && (r.tool_calls ?? 0) > 0 && !r.outcome) { verdict = 'failure'; basis = 'died-early'; }
+    else if ((r.spawned_by ?? '').startsWith('automation:') && r.active_ms != null && r.active_ms < DIED_EARLY_MS && (r.tool_calls ?? 0) > 0 && !reported) { verdict = 'failure'; basis = 'died-early'; }
     else if (r.tool_calls === 0) { verdict = 'noop'; basis = 'no-tool-calls'; }
     else if (r.outcome === 'success' || r.outcome === 'completed') { verdict = 'success'; basis = 'reported'; }
     else if (r.outcome === 'partial' || r.outcome === 'progressed') { verdict = 'partial'; basis = 'reported'; }
@@ -383,8 +394,11 @@ export function deriveRunOutcomes(
     // Killed mid-flight outranks a task close: v1 scored two runs `success` because the task they held
     // shut inside their window, when the transcripts show both were cut off (session limit) and something
     // else closed the task. A run that was stopped did not finish.
+    // …but the run's OWN close (its id on the `task.completed` audit) outranks the stop: it finished, and was
+    // stopped afterwards (scorer v3). Only the time-window inference loses to a stop.
+    else if (closedOwnTask) { verdict = 'success'; basis = 'task-completed'; }
     else if (r.status === 'stopped') { verdict = 'incomplete'; basis = 'stopped-midway'; }
-    else if (closers.has(r.id) || closedByThisRun) { verdict = 'success'; basis = 'task-completed'; }
+    else if (closedByThisRun) { verdict = 'success'; basis = 'task-completed'; }
     else if (taskId && (lastRunFor.get(taskId) ?? 0) > r.created_at) { verdict = 'incomplete'; basis = 'task-retried'; }
     else { verdict = 'unknown'; basis = 'no-evidence'; }
 
