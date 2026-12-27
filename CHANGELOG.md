@@ -8,6 +8,23 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.528.0] - 2026-12-27
+
+### Changed
+- **The agent page shows what the agent is running.** It had a task box and a row of unlabelled icons, and no way to see
+  how many sessions were live. Under the agent's name there is now a live count, with how many need you; clicking it
+  opens the list below, where Live and Recent tabs link to each session. The agent list shows the count too when it is
+  more than one. The count includes sessions behind a Chat conversation, which the Sessions page leaves out. Chat and
+  Settings are labelled buttons; pin, share, duplicate and delete moved into a menu. The task box starts empty instead of
+  holding the first starter prompt. On a narrow screen the list and the agent are separate views. Agent settings are
+  split into Instructions, Setup, Trust and History tabs, and agents on every coding runtime get the Settings button, not
+  only Claude Code ones. New `GET /api/sessions/recent?agent=`, covered by `audience-session-access-test`.
+  **For users:** An agent's page now shows how many sessions it has running, and one click lists them. [Open Agents](#/agents)
+
+### Fixed
+- **Saving an agent's settings no longer clears its output style.** The form never loaded the saved style, so it showed
+  "inherit" and any save wrote that back.
+
 ## [0.527.0] - 2026-12-26
 
 ### Changed

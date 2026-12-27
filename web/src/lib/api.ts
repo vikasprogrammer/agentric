@@ -2201,6 +2201,8 @@ export const api = {
   /** Batch by-id fetch — just the named sessions (viewer-scoped), so a consumer needing a handful (the
    *  Tasks board resolving `lastSessionId → isLive`) stops pulling the whole ~950-row list. Empty → []. */
   sessionsByIds: (ids: string[]) => (ids.length ? call<Session[]>('GET', `/api/sessions?ids=${ids.map(encodeURIComponent).join(',')}`) : Promise.resolve([] as Session[])),
+  /** One agent's newest runs that the viewer may see — the agent page's history. */
+  recentAgentSessions: (agent: string, limit = 8) => call<Session[]>('GET', `/api/sessions/recent?agent=${encodeURIComponent(agent)}&limit=${limit}`),
   /** Conditional variant of the live sessions feed for the global 1.5 s poll — resolves `notModified` on a
    *  304 so idle tabs skip the re-parse + re-render. Non-feed callers keep `sessions()` (always full body). */
   sessionsFeed: (etag: string | null) => callFeed<Session[]>('/api/sessions', etag),

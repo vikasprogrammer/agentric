@@ -741,7 +741,6 @@ function PrincipalTag({ id, label, members, avatarClass = 'h-3.5 w-3.5 text-[8px
 
 /** Prefill the spawn box with the agent's first starter prompt, if it defines any. Otherwise the box
  *  starts empty and shows its "Describe the task…" placeholder — no generic filler. */
-const exampleTask = (a?: AgentInfo): string => a?.examplePrompts?.[0] ?? ''
 // Agents-page persistence (localStorage): the last agent you picked + a per-agent draft of the task
 // box, so a refresh (or an accidental one) restores your place instead of resetting to defaults.
 const LAST_AGENT_KEY = 'aos_last_agent'
@@ -2809,6 +2808,125 @@ function RetroPendingBadge({ n, className = '' }: { n: number; className?: strin
   )
 }
 
+/** The shared look of the counts under an agent's name. */
+const AGENT_CHIP = 'inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs no-underline transition hover:bg-muted'
+
+/** The Sessions page narrowed to one agent. `mine=0` because the count beside the link covers everyone's
+ *  runs, and an owner's Sessions page otherwise opens on their own. */
+const agentSessionsHref = (agentId: string, live = false): string =>
+  `#/sessions?${new URLSearchParams({ agent: agentId, ...(live ? { status: 'live' } : {}), mine: '0' })}`
+
+/** The live run whose state speaks for the agent: one that needs a person, else one mid-turn, else the newest. */
+function leadRun(runs: Session[], waiting: Set<string>): Session | undefined {
+  const at = (st: SessionState) => runs.find((s) => sessionState(s, waiting.has(s.id)) === st)
+  return at('waiting') ?? at('working') ?? runs[0]
+}
+
+/** Roster marker: the state of what this agent is running, plus how many when it is more than one. */
+function AgentLiveMark({ runs }: { runs: Session[] }) {
+  const lead = leadRun(runs, useWaiting())
+  if (!lead) return null
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-muted-foreground" title={`${runs.length} live session${runs.length === 1 ? '' : 's'}`}>
+      <SessionStatus s={lead} iconClass="h-3.5 w-3.5" />{runs.length > 1 && runs.length}
+    </span>
+  )
+}
+
+/** "3 live sessions · 1 needs you". Opens the list of them: the panel below when there is one, else Sessions. */
+function AgentLiveChip({ runs, agentId, onClick }: { runs: Session[]; agentId: string; onClick?: () => void }) {
+  const waiting = useWaiting()
+  const lead = leadRun(runs, waiting)
+  if (!lead) return <span className={AGENT_CHIP + ' text-muted-foreground hover:bg-transparent'}><CircleSmall className="h-3.5 w-3.5" /> Not running</span>
+  const needs = runs.filter((s) => sessionState(s, waiting.has(s.id)) === 'waiting').length
+  const body = (
+    <>
+      <SessionStatus s={lead} iconClass="h-3.5 w-3.5" />
+      {runs.length} live {runs.length === 1 ? 'session' : 'sessions'}
+      {needs > 0 && <span className="text-amber-600 dark:text-amber-500">· {needs} {needs === 1 ? 'needs' : 'need'} you</span>}
+    </>
+  )
+  const cls = AGENT_CHIP + ' font-medium text-foreground'
+  return onClick
+    ? <button type="button" onClick={onClick} className={cls} title="show this agent's live sessions">{body}</button>
+    : <a href={agentSessionsHref(agentId, true)} className={cls} title="show this agent's live sessions">{body}</a>
+}
+
+/** An agent's description, clamped to two lines with a toggle — they run from a phrase to a paragraph. */
+function AgentDescription({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const [clipped, setClipped] = useState(false)
+  const ref = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { const el = ref.current; if (el) setClipped(el.scrollHeight > el.clientHeight + 1) }, [text])
+  return (
+    <div className="text-sm text-muted-foreground">
+      <p ref={ref} className={open ? '' : 'line-clamp-2'}>{text}</p>
+      {clipped && <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="text-xs font-medium text-foreground hover:underline">{open ? 'Show less' : 'Show more'}</button>}
+    </div>
+  )
+}
+
+/** What an agent is running now, and what it ran lately. Live rows come from the console's own poll, so they
+ *  move in real time; history is fetched, and again whenever the set of live runs changes (one just ended). */
+function AgentRunsPanel({ agentId, live, tab, onTab, onOpen }: { agentId: string; live: Session[]; tab: 'live' | 'recent' | null; onTab: (t: 'live' | 'recent') => void; onOpen: (tmux: string) => void }) {
+  const waiting = useWaiting()
+  const [recent, setRecent] = useState<Session[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const liveKey = live.map((s) => s.id).join()
+  useEffect(() => {
+    let ok = true
+    api.recentAgentSessions(agentId, 20)
+      .then((r) => { if (ok) { setFailed(!Array.isArray(r)); if (Array.isArray(r)) setRecent(r) } })
+      .catch(() => { if (ok) setFailed(true) })
+    return () => { ok = false }
+  }, [agentId, liveKey])
+  const shown = tab ?? (live.length ? 'live' : 'recent')
+  const liveIds = new Set(live.map((s) => s.id))
+  const finished = (recent ?? []).filter((s) => !isLive(s) && !liveIds.has(s.id)).slice(0, 10)
+  // Runs waiting on a person lead: they are the ones worth opening.
+  const needs = (s: Session) => (sessionState(s, waiting.has(s.id)) === 'waiting' ? 0 : 1)
+  const rows = shown === 'live' ? [...live].sort((a, b) => needs(a) - needs(b)) : finished
+  const empty = shown === 'live' ? 'Nothing is running right now.'
+    : failed ? 'Could not load recent sessions.'
+    : !recent ? 'Loading…' : 'No finished sessions yet.'
+  const tabBtn = (t: 'live' | 'recent', label: string) => (
+    <button type="button" role="tab" aria-selected={shown === t} onClick={() => onTab(t)} className={'rounded-md px-2.5 py-1 text-xs font-medium transition ' + (shown === t ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground')}>{label}</button>
+  )
+  return (
+    <Card className="py-0 shadow-sm">
+      <CardContent className="p-2">
+        <div className="flex items-center gap-1 px-1 pb-1.5" role="tablist" aria-label="Sessions">
+          {tabBtn('live', `Live (${live.length})`)}
+          {tabBtn('recent', 'Recent')}
+          <a href={agentSessionsHref(agentId)} className="ml-auto flex items-center gap-0.5 px-1.5 text-xs text-muted-foreground no-underline hover:text-foreground">All sessions <ChevronRight className="h-3.5 w-3.5" /></a>
+        </div>
+        {rows.length === 0 ? <p className="px-2.5 py-4 text-sm text-muted-foreground">{empty}</p> : (
+          <div className="divide-y">
+            {rows.map((s) => {
+              const w = waiting.has(s.id)
+              return (
+                <a key={s.id} href={navHref('sessions', s.tmux)} onClick={onNavClick(() => onOpen(s.tmux))} className="flex items-center gap-2.5 px-2.5 py-2 text-foreground no-underline hover:bg-muted/50">
+                  <SessionStatus s={s} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm" title={s.title}>{s.title}</span>
+                    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className={'shrink-0 ' + resultTone(s, w)}>{resultLabel(s, w)}</span>
+                      {s.spawnedByLabel && <><span aria-hidden>·</span><OriginBadge s={s} className="min-w-0" /></>}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground" title={new Date(shown === 'live' ? s.createdAt : s.updatedAt).toLocaleString()}>
+                    {shown === 'live' ? `started ${timeAgo(s.createdAt)} ago` : `${timeAgo(s.updatedAt)} ago`}
+                  </span>
+                </a>
+              )
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function AgentsPage({
   me, agents, sessions, selected, onSelect, run, onEdit, onNew, onDelete, onDuplicate, onRescan, onImport, onRefresh, nav,
 }: {
@@ -2847,6 +2965,18 @@ function AgentsPage({
   const [view, setView] = useState<AgentsView>(() => (localStorage.getItem(AGENTS_VIEW_KEY) === 'grid' ? 'grid' : 'split'))
   const setViewPersist = (v: AgentsView) => { setView(v); localStorage.setItem(AGENTS_VIEW_KEY, v) }
   const [query, setQuery] = useState('')
+  // Which half of the runs panel is showing; null = automatic (live when something is running).
+  const [runsTab, setRunsTab] = useState<'live' | 'recent' | null>(null)
+  const runsRef = useRef<HTMLDivElement>(null)
+  // Which agents are busy RIGHT NOW: every live run per agent, newest first, off the feed the console
+  // already polls. Includes the session behind a Chat conversation — the Sessions list hides those, but
+  // "how many are running" has to count them.
+  const liveByAgent = useMemo(() => {
+    const m = new Map<string, Session[]>()
+    for (const s of sessions) if (isLive(s)) m.set(s.agent, [...(m.get(s.agent) ?? []), s])
+    for (const list of m.values()) list.sort((x, y) => y.createdAt - x.createdAt)
+    return m
+  }, [sessions])
   // Per-member pinned agents — floated into a "Pinned" group above the categories, in pin order.
   // Seeded from /api/auth/me; toggled optimistically and saved (a failed save rolls back).
   const [pins, setPins] = useState<string[]>(() => me.agentPins ?? [])
@@ -2918,12 +3048,13 @@ function AgentsPage({
   const pick = (id: string) => { localStorage.setItem(LAST_AGENT_KEY, id); onSelect(id) }
 
   // When the selected agent changes, restore the draft you'd typed for it (persisted by `editTask`, so
-  // an accidental refresh doesn't lose it) or fall back to its first starter prompt.
+  // an accidental refresh doesn't lose it). Otherwise it starts EMPTY: the starters are one click below,
+  // and pre-filling the first one meant a stray Run launched a task nobody had chosen.
   useEffect(() => {
     if (!agentId) { setTask(''); return }
     const saved = localStorage.getItem(taskDraftKey(agentId))
-    setTask(saved != null ? saved : exampleTask(agent))
-    setHint('')
+    setTask(saved ?? '')
+    setHint(''); setRunsTab(null)
   }, [agentId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Persist the draft as you type (or pick a starter), keyed per agent; empty clears the key.
@@ -2940,7 +3071,7 @@ function AgentsPage({
     const err = await run(agent.id, task)
     setBusy(false)
     setHint(err ? '⚠ ' + err : '')
-    // A successful spawn consumes the draft — drop it so returning here shows the starter prompt again.
+    // A successful spawn consumes the draft — drop it so returning here starts clean.
     if (!err) localStorage.removeItem(taskDraftKey(agent.id))
   }
 
@@ -2972,11 +3103,7 @@ function AgentsPage({
 
   // Filter the fleet by the search box (id / description / category), then group for display. The
   // selected agent is resolved over the FULL list, so searching never deselects what you picked.
-  // Which agents are busy RIGHT NOW — the thing you want when deciding who to give work to, and the one
-  // thing the roster never said. Newest live run per agent, off the feed the console already polls.
-  const liveRunOf = (agentId: string): Session | undefined => sessions
-    .filter((s) => s.agent === agentId && isLive(s))
-    .sort((x, y) => y.createdAt - x.createdAt)[0]
+  const liveRunsOf = (agentId: string): Session[] => liveByAgent.get(agentId) ?? []
   const q = query.trim().toLowerCase()
   const filtered = q
     ? agents.filter((a) => a.id.toLowerCase().includes(q) || (a.description ?? '').toLowerCase().includes(q) || (a.category ?? '').toLowerCase().includes(q))
@@ -2994,100 +3121,107 @@ function AgentsPage({
   const composer = !agent ? (
     <p className="py-10 text-center text-sm text-muted-foreground">Pick an agent to give it a task.</p>
   ) : (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <AgentIcon icon={agent.icon} className="h-5 w-5 shrink-0 text-muted-foreground" />
-        <span className="truncate text-sm font-semibold">{agent.id}</span>
-        <RuntimeBadge runtime={agent.runtime} />
-        {agent.builtIn && <BuiltInBadge />}
-        <div className="ml-auto flex items-center gap-1">
-          <Button size="icon" variant="ghost" className={'h-8 w-8 shrink-0 ' + (pins.includes(agent.id) ? 'text-primary' : 'text-muted-foreground')} onClick={() => togglePin(agent.id)} title={pins.includes(agent.id) ? 'unpin — return it to its category' : 'pin to the top of your agent list'} aria-pressed={pins.includes(agent.id)}>
-            {pins.includes(agent.id) ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
-          </Button>
-          {(proposalCounts[agent.id] ?? 0) > 0 && (
-            <Button
-              render={<a href={navHref('agent', agent.id)} />}
-              size="sm" variant="outline" className="h-8 shrink-0 gap-1 border-violet-300 px-2 text-xs text-violet-700"
-              onClick={onNavClick(() => onEdit(agent.id))}
-              title="another agent proposed an edit to this one — review it"
-            >
-              <Pencil className="h-3.5 w-3.5" /> {proposalCounts[agent.id]} proposed {proposalCounts[agent.id] === 1 ? 'edit' : 'edits'}
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
+          <AgentIcon icon={agent.icon} className="h-5 w-5 text-muted-foreground" />
+        </span>
+        <div className="min-w-0 flex-1 basis-40 space-y-1">
+          <h2 className="truncate text-base font-semibold leading-tight" title={agent.id}>{agent.id}</h2>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <RuntimeBadge runtime={agent.runtime} />
+            {agent.builtIn && <BuiltInBadge />}
+            <MaturityBadge s={maturity[agent.id]} />
+          </div>
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {isCodingRuntime(agent.runtime) && (
+            <Button render={<a href={navHref('chat', agent.id)} />} size="sm" variant="outline" className="h-8 gap-1.5 text-xs" onClick={onNavClick(() => nav('chat', agent.id))} title="message this agent in Chat">
+              <MessageSquare className="h-3.5 w-3.5" /> Chat
             </Button>
           )}
-          {(retroCounts[agent.id] ?? 0) > 0 && (
-            <Button
-              render={<a href={navHref('insights', agent.id)} />}
-              size="sm" variant="outline" className="h-8 shrink-0 gap-1 border-amber-300 px-2 text-xs text-amber-700"
-              onClick={onNavClick(() => nav('insights', agent.id))}
-              title="this agent's retro suggested changes to its own prompt — review them"
-            >
-              <Lightbulb className="h-3.5 w-3.5" /> {retroCounts[agent.id]} retro {retroCounts[agent.id] === 1 ? 'suggestion' : 'suggestions'}
+          {canEdit && isCodingRuntime(agent.runtime) && (
+            <Button render={<a href={navHref('agent', agent.id)} />} size="sm" variant="outline" className="h-8 gap-1.5 text-xs" onClick={onNavClick(() => onEdit(agent.id))} title="instructions, setup, trust and history">
+              <SlidersHorizontal className="h-3.5 w-3.5" /> Settings
             </Button>
           )}
-          {(autoCounts[agent.id] ?? 0) > 0 && (
-            <Button
-              render={<a href={navHref('automations', agent.id)} />}
-              size="sm" variant="outline" className="h-8 shrink-0 gap-1 px-2 text-xs text-muted-foreground"
-              onClick={onNavClick(() => nav('automations', agent.id))}
-              title={`view this agent’s automations`}
-            >
-              <Zap className="h-3.5 w-3.5" /> {autoCounts[agent.id]} {autoCounts[agent.id] === 1 ? 'Automation' : 'Automations'}
-            </Button>
-          )}
-          {canEdit && (
-            <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0 text-muted-foreground" onClick={() => setShareOpen(true)} title="share — pick which teammates can run this agent">
-              <Share2 className="h-4 w-4" />
-            </Button>
-          )}
-          {canEdit && agent.runtime === 'claude-code' && (
-            <Button render={<a href={navHref('agent', agent.id)} />} size="icon" variant="ghost" className="h-8 w-8 shrink-0 text-muted-foreground" onClick={onNavClick(() => onEdit(agent.id))} title="agent settings — runtime tuning, starter prompts, CLAUDE.md">
-              <SlidersHorizontal className="h-4 w-4" />
-            </Button>
-          )}
-          {canEdit && agent.runtime === 'claude-code' && (
-            <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0 text-muted-foreground" onClick={() => onDuplicate(agent.id)} title="duplicate agent — deep-copy its definition under a new id (fresh, no history carried over)">
-              <Copy className="h-4 w-4" />
-            </Button>
-          )}
-          {canEdit && agent.deletable && (
-            <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0 text-destructive" onClick={() => onDelete(agent.id, agent.builtIn)} title="delete agent (removes its folder)">
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground" aria-label="More actions" title="more actions" />}>
+              <MoreHorizontal className="h-4 w-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[11rem]">
+              <DropdownMenuItem className="gap-2 text-xs" onClick={() => togglePin(agent.id)}>
+                {pins.includes(agent.id) ? <><PinOff className="h-3.5 w-3.5" /> Unpin</> : <><Pin className="h-3.5 w-3.5" /> Pin to top</>}
+              </DropdownMenuItem>
+              {canEdit && <DropdownMenuItem className="gap-2 text-xs" onClick={() => setShareOpen(true)}><Share2 className="h-3.5 w-3.5" /> Share with teammates</DropdownMenuItem>}
+              {canEdit && isCodingRuntime(agent.runtime) && <DropdownMenuItem className="gap-2 text-xs" onClick={() => onDuplicate(agent.id)}><Copy className="h-3.5 w-3.5" /> Duplicate</DropdownMenuItem>}
+              {canEdit && agent.deletable && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" className="gap-2 text-xs" onClick={() => onDelete(agent.id, agent.builtIn)}><Trash2 className="h-3.5 w-3.5" /> Delete agent</DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
-      {agent.description && <p className="text-xs text-muted-foreground">{agent.description}</p>}
+      {/* the gallery card already carries it, and that docked box has to stay short */}
+      {agent.description && view === 'split' && <AgentDescription key={agent.id} text={agent.description} />}
 
-      {agent.examplePrompts && agent.examplePrompts.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {agent.examplePrompts.map((p, i) => (
-            <button key={i} type="button" onClick={() => editTask(p)} title={p} className="max-w-full truncate rounded-full border bg-muted/50 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground">
-              {p}
-            </button>
-          ))}
+      {/* What is going on with this agent right now — each chip opens the thing it counts. */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <AgentLiveChip runs={liveRunsOf(agent.id)} agentId={agent.id} onClick={view === 'split' ? () => { setRunsTab('live'); runsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) } : undefined} />
+        {(autoCounts[agent.id] ?? 0) > 0 && (
+          <a href={navHref('automations', agent.id)} onClick={onNavClick(() => nav('automations', agent.id))} title="view this agent’s automations" className={AGENT_CHIP + ' text-muted-foreground hover:text-foreground'}>
+            <Zap className="h-3.5 w-3.5" /> {autoCounts[agent.id]} {autoCounts[agent.id] === 1 ? 'automation' : 'automations'}
+          </a>
+        )}
+        {(proposalCounts[agent.id] ?? 0) > 0 && (
+          <a href={navHref('agent', agent.id)} onClick={onNavClick(() => onEdit(agent.id))} title="another agent proposed an edit to this one — review it" className={AGENT_CHIP + ' border-violet-300 text-violet-700 dark:text-violet-400'}>
+            <Pencil className="h-3.5 w-3.5" /> {proposalCounts[agent.id]} proposed {proposalCounts[agent.id] === 1 ? 'edit' : 'edits'}
+          </a>
+        )}
+        {(retroCounts[agent.id] ?? 0) > 0 && (
+          <a href={navHref('insights', agent.id)} onClick={onNavClick(() => nav('insights', agent.id))} title="this agent's retro suggested changes to its own prompt — review them" className={AGENT_CHIP + ' border-amber-300 text-amber-700 dark:text-amber-400'}>
+            <Lightbulb className="h-3.5 w-3.5" /> {retroCounts[agent.id]} retro {retroCounts[agent.id] === 1 ? 'suggestion' : 'suggestions'}
+          </a>
+        )}
+      </div>
+
+      {/* The task box: one bordered unit, so the prompt, its starters and Run read as a single control. */}
+      <div className="space-y-2">
+        <div className="rounded-lg border focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+          <Textarea
+            value={task}
+            onChange={(e) => editTask(e.target.value)}
+            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') spawn() }}
+            className="max-h-[40vh] min-h-[76px] resize-none border-0 bg-transparent text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
+            placeholder={`What should ${agent.id} do?`}
+            aria-label={`Task for ${agent.id}`}
+          />
+          <div className="flex items-center gap-3 px-2 pb-2">
+            <span className="min-w-0 truncate pl-1 text-xs text-muted-foreground">{hint || '⌘/Ctrl + Enter to run'}</span>
+            <Button size="sm" className="ml-auto gap-1" onClick={spawn} disabled={busy || !task.trim()}>
+              <Play className="h-3.5 w-3.5" /> Run
+            </Button>
+          </div>
         </div>
-      )}
-
-      <Textarea
-        value={task}
-        onChange={(e) => editTask(e.target.value)}
-        onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') spawn() }}
-        className="min-h-[140px] text-sm"
-        placeholder="Describe the task…  (⌘/Ctrl+Enter to Run)"
-      />
-
-      <div className="flex items-center gap-3">
-        <Button onClick={spawn} disabled={busy || !task.trim()}>
-          <Play className="mr-1 h-4 w-4" /> Run
-        </Button>
-        {hint && <span className="font-mono text-xs text-muted-foreground">{hint}</span>}
+        {agent.examplePrompts && agent.examplePrompts.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {agent.examplePrompts.map((p, i) => (
+              <button key={i} type="button" onClick={() => editTask(p)} title={p} className="max-w-full truncate rounded-full border bg-muted/50 px-2.5 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground">
+                {p}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-4">
+    <div className="mx-auto w-full max-w-6xl space-y-4">
       {/* title + layout toggle + fleet actions */}
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-semibold tracking-tight">What should an agent do?</h1>
@@ -3141,7 +3275,7 @@ function AgentsPage({
                       <span className="flex items-center gap-1.5">
                         <AgentIcon icon={a.icon} className="h-4 w-4 shrink-0 text-muted-foreground" />
                         <span className="truncate text-sm font-medium">{a.id}</span>
-                        {liveRunOf(a.id) && <SessionStatus s={liveRunOf(a.id)!} iconClass="h-3.5 w-3.5" />}
+                        <AgentLiveMark runs={liveRunsOf(a.id)} />
                       </span>
                       <span className="flex flex-wrap items-center gap-1">
                         <RuntimeBadge runtime={a.runtime} />
@@ -3162,11 +3296,12 @@ function AgentsPage({
           {/* Docked composer: sits after the cards, but sticks to the bottom of the scroll viewport
               once the gallery is tall enough to overflow — so the task box stays reachable without
               scrolling past every card. Clamped to its container, so short fleets show no gap. */}
-          <Card className="sticky bottom-0 z-10 shadow-lg"><CardContent className="p-4">{composer}</CardContent></Card>
+          <Card className="sticky bottom-0 z-10 py-0 shadow-lg"><CardContent className="p-4">{composer}</CardContent></Card>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-[minmax(190px,230px)_1fr]">
-          <aside className="space-y-3 md:max-h-[70vh] md:overflow-y-auto md:pr-1">
+        // On a phone the two panes are two screens: the roster, or (once the URL names an agent) that agent.
+        <div className="grid gap-4 md:grid-cols-[minmax(210px,260px)_minmax(0,1fr)]">
+          <aside className={'space-y-3 md:sticky md:top-0 md:block md:max-h-[calc(100vh-11rem)] md:self-start md:overflow-y-auto md:pr-1 ' + (has(selected) ? 'hidden' : '')}>
             {groups.length === 0 && <p className="px-1 text-sm text-muted-foreground">No matches.</p>}
             {groups.map(([cat, list]) => (
               <div key={cat} className="space-y-0.5">
@@ -3179,7 +3314,7 @@ function AgentsPage({
                       <AgentIcon icon={a.icon} className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{a.id}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-1">
-                        {liveRunOf(a.id) && <SessionStatus s={liveRunOf(a.id)!} iconClass="h-3.5 w-3.5" />}
+                        <AgentLiveMark runs={liveRunsOf(a.id)} />
                         <ProposedEditsBadge n={proposalCounts[a.id] ?? 0} />
                         <RetroPendingBadge n={retroCounts[a.id] ?? 0} />
                         <MaturityBadge s={maturity[a.id]} />
@@ -3193,11 +3328,19 @@ function AgentsPage({
               </div>
             ))}
           </aside>
-          <Card className="shadow-sm"><CardContent className="p-4">{composer}</CardContent></Card>
+          <div className={'min-w-0 space-y-4 md:block ' + (has(selected) ? '' : 'hidden')}>
+            <a href={navHref('agents')} className="flex items-center gap-1 text-xs text-muted-foreground no-underline hover:text-foreground md:hidden">
+              <ArrowLeft className="h-3.5 w-3.5" /> All agents
+            </a>
+            <Card className="py-0 shadow-sm"><CardContent className="p-4">{composer}</CardContent></Card>
+            {agent && (
+              <div ref={runsRef}>
+                <AgentRunsPanel key={agent.id} agentId={agent.id} live={liveRunsOf(agent.id)} tab={runsTab} onTab={setRunsTab} onOpen={(tmux) => nav('sessions', tmux)} />
+              </div>
+            )}
+          </div>
         </div>
       )}
-
-      <p className="text-center text-xs text-muted-foreground">Run spawns a live session — every effect still passes the gate.</p>
     </div>
   )
 }
@@ -16547,6 +16690,11 @@ function NewAgentPage({ me, onCreated }: { me: Member; onCreated: (id: string) =
   )
 }
 
+/** A heading between groups of fields in a long form. */
+function FormSection({ title, first = false }: { title: string; first?: boolean }) {
+  return <h3 className={'text-sm font-semibold ' + (first ? '' : 'border-t pt-4')}>{title}</h3>
+}
+
 /** Per-agent model / effort / permission + starter prompts editor — rewrites agent.json; applies on
  *  the next session (prompts take effect immediately on the spawn card after the state refreshes). */
 function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents: AgentInfo[]; onSaved?: () => void }) {
@@ -16587,7 +16735,7 @@ function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents
   useEffect(() => {
     api.agentConfig(agentId).then((r) => {
       if (r.error) return
-      const t: RuntimeTuning = { model: r.model, effort: r.effort, permissionMode: r.permissionMode }
+      const t: RuntimeTuning = { model: r.model, effort: r.effort, permissionMode: r.permissionMode, outputStyle: r.outputStyle }
       const d = r.description ?? ''
       const p = (r.examplePrompts ?? []).join('\n')
       const c = r.category ?? ''
@@ -16634,7 +16782,7 @@ function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents
   return (
     <Card>
       <CardContent className="space-y-3 p-4">
-        <div className="flex items-center gap-2 text-xs font-medium"><SlidersHorizontal className="h-3.5 w-3.5" /> Runtime tuning</div>
+        <FormSection title="Runtime" first />
         {runtimes.length > 1 && (
           <div className="space-y-1">
             <label className="text-xs font-medium">Runtime</label>
@@ -16720,6 +16868,7 @@ function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents
           </div>
         )}
         <TuningFields tuning={tuning} onChange={setTuning} runtime={runtimes.find((x) => x.id === runtime)} />
+        <FormSection title="How it appears" />
         <div className="space-y-1">
           <label className="text-xs font-medium">Description</label>
           <Input value={description} onChange={(e) => setDescription(e.target.value)} className="text-sm" placeholder="one line shown on the agent card" />
@@ -16736,6 +16885,7 @@ function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents
           <label className="text-xs font-medium">Starter prompts</label>
           <Textarea value={prompts} onChange={(e) => setPrompts(e.target.value)} className="min-h-[70px] text-sm" placeholder={'One per line — clickable chips on the spawn card (up to 6).'} />
         </div>
+        <FormSection title="What it carries" />
         <div className="space-y-1">
           <label className="text-xs font-medium">Shell secrets</label>
           <Input value={secrets} onChange={(e) => setSecrets(e.target.value)} className="font-mono text-sm" placeholder="e.g. GH_TOKEN  (space/comma separated env-var names)" />
@@ -16751,6 +16901,7 @@ function AgentTuningCard({ agentId, agents, onSaved }: { agentId: string; agents
           <Input value={toolList} onChange={(e) => setToolList(e.target.value)} className="font-mono text-sm" placeholder="leave blank for all tools  ·  or e.g. kb_search kb_write task_create" />
           <p className="text-[11px] text-muted-foreground">Blank = the full set, which is the default. Naming tools here trims what this agent is offered; <span className="font-mono">report</span>, <span className="font-mono">ask_human</span>, <span className="font-mono">check_inbox</span>, <span className="font-mono">update</span>, <span className="font-mono">notify</span>, <span className="font-mono">recall</span> and <span className="font-mono">remember</span> are always kept. Chat-reply, egress and media tools keep their own gating. <span className="font-medium">This shapes context, it does not grant or withhold permission</span> — every effect is still governed by policy. To stop an agent doing something, write a policy rule.</p>
         </div>
+        <FormSection title="Who it works with, and what it can reach" />
         <div className="space-y-1">
           <label className="text-xs font-medium">Sub-agents it can spawn</label>
           {(() => {
@@ -16899,6 +17050,9 @@ function AgentPage({ agentId, agents, onSaved }: { agentId: string; agents: Agen
   // Bumped after a revert so both the tuning card (remounted via key) and the CLAUDE.md below re-fetch.
   const [revBump, setRevBump] = useState(0)
   const info = agents.find((a) => a.id === agentId)
+  const coding = isCodingRuntime(info?.runtime)
+  const [tab, setTab] = useState<'instructions' | 'setup' | 'trust' | 'history'>('instructions')
+  const tabs = ([['instructions', 'Instructions'], ['setup', 'Setup'], ['trust', 'Trust'], ['history', 'History']] as const).filter(([id]) => coding || id === 'instructions' || id === 'trust')
 
   useEffect(() => {
     setLoaded(false)
@@ -16919,51 +17073,59 @@ function AgentPage({ agentId, agents, onSaved }: { agentId: string; agents: Agen
 
   return (
     <div className="max-w-3xl space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <a href={navHref('agents')} className="flex items-center gap-1 text-xs text-muted-foreground no-underline hover:text-foreground">
-          <ArrowLeft className="h-3.5 w-3.5" /> Agents
+      <div className="flex flex-wrap items-center gap-2">
+        <a href={navHref('agents', agentId)} className="flex items-center gap-1 text-xs text-muted-foreground no-underline hover:text-foreground">
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to agent
         </a>
+        {info && <RuntimeBadge runtime={info.runtime} />}
         {/* Open the Files browser scoped to this agent's folder (only for agents that live under the
             data home — bundled examples live outside it and aren't browsable here). */}
         {info?.deletable && (
-          <Button render={<a href={navHref('files', 'agents/' + agentId)} />} size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" title="browse this agent's files">
+          <Button render={<a href={navHref('files', 'agents/' + agentId)} />} size="sm" variant="outline" className="ml-auto h-8 gap-1.5 text-xs" title="browse this agent's files">
             <FolderTree className="h-3.5 w-3.5" /> Files
           </Button>
         )}
       </div>
-      {/* Pending cross-agent edit proposals sit at the TOP so an owner arriving from the inbox deep-link
-          sees the review queue first (mirrors the PolicyEditor's atop-the-editor review pattern). */}
-      {isCodingRuntime(info?.runtime) && <AgentUpdateProposalsCard agentId={agentId} onApplied={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
-      {isCodingRuntime(info?.runtime) && <RetroFindingsCard agentId={agentId} onApplied={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
-      <p className="text-sm text-muted-foreground">
-        <span className="font-medium text-foreground">{agentId}</span>
-        {info && <RuntimeBadge runtime={info.runtime} />} — this agent's <span className="font-mono text-xs">CLAUDE.md</span> is its
-        system prompt: its role, conventions, and how it should use its tools (including when to
-        <span className="font-mono text-xs"> recall</span>/<span className="font-mono text-xs">remember</span>). Applied on the agent's next session.
-      </p>
-      <AgentTrustCard agentId={agentId} />
-      {isCodingRuntime(info?.runtime) && <AgentTuningCard key={revBump} agentId={agentId} agents={agents} onSaved={onSaved} />}
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          {!loaded && !hint ? (
-            <div className="text-sm text-muted-foreground">Loading…</div>
-          ) : (
-            <>
-              <Textarea
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                className="min-h-[420px] font-mono text-xs leading-relaxed"
-                placeholder={'# Agent role\n\n## Conventions\n- ...\n\n## Memory\nRecall relevant context before non-trivial work; remember durable decisions, fixes, and gotchas with short tags.'}
-              />
-              <div className="flex items-center gap-3">
-                <Button onClick={save} disabled={busy || !dirty}>{dirty ? 'Save' : 'Saved'}</Button>
-                {hint && <span className="font-mono text-xs text-muted-foreground">{hint}</span>}
-              </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
-      {isCodingRuntime(info?.runtime) && <AgentRevisionsCard agentId={agentId} onReverted={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
+      {/* Pending edit proposals sit ABOVE the tabs so an owner arriving from the inbox deep-link sees the
+          review queue first, whichever tab is open. */}
+      {coding && <AgentUpdateProposalsCard agentId={agentId} onApplied={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
+      {coding && <RetroFindingsCard agentId={agentId} onApplied={() => { setRevBump((n) => n + 1); onSaved?.() }} />}
+      <div className="flex gap-1 overflow-x-auto border-b" role="tablist" aria-label="Agent settings">
+        {tabs.map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={'-mb-px shrink-0 border-b-2 px-3 py-2 text-sm transition ' + (tab === id ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
+            {label}{id === 'instructions' && dirty && <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" title="unsaved changes" />}
+          </button>
+        ))}
+      </div>
+      {/* Tabs HIDE rather than unmount: two of them are forms, and switching must not discard an edit. */}
+      <div role="tabpanel" className={tab === 'instructions' ? '' : 'hidden'}>
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <p className="text-xs text-muted-foreground">
+              This agent's <span className="font-mono">CLAUDE.md</span>: its role, its conventions and how it should use its tools. Changes apply from its next session.
+            </p>
+            {!loaded && !hint ? (
+              <div className="text-sm text-muted-foreground">Loading…</div>
+            ) : (
+              <>
+                <Textarea
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  className="min-h-[60vh] font-mono text-xs leading-relaxed"
+                  placeholder={'# Agent role\n\n## Conventions\n- ...\n\n## Memory\nRecall relevant context before non-trivial work; remember durable decisions, fixes, and gotchas with short tags.'}
+                />
+                <div className="flex items-center gap-3">
+                  <Button onClick={save} disabled={busy || !dirty}>{dirty ? 'Save' : 'Saved'}</Button>
+                  {hint && <span className="font-mono text-xs text-muted-foreground">{hint}</span>}
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+      {coding && <div role="tabpanel" className={tab === 'setup' ? '' : 'hidden'}><AgentTuningCard key={revBump} agentId={agentId} agents={agents} onSaved={onSaved} /></div>}
+      <div role="tabpanel" className={tab === 'trust' ? '' : 'hidden'}><AgentTrustCard agentId={agentId} /></div>
+      {coding && tab === 'history' && <div role="tabpanel"><AgentRevisionsCard agentId={agentId} onReverted={() => { setRevBump((n) => n + 1); onSaved?.() }} /></div>}
     </div>
   )
 }
@@ -17238,12 +17400,10 @@ function RetroSettings({ canEdit }: { canEdit: boolean }) {
 
 function AgentRevisionsCard({ agentId, onReverted }: { agentId: string; onReverted: () => void }) {
   const [revs, setRevs] = useState<AgentRevision[] | null>(null)
-  const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [hint, setHint] = useState('')
   const load = () => api.agentRevisions(agentId).then((r) => { if (!r.error) setRevs(r.revisions) }).catch(() => {})
-  useEffect(() => { setRevs(null); setOpen(false); setHint('') }, [agentId])
-  useEffect(() => { if (open && revs === null) load() }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setRevs(null); setHint(''); load() }, [agentId]) // eslint-disable-line react-hooks/exhaustive-deps
   const revert = async (rev: number) => {
     if (!window.confirm(`Revert ${agentId} to rev ${rev}?\n\nThis restores that revision's description, starter prompts, tuning, and CLAUDE.md, and records a new revision (so it too is reversible).`)) return
     setBusy(true); setHint('')
@@ -17259,11 +17419,9 @@ function AgentRevisionsCard({ agentId, onReverted }: { agentId: string; onRevert
           <div className="flex items-center gap-2 text-xs font-medium"><HistoryIcon className="h-3.5 w-3.5" /> Revision history</div>
           <div className="flex items-center gap-3">
             {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
-            <Button size="sm" variant="outline" onClick={() => setOpen((v) => !v)}>{open ? 'Hide' : 'Show'}</Button>
           </div>
         </div>
-        {open && (
-          revs === null ? <div className="text-xs text-muted-foreground">Loading…</div>
+        {revs === null ? <div className="text-xs text-muted-foreground">Loading…</div>
           : revs.length === 0 ? <div className="text-xs text-muted-foreground">No revisions yet — edits to this agent's listing or CLAUDE.md (by the agent itself or a human) will show up here.</div>
           : <div className="space-y-1">
               {revs.map((rv) => (
@@ -17272,8 +17430,7 @@ function AgentRevisionsCard({ agentId, onReverted }: { agentId: string; onRevert
                   {rv.rev !== revs[0].rev && <button className="shrink-0 text-muted-foreground underline hover:text-foreground disabled:opacity-50" disabled={busy} onClick={() => revert(rv.rev)}>revert</button>}
                 </div>
               ))}
-            </div>
-        )}
+            </div>}
       </CardContent>
     </Card>
   )
