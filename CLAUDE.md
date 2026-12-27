@@ -648,7 +648,9 @@ Key modules:
   success ÷ (scorable − noop) with Wilson intervals; the verdict compares the last 14 days with the 28 before
   WITHIN each trigger group (Cochran–Mantel–Haenszel), and calls a change only with ≥15 comparable
   conversations per side, an interval excluding zero and ≥10 points. Hourly spawn-free sweep → one admin card
-  when an agent turns `degrading` (guard: `scorecard.reviewed` audit). `GET /api/scorecard`, Insights →
+  when an agent turns `degrading` (guard: `scorecard.reviewed` audit). `changeEffects` (layer 2) gives each
+  DAY of prompt changes a before/after (≤20 conversations a side, same strata; `overlaps` = later change days in
+  the after-window), shown per agent and fed into the next retro pack (`effectLines`). `GET /api/scorecard`, Insights →
   Scorecard. ⚠ Check the scorer before believing a trend: the first live look showed two "collapsing" agents
   that had only got faster (`died-early` scored fast reporting runs as deaths, fixed in scorer v2). Pinned by
   `scripts/scorecard-test.cjs`.

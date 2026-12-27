@@ -1272,6 +1272,14 @@ export interface AgentScorecard {
   why: string
   triggers: Array<{ trigger: string; label: string; recent: { d: number; success: number }; baseline: { d: number; success: number } }>
   changes: Array<{ at: number; rev: number; kind: 'retro' | 'person' | 'self' | 'other-agent' | 'system'; author: string; summary: string; tuning?: string }>
+  changePoints: ChangePoint[]
+}
+export type EffectVerdict = 'better' | 'worse' | 'no-clear-change' | 'too-early' | 'too-few-runs'
+/** One day's changes to an agent with a before/after on the same kinds of work (docs/eval-plan.md layer 2). */
+export interface ChangePoint {
+  day: string; at: number; revs: number[]; kinds: AgentScorecard['changes'][number]['kind'][]; summaries: string[]
+  before: { d: number; success: number }; after: { d: number; success: number }
+  diff: number | null; lo: number | null; hi: number | null; verdict: EffectVerdict; overlaps: number
 }
 export interface ScorecardResp { scorer: number; at: number; windows: { recentDays: number; baselineDays: number; weeks: number }; agents: AgentScorecard[]; error?: string }
 export interface RetroRecurrence { verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked'; after: number; recurrences: number }
