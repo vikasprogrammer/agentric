@@ -38,6 +38,17 @@ import { findTranscript } from './conversation';
 
 const DAY = 24 * 3_600_000;
 
+/**
+ * Names the rules below. Bump it whenever a rule changes what a run is scored, and say why here: the
+ * scorecard (`scorecard.ts`) re-scores all of history with the current rules, so a bump re-draws every
+ * agent's line, and this is how a reader can tell a scorer change from an agent change.
+ *
+ *  1 — the rules as first shipped (insights-revisit Step 1/1b).
+ *  2 — `died-early` needs the run to have NOT reported (193 fast, reporting, successful runs in six weeks
+ *      on one tenant were scored deaths), and `retro:` runs are no longer scored as the agent's work.
+ */
+export const SCORER_VERSION = 2;
+
 /** Ordered loosely worst→best; `abandoned` is outside the ordering (it leaves the denominator). */
 export type RunVerdict = 'success' | 'partial' | 'incomplete' | 'noop' | 'failure' | 'abandoned' | 'unknown';
 
@@ -67,6 +78,9 @@ export interface RunOutcome {
   basis: OutcomeBasis;
   at: number;              // run start
   taskId?: string;
+  /** What started it, as a grouping key: `automation:<id>`, or `task` / `poke` / `goal` / `human` / the
+   *  provenance prefix. The scorecard compares like with like inside these groups. */
+  trigger: string;
 }
 
 export interface ConversationOutcome {
@@ -76,6 +90,8 @@ export interface ConversationOutcome {
   basis: OutcomeBasis;
   runs: number;
   at: number;              // first run's start
+  /** The first run's trigger: what the conversation was started for. */
+  trigger: string;
 }
 
 export interface OutcomeSummary {
@@ -249,6 +265,22 @@ function isHumanSpawned(spawnedBy: string | null): boolean {
   return s.startsWith('m_') || s.includes('@');
 }
 
+/** A retro is the agent reviewing its own day, not doing its job: scoring it would let the review of a bad
+ *  day improve the day's numbers. `retro.ts` already left them out of its own packs. */
+function isRetro(spawnedBy: string | null): boolean {
+  return (spawnedBy ?? '').startsWith('retro:');
+}
+
+/** The grouping key for "the same kind of work": each automation on its own (one automation is one job),
+ *  everything else by provenance kind. */
+export function triggerOf(spawnedBy: string | null): string {
+  const s = spawnedBy ?? '';
+  if (s.startsWith('automation:')) return s.split(':').slice(0, 2).join(':');
+  if (isHumanSpawned(s)) return 'human';
+  const kind = s.split(':')[0];
+  return kind || 'other';
+}
+
 /** The task a run was dispatched for, if any. `task:<id>` is a first attempt, `poke:<id>` a resume. */
 function taskIdOf(spawnedBy: string | null): string | undefined {
   const s = spawnedBy ?? '';
@@ -320,9 +352,9 @@ export function deriveRunOutcomes(
 
   const out: RunOutcome[] = [];
   for (const r of rows) {
-    if (isChat(r.spawned_by)) continue;                       // not work with an outcome
+    if (isChat(r.spawned_by) || isRetro(r.spawned_by)) continue;  // not work with an outcome
     const taskId = taskIdOf(r.spawned_by);
-    const base = { runId: r.id, convoId: r.claude_session_id || r.id, agent: r.agent, at: r.created_at, taskId };
+    const base = { runId: r.id, convoId: r.claude_session_id || r.id, agent: r.agent, at: r.created_at, taskId, trigger: triggerOf(r.spawned_by) };
 
     let verdict: RunVerdict, basis: OutcomeBasis;
     const doneAt = taskId ? taskDoneAt.get(taskId) : undefined;
@@ -339,9 +371,11 @@ export function deriveRunOutcomes(
     // denominator, not counted as not-success.
     else if (!unattended) { verdict = 'abandoned'; basis = 'human-session'; }
     else if (r.status === 'crashed') { verdict = 'failure'; basis = 'crashed'; }
-    // Above the report and above no-tool-calls: there is no report (0 of 44 such runs ever wrote one), and
-    // "died on the first API call" is a truer account than "made no tool calls".
-    else if ((r.spawned_by ?? '').startsWith('automation:') && r.active_ms != null && r.active_ms < DIED_EARLY_MS && (r.tool_calls ?? 0) > 0) { verdict = 'failure'; basis = 'died-early'; }
+    // Above no-tool-calls: "died on the first API call" is a truer account than "made no tool calls". It
+    // must NOT outrank a report: a run that called `report` was alive to the end. When this rule was
+    // written no run under 30 s had ever reported (0 of 44); agents then got faster, and 193 runs in six
+    // weeks finished in ~25 s with 7-10 tool calls and a reported success, each scored a death (scorer v2).
+    else if ((r.spawned_by ?? '').startsWith('automation:') && r.active_ms != null && r.active_ms < DIED_EARLY_MS && (r.tool_calls ?? 0) > 0 && !r.outcome) { verdict = 'failure'; basis = 'died-early'; }
     else if (r.tool_calls === 0) { verdict = 'noop'; basis = 'no-tool-calls'; }
     else if (r.outcome === 'success' || r.outcome === 'completed') { verdict = 'success'; basis = 'reported'; }
     else if (r.outcome === 'partial' || r.outcome === 'progressed') { verdict = 'partial'; basis = 'reported'; }
@@ -404,7 +438,7 @@ export function foldConversations(runs: RunOutcome[]): ConversationOutcome[] {
     // problem the conversation went through, not a bookkeeping artefact of being resumed.
     const last = list[list.length - 1];
     const pick = last.verdict === 'success' && !hardFail ? last : hardFail ?? succeeded ?? worst;
-    out.push({ convoId, agent: pick.agent, verdict: pick.verdict, basis: pick.basis, runs: list.length, at: list[0].at });
+    out.push({ convoId, agent: pick.agent, verdict: pick.verdict, basis: pick.basis, runs: list.length, at: list[0].at, trigger: list[0].trigger });
   }
   return out.sort((a, b) => b.at - a.at);
 }

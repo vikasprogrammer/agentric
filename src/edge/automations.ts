@@ -21,6 +21,7 @@ import { CodingRuntimeId, isCodingRuntime, Task, TaskDiscussionDelivery, TaskDis
 import { runPrecheck, precheckVerdict, precheckBaseEnv, precheckNote, validatePrecheck, type PrecheckResult, type PrecheckVerdict } from './precheck';
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
+import { reviewScorecard } from './scorecard';
 import { askForBets, BET_ASK_BY, goalsToAsk } from './bet-asks';
 import { Retro } from './retro';
 import { autoArchiveSessions } from './session-tidy';
@@ -2805,6 +2806,7 @@ export class Automations {
     this.sweepBetAsks(now);
     this.sweepCompletedGoals();
     this.sweepGoalMetrics(now);
+    this.sweepScorecard(now);
     this.sweepOldSessions(now);
     // Console chat: fold finished replies in, pass agent→agent mentions on, finish background runs, fire
     // reminders — the work a conversation needs done while nobody has it open. Self-throttled.
@@ -2987,6 +2989,16 @@ export class Automations {
     catch { /* never let the metric review take down the automation scheduler */ }
   }
   private lastMetricReview = 0;
+
+  /** The agent scorecard's degradation check (docs/eval-plan.md, `src/edge/scorecard.ts`): hourly and
+   *  spawn-free; it writes only when an agent turns `degrading` or stops being so. */
+  private sweepScorecard(now: Date): void {
+    if (now.getTime() - this.lastScorecardReview < GOAL_REVIEW_INTERVAL_MS) return;
+    this.lastScorecardReview = now.getTime();
+    try { reviewScorecard(this.os, this.tm, now.getTime()); }
+    catch { /* never let the scorecard take down the automation scheduler */ }
+  }
+  private lastScorecardReview = 0;
 
   /**
    * Warn admins before a Claude Code login reaches the end of its fixed refresh-token lifetime — see

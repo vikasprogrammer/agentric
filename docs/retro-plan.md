@@ -283,3 +283,8 @@ A retro revising or withdrawing its own unreviewed suggestion was listed here fi
   `/api/agents/update`, `/api/settings/retro`.
 - `src/edge/automations.ts`: `tick()` → `Retro.tick`.
 - `web/src/App.tsx`: Retro findings card on the agent page, the Inbox card link, the settings toggle.
+
+## Measuring whether retros help
+
+See `docs/eval-plan.md`: the agent scorecard (Insights → Scorecard) is layer 1; per-change before/after and
+replay evals follow, and retro v2's auto-apply is gated on them.
