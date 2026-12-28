@@ -96,6 +96,38 @@ agents.
   and refusal-to-call-noise logic `npm run bench:output-style` already has.
 - Start with the two high-volume agents, where layer 2 can cross-check layer 3.
 
+**Built (v0.532.0): the record-only gate and the harness.** `scripts/replay-eval.cjs` copies the tenant's DB
+and the agent's folder into a scratch home and boots a server on it with `AOS_REPLAY_SANDBOX=1`: no scheduler,
+no chat sockets, no hosted apps, chat tokens and identity links scrubbed, memory on the local table, and the box's
+own claude login (`--pool` for the tenant's pooled logins, which on macOS needs a process that can read the
+login keychain). It replays past runs' task text under two prompts (`current`, `rev:<n>`, `day:<date>`,
+`file:<path>`), alternating arm order per item, and reports success, cost and recorded effects per item with a
+paired bootstrap interval across items.
+
+What the sandbox gate (`src/governance/replay.ts`) records instead of running:
+
+- every outward effect draft mode knows (sends, posts, PR/issue writes, `git push`, POST/PUT/DELETE), plus
+  deploys, workflow runs, reruns and cloud CLI changes;
+- anything run on another box (ssh, `incus`/`docker`/`kubectl exec`, heredocs and input files fed to them)
+  unless every step is a known read: allow-listed, not deny-listed, because a miss lands on a customer's server;
+- writes into a live home or checkout, named or reached by `cd`, including through a script the run wrote;
+- local code that writes over the network; connector write actions and connectors that run code elsewhere;
+- any action the policy would hold for a person (nobody answers a replay); a policy deny stays a deny;
+- Agentric's own tools other than reads and `report` (the hook routes them to the gate only in a sandbox).
+
+The agent is told the action was recorded and to carry on as if it succeeded. Checked against a week of the
+X
+and the 30% that change something (its own watermark and reports, ticket UPDATEs, drafts, sends) were recorded.
+
+First run (2026-12-28): one 2h support sweep replayed under the prompt from before the Dec 28 retro edits and
+under the current one. Both read the real ticket DB and inbox, both reported success, and each recorded exactly
+one effect, its update of the live watermark, which stayed untouched. $1.56 and $1.92, about a minute each.
+
+Known limits: reads hit today's world, so a replay of an old incident sees the incident already fixed; the
+shell classifier is text matching and can be beaten by obfuscated code, which is why the sandbox also takes away
+the chat tokens, the scheduler and the live DB rather than relying on the gate alone; and claude's own
+auto-memory for a replay lands under the shared login's project folder for the sandbox path.
+
 ## Closing the loop with retros
 
 Once layers 2 and 3 exist, the approval rule changes (retro plan v2):
@@ -127,5 +159,6 @@ closing their own task hours or days before a server restart killed the pane. v3
    dead) and stops `retro:` runs being scored as the agent's own work.
 2. **Scorer audit.** Done for v2 (round 4, above); repeat on fresh conversations whenever the rules change.
 3. **Per-change before/after** on the scorecard and in the retro pack (done); findings state their measure.
-4. **Record-only gate + replay harness** for the two high-volume agents.
+4. **Record-only gate + replay harness** (built; first eval runs on the support agent). Next: an item set
+   per agent kept frozen, and engineer replays in a scratch checkout at the original commit.
 5. **Retro v2 auto-apply** gated on layers 2 and 3.

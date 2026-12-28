@@ -9,6 +9,7 @@
  * (config `tenant`) keeps the legacy un-nested home, so existing installs need no migration; every
  * other tenant nests under `<home>/tenants/<slug>/`.
  */
+import { replaySandbox } from './governance/replay';
 import { DirectMessages, setChatPinger } from './edge/direct-messages';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -269,9 +270,13 @@ export class TenantRegistry {
     const consoleOrigin = this.consoleOrigin(rec.slug);
     const tm = new TerminalManager(os, this.loopbackBase, paths.tmuxSocket, consoleOrigin);
     const autos = new Automations(os, tm);
-    autos.start();
+    // A replay sandbox (governance/replay.ts) boots on a COPY of a live tenant: nothing in it may fire on its
+    // own. No scheduler (cron automations, task dispatch, retros, waits), no hosted apps, no chat sockets
+    // (a second Slack socket-mode connection would take a share of the LIVE tenant's events).
+    const sandbox = replaySandbox();
+    if (!sandbox) autos.start();
     // Fetch npx connectors' packages now, so the first session doesn't time out on a cold install.
-    warmConnectorPackages(os);
+    if (!sandbox) warmConnectorPackages(os);
     // Hosted apps: the supervisor spawns each app on demand + idle-reaps it. In-session/app loopback
     // calls carry the tenant via x-aos-tenant, so it's exported into every app's env.
     const apps = new AppSupervisor(os.apps, {
@@ -281,15 +286,15 @@ export class TenantRegistry {
       resolveSecret: (principal, key) => os.secrets.getSync(os.tenant, principal, key),
       onSecretEvent: (slug, type, key) => os.audit.append({ ts: Date.now(), runId: '-', tenant: os.tenant, principal: `app:${slug}`, type: `app.secret.${type}`, data: { app: slug, key } }),
     });
-    apps.start();
+    if (!sandbox) apps.start();
     const slack = new SlackSocket(os, autos);
-    void slack.start();
+    if (!sandbox) void slack.start();
     const discord = new DiscordSocket(os, autos);
-    void discord.start();
+    if (!sandbox) void discord.start();
     // Native Telegram ingress (long poll — dials OUT to api.telegram.org, no public URL): the exact
     // analogue of the Discord Gateway socket. Fires `telegram` automations / the /agent chat router.
     const telegram = new TelegramSocket(os, autos);
-    void telegram.start();
+    if (!sandbox) void telegram.start();
     // Native ClickUp ingress (webhook, not a socket — nothing to start/dial): the `/hooks/clickup` route
     // calls clickup.dispatch(); clickup.reply() posts an agent's answer back on the bound task.
     const clickup = new ClickupIngress(os, autos, consoleOrigin);

@@ -31,6 +31,7 @@ import { isCodingRuntime, runtimeSupports, CODING_RUNTIMES, CodingRuntimeId, Act
 import { enrichArgs, autoClearsApproval, redactSecrets, commandText } from './governance/enricher';
 import { detectPastedCredential, credentialHoldMessage } from './governance/prompt-secrets';
 import { sessionModeDecision, sessionModeNotice, isSessionMode, type SessionMode } from './governance/session-mode';
+import { replaySandbox, replayRoots, replayRecordReason, replayRecordedMessage } from './governance/replay';
 import { readExecutedScripts, freshSince, type ScriptBody } from './governance/script-bodies';
 import { protectedReadDecision } from './governance/protected-read';
 import { massKillDecision } from './governance/process-kill';
@@ -702,7 +703,13 @@ type GateStatus = 'pending' | 'allow' | 'deny';
 // classified `capability` ride back to the hook so the agent is told WHY it was blocked and WHICH rule
 // fired, instead of an opaque "this action is blocked". The rich reason already existed (audit trail +
 // approval cards); it was just dropped before the wire. Diagnosability, not permissiveness.
-type GateResult = { decision: 'allow' | 'deny' | 'pending'; gateId?: string; note?: string; reason?: string; capability?: string };
+type GateResult = { decision: 'allow' | 'deny' | 'pending'; gateId?: string; note?: string; reason?: string; capability?: string; replay?: boolean };
+/** Effects whose INPUT (the message, the comment) is worth keeping on a replay record, not just its name. */
+const OUTWARD_INPUT = /^(email\.send|messaging\.post|repo\.)/;
+/** A JSON value for an audit row, cut to a size an audit row should carry. */
+function clipJson(v: unknown, max = 4000): unknown {
+  try { const t = JSON.stringify(v); return t.length <= max ? v : t.slice(0, max) + '…'; } catch { return undefined; }
+}
 
 /** The automation columns the per-row label/source/authz helpers read — see `TerminalManager.withRowCache`. */
 /** How long a live session's governance tally is reused before it is recounted from the audit stream.
@@ -6070,6 +6077,9 @@ export class TerminalManager {
       // the run that produced it — the traceability spine from an external artifact back into the audited OS.
       AOS_SESSION_URL: this.sessionUrl(id),
       AOS_TENANT: this.os.tenant, // routes loopback agent calls to THIS tenant's runtime (multi-tenant)
+      // A replay sandbox (governance/replay.ts): the gate hook then also routes Agentric's own non-read tools
+      // to the gate, so they are recorded instead of changing the (copied) shared world.
+      ...(replaySandbox() ? { AOS_REPLAY: '1' } : {}),
       SESSION: id,
       AGENT: agent,
       TASK_B64: Buffer.from(task, 'utf8').toString('base64'),
@@ -7383,6 +7393,16 @@ export class TerminalManager {
       this.audit(sessionId, agent, 'gate.killswitch', { capability });
       return { decision: 'deny', reason: 'workspace emergency stop (kill switch) is engaged — every action is blocked until an owner disengages it', capability };
     }
+    // Agentric's own tools reach the gate only in a replay sandbox (the hook skips them otherwise), and the
+    // policy has nothing to say about them: a read passes, anything else is recorded.
+    if (capability.startsWith('agentos.')) {
+      if (!replaySandbox()) return { decision: 'allow' };
+      const what = replayRecordReason(capability, undefined, '', [], replayRoots(this.os.paths?.home));
+      if (!what) return { decision: 'allow' };
+      const input = rawArgs.input && typeof rawArgs.input === 'object' ? rawArgs.input : rawArgs;
+      this.audit(sessionId, agent, 'replay.effect', { capability, tool: capability.slice(8), input: clipJson(input), why: what, ...sub });
+      return { decision: 'deny', reason: replayRecordedMessage(what, false), capability, replay: true };
+    }
     // A remote MCP connector that lost its authorization (mcp-auth-stub.ts): Claude Code swaps its tools
     // for OAuth stubs, and calling one is the only certain signal that it happened. Unattended runs
     // can't finish a browser login, so refuse there; either way, tell an admin which connector is down.
@@ -7523,6 +7543,24 @@ export class TerminalManager {
     // must not retire a waiting card (and a session blocked on an approval still reads `needs you`,
     // which outranks `working`, so setting the flag here cannot mask a block).
     this.markTurnBusy(sessionId, { answered: false });
+
+    // Replay sandbox (governance/replay.ts, docs/eval-plan.md layer 3): an effect that would leave the box,
+    // or wait for a human nobody will be, is RECORDED and refused with "treat it as done". A policy deny
+    // stays a deny: what the live gate refuses is part of what a replay should reproduce.
+    if (replaySandbox() && decision.effect !== 'deny') {
+      const writeTargets = Array.isArray(args.writeTargets) ? (args.writeTargets as unknown[]).filter((t): t is string => typeof t === 'string') : [];
+      const what = replayRecordReason(capability, typeof args.tool === 'string' ? args.tool : undefined, rawCommand, writeTargets, replayRoots(this.os.paths?.home), scriptBodies.map((b) => b.body));
+      if (what || decision.effect !== 'allow') {
+        this.audit(sessionId, agent, 'replay.effect', {
+          capability, tool: typeof args.tool === 'string' ? args.tool : undefined,
+          command: rawCommand ? redactSecrets(rawCommand).slice(0, 2000) : undefined,
+          input: capability.startsWith('agentos.') || capability === 'connector.call' || OUTWARD_INPUT.test(capability) ? clipJson(args.input ?? args) : undefined,
+          writeTargets: writeTargets.length ? writeTargets : undefined,
+          why: what ?? `policy ${decision.effect}`, headline: brief.headline, ...sub,
+        });
+        return { decision: 'deny', reason: replayRecordedMessage(what ?? '', !what), capability, replay: true };
+      }
+    }
 
     if (decision.effect === 'allow') {
       // A connection that landed while this run was live (src/edge/connection-notice.ts) rides out on the
