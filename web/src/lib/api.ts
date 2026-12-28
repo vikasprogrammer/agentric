@@ -772,7 +772,7 @@ export interface AgentProposalTrust {
 export type TaskStatus = 'proposed' | 'todo' | 'doing' | 'blocked' | 'done' | 'cancelled'
 /** What a blocked task waits on, declared by the delegate that blocked it. `human` also routes the
  *  wake-up to the owner alone instead of resuming the agent that handed the work over. */
-export type TaskBlockedOn = 'human' | 'agent' | 'external'
+export type TaskBlockedOn = 'human' | 'agent' | 'external' | 'scheduled'
 export interface Task {
   id: string
   tenant: string
@@ -780,6 +780,9 @@ export interface Task {
   body: string
   status: TaskStatus
   blockedOn?: TaskBlockedOn
+  /** With blockedOn 'scheduled': when the agent's own run that finishes it is due, and that automation. */
+  resumeAt?: number
+  resumeRef?: string
   priority: number
   labels: string[]
   assignee?: string

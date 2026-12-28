@@ -20,14 +20,14 @@ import { newId } from '../id';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Db } from './db';
-import { TASK_BLOCKED_ON, Task, TaskAttachment, TaskCreateInput, TaskEvent, TaskQuery, TaskStatus, TaskUpdateInput } from '../types';
+import { SCHEDULED_FIRE_GRACE_MS, TASK_BLOCKED_ON, Task, TaskAttachment, TaskCreateInput, TaskEvent, TaskQuery, TaskStatus, TaskUpdateInput } from '../types';
 
 interface TaskRow {
   id: string; tenant: string; title: string; body: string; status: string; priority: number;
   labels: string; assignee: string | null; suggested_assignee?: string | null; owner: string | null; parent_id: string | null;
   mode: string; model: string | null; effort: string | null; auto_dispatch: number; goal_id: string | null; bet_id?: string | null; criteria: string | null;
   caller_agent: string | null; caller_claude_id: string | null; poke_on_done: number;
-  blocked_on: string | null;
+  blocked_on: string | null; resume_at?: number | null; resume_ref?: string | null;
   due_at: number | null; start_at?: number | null; attempts: number; last_session_id: string | null;
   created_by: string; created_at: number; updated_at: number; updated_by: string;
   external_key?: string | null;
@@ -288,11 +288,29 @@ export class TaskStore {
     // is (or is becoming) blocked, and any move OFF blocked clears it, so a stale "waiting on the founder"
     // can never outlive the wait and misroute a later wake-up.
     const nextStatus = input.status && STATUSES.includes(input.status) ? input.status : t.status;
+    // A change of WAIT on a task that stays blocked (scheduled ↔ anything) is news the status notice
+    // would miss: entering `scheduled` closes the "blocked" card, leaving it (a lapse) has to raise one.
+    let waitChange: string | undefined;
     if (nextStatus !== 'blocked') {
       if (t.blockedOn) { sets.push('blocked_on = ?'); vals.push(null); }
+      if (t.resumeAt || t.resumeRef) sets.push('resume_at = NULL', 'resume_ref = NULL');
     } else if (input.blockedOn !== undefined) {
-      const v = input.blockedOn && (TASK_BLOCKED_ON as readonly string[]).includes(input.blockedOn) ? input.blockedOn : null;
-      if (v !== (t.blockedOn ?? null)) { sets.push('blocked_on = ?'); vals.push(v); }
+      let v = input.blockedOn && (TASK_BLOCKED_ON as readonly string[]).includes(input.blockedOn) ? input.blockedOn : null;
+      // `scheduled` means something IS due to finish it, so it needs the run it waits for. Without one (an
+      // older caller, a bad edit) it keeps an existing schedule, else it is an unstated block — never a
+      // "scheduled" that nothing will ever resume.
+      const resume = v === 'scheduled' ? (input.resume ?? (t.blockedOn === 'scheduled' && t.resumeAt ? { at: t.resumeAt, ref: t.resumeRef ?? '' } : undefined)) : undefined;
+      if (v === 'scheduled' && !resume) v = null;
+      if (v !== (t.blockedOn ?? null)) {
+        sets.push('blocked_on = ?'); vals.push(v);
+        if (t.status === 'blocked' && !statusChange && (v === 'scheduled' || t.blockedOn === 'scheduled')) waitChange = `wait:${t.blockedOn ?? 'blocked'}→${v ?? 'blocked'}`;
+      }
+      if (resume && (resume.at !== t.resumeAt || resume.ref !== (t.resumeRef ?? ''))) {
+        sets.push('resume_at = ?', 'resume_ref = ?'); vals.push(resume.at, resume.ref || null);
+        this.addEvent(id, 'status', `📅 scheduled — resumes ${new Date(resume.at).toISOString().slice(0, 16).replace('T', ' ')} UTC${resume.ref ? ` (${resume.ref})` : ''}`, input.by);
+      } else if (!resume && (t.resumeAt || t.resumeRef)) {
+        sets.push('resume_at = NULL', 'resume_ref = NULL');
+      }
     }
     // Accepting a proposal that has no assignee yet takes the proposing agent's suggestion — "accept" means
     // accept it as proposed. An explicit assignee in the same edit (the reviewer's own pick) wins.
@@ -347,6 +365,7 @@ export class TaskStore {
     // assignee (the "assigned to you" a proposal holds back), so a second one here would double it.
     if (reassigned && !statusChange?.startsWith('proposed→')) this.notify({ task, kind: 'assigned', by: input.by });
     if (statusChange) this.notify({ task, kind: 'status', by: input.by, detail: statusChange, ...(input.note?.trim() ? { note: input.note.trim() } : {}) });
+    else if (waitChange) this.notify({ task, kind: 'status', by: input.by, detail: waitChange, ...(input.note?.trim() ? { note: input.note.trim() } : {}) });
     return task;
   }
 
@@ -586,7 +605,9 @@ export class TaskStore {
     for (const r of this.db
       // Archived tasks are cancelled in status but not in meaning — they get their own count
       // (`archivedCount`), so a cleanup pass doesn't swell the Done column by a thousand.
-      .prepare('SELECT status, COUNT(*) AS n FROM tasks WHERE tenant = ? AND archived_at IS NULL GROUP BY status')
+      // …and a task waiting on its own scheduled run counts as queued, the lane the board shows it in.
+      .prepare(`SELECT CASE WHEN status = 'blocked' AND blocked_on = 'scheduled' THEN 'todo' ELSE status END AS status, COUNT(*) AS n
+                  FROM tasks WHERE tenant = ? AND archived_at IS NULL GROUP BY 1`)
       .all<{ status: TaskStatus; n: number }>(tenant)) {
       if (r.status in out) out[r.status] = r.n;
     }
@@ -597,8 +618,9 @@ export class TaskStore {
   overdue(tenant: string, now: number): Task[] {
     return this.db
       .prepare(`SELECT * FROM tasks WHERE tenant = ? AND due_at IS NOT NULL AND MAX(due_at, COALESCE(start_at, 0) + 86400000) < ?
+                 AND NOT (status = 'blocked' AND blocked_on = 'scheduled' AND COALESCE(resume_at, 0) + ? >= ?)
                  AND status NOT IN ('done','cancelled') ORDER BY due_at`)
-      .all<TaskRow>(tenant, now)
+      .all<TaskRow>(tenant, now, SCHEDULED_FIRE_GRACE_MS, now)
       .map(toTask);
   }
 
@@ -645,6 +667,14 @@ export class TaskStore {
     if (existing) return false;
     this.addEvent(id, 'status', mark, 'system');
     return true;
+  }
+
+  /** Tasks waiting on a scheduled run of their own (`blocked_on = 'scheduled'`) — the lapse sweep's input. */
+  scheduledWaits(tenant: string): Task[] {
+    return this.db
+      .prepare(`SELECT * FROM tasks WHERE tenant = ? AND status = 'blocked' AND blocked_on = 'scheduled' ORDER BY resume_at`)
+      .all<TaskRow>(tenant)
+      .map(toTask);
   }
 
   /** Tasks eligible for auto-dispatch: todo, assigned to an agent, auto_dispatch on, past its start date, and with every
@@ -715,7 +745,7 @@ export class TaskStore {
   settledBlocked(tenant: string): Task[] {
     return this.db
       .prepare(`SELECT * FROM tasks t WHERE t.tenant = ? AND t.status = 'blocked'
-                 AND (t.blocked_on IS NULL OR t.blocked_on != 'human')
+                 AND (t.blocked_on IS NULL OR t.blocked_on NOT IN ('human', 'scheduled'))
                  AND EXISTS (SELECT 1 FROM task_deps d WHERE d.task_id = t.id)
                  AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks b ON b.id = d.depends_on
                                   WHERE d.task_id = t.id AND b.status NOT IN ('done','cancelled'))
@@ -933,6 +963,7 @@ function toTask(r: TaskRow): Task {
   return {
     id: r.id, tenant: r.tenant, title: r.title, body: r.body, status: r.status as TaskStatus,
     blockedOn: (TASK_BLOCKED_ON as readonly string[]).includes(r.blocked_on ?? '') ? (r.blocked_on as Task['blockedOn']) : undefined,
+    ...(r.blocked_on === 'scheduled' && r.resume_at ? { resumeAt: r.resume_at, ...(r.resume_ref ? { resumeRef: r.resume_ref } : {}) } : {}),
     priority: r.priority, labels: JSON.parse(r.labels) as string[], assignee: r.assignee ?? undefined,
     suggestedAssignee: r.suggested_assignee ?? undefined,
     owner: r.owner ?? undefined, parentId: r.parent_id ?? undefined,

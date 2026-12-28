@@ -1268,7 +1268,10 @@ const TOOLS = [
       'scheduled run pick the work back up. One-shot (it fires once); it appears in the operator\'s Automations ' +
       'page where it can be cancelled, and `unschedule` cancels it by id. Bounds: 1 minute to 30 days out. ' +
       'Waiting for a PR merge, an app connection, a task or a secret? Use `wait_for` instead — it resumes you ' +
-      'when it actually happens rather than spending a run to find it has not.',
+      'when it actually happens rather than spending a run to find it has not. ' +
+      'If this run is what FINISHES a task of yours (a post timed for later), pass `taskId`: the task shows as ' +
+      'Scheduled for that time instead of blocked, and nobody is asked to unblock it. The run must then close ' +
+      'it with task_update; if it does not, the task goes back to blocked and its owner is told.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1278,6 +1281,7 @@ const TOOLS = [
         at: { type: 'string', description: 'Absolute time, ISO-8601 e.g. "2026-07-01T14:00:00Z" (use this OR `in_minutes`).' },
         name: { type: 'string', description: 'Optional short label shown in the Automations page.' },
         resume: { type: 'boolean', description: 'Resume THIS conversation when the run fires (default true). Set false for a fresh, context-free session.' },
+        taskId: { type: 'string', description: 'A task assigned to you that this run will finish — it is marked Scheduled until then.' },
       },
       required: ['task'],
     },
@@ -1495,11 +1499,14 @@ const TOOLS = [
       'task_update({ id, status:"done", note:"<what you did>" }); if you\'re stuck, status:"blocked" with why. ' +
       'When you block, ALWAYS say what you are waiting on with `blockedOn`: "human" (a person must decide or ' +
       'approve — the owner is notified and the agent that handed you the task is NOT woken, because it cannot ' +
-      'make that decision either), "agent" (another agent owes you something), or "external" (a third party, a ' +
-      'build, a vendor). Getting this right is the difference between one notification to the right person and a ' +
+      'make that decision either), "agent" (another agent owes you something), "external" (a third party, a ' +
+      'build, a vendor), or "scheduled" (a run you already scheduled will finish it — the board then shows it as ' +
+      'Scheduled with that time, tells nobody, and turns it back into a block if that run does not close it). ' +
+      'Getting this right is the difference between one notification to the right person and a ' +
       'wasted agent run. ' +
-      'Waiting for a DATE is not a block: leave the task `todo` and set `start` to that day (use `schedule` if ' +
-      'you need a run of your own then). ' +
+      'Waiting for a DATE is not a block: if the task should just start then, leave it `todo` and set `start`; if ' +
+      'you have the work done and only the moment remains (a post timed for Monday 14:00), call ' +
+      '`schedule({ ..., taskId })`, which marks the task Scheduled for you. ' +
       'A note without a status change is just a comment others will see.',
     inputSchema: {
       type: 'object',
@@ -1509,13 +1516,15 @@ const TOOLS = [
         status: { type: 'string', enum: ['todo', 'doing', 'blocked', 'done', 'cancelled'], description: 'New status.' },
         blockedOn: {
           type: 'string',
-          enum: ['human', 'agent', 'external'],
+          enum: ['human', 'agent', 'external', 'scheduled'],
           description:
             'With status:"blocked" — what the work is waiting on. "human": only a person can decide/approve ' +
             '(routes the alert to the task owner and skips waking the delegating agent). "agent": another agent ' +
-            'owes you something. "external": a third party, build or vendor. Cleared automatically when the task ' +
-            'leaves blocked.',
+            'owes you something. "external": a third party, build or vendor. "scheduled": one of YOUR pending ' +
+            '`schedule` runs finishes it (refused if you have none; name it with scheduleId if you have several). ' +
+            'Cleared automatically when the task leaves blocked.',
         },
+        scheduleId: { type: 'string', description: 'With blockedOn:"scheduled" — the id `schedule` returned for the run that finishes this task.' },
         note: { type: 'string', description: 'A comment / progress note appended to the timeline.' },
         assignee: { type: 'string', description: 'Reassign: "agent:<id>", a member id, "me", or null to unassign.' },
         priority: { type: 'number', minimum: 0, maximum: 3, description: '0 urgent … 3 low.' },
@@ -3256,13 +3265,15 @@ async function schedule(args: Record<string, unknown>): Promise<string> {
       at: args.at !== undefined ? String(args.at) : undefined,
       name: args.name !== undefined ? String(args.name) : undefined,
       resume: args.resume === undefined ? undefined : args.resume !== false,
+      taskId: typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : undefined,
     }),
   });
-  const d = (await res.json()) as { ok?: boolean; id?: string; runAt?: number; resume?: boolean; error?: string };
+  const d = (await res.json()) as { ok?: boolean; id?: string; runAt?: number; resume?: boolean; task?: string; error?: string };
   if (!d.ok) return `Could not schedule: ${d.error ?? 'unknown error'}`;
   const when = d.runAt ? new Date(d.runAt).toISOString() : 'the scheduled time';
   const how = d.resume ? 'resuming this conversation' : 'a fresh session';
-  return `Scheduled (id ${d.id}) — will run it at ${when} (${how}). Cancel with unschedule "${d.id}".`;
+  const marked = d.task === 'scheduled' ? ` Task ${String(args.taskId)} is now Scheduled for that time — that run must close it with task_update.` : d.task ? ` (Task not marked: ${d.task}.)` : '';
+  return `Scheduled (id ${d.id}) — will run it at ${when} (${how}). Cancel with unschedule "${d.id}".${marked}`;
 }
 
 async function waitFor(args: Record<string, unknown>): Promise<string> {
@@ -4240,6 +4251,7 @@ async function taskUpdate(args: Record<string, unknown>): Promise<string> {
       blockedOn: String(args.status ?? '') === 'blocked'
         ? (args.blockedOn !== undefined ? String(args.blockedOn) : null)
         : undefined,
+      scheduleId: typeof args.scheduleId === 'string' && args.scheduleId ? args.scheduleId : undefined,
     }),
   });
   const d = (await res.json()) as { ok?: boolean; task?: TaskLite; error?: string };

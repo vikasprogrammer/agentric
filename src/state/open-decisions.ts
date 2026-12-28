@@ -16,9 +16,9 @@ export const REVIEW_KINDS: ReadonlySet<string> = new Set([
   'secret.request', 'automation.proposed', 'agent.update.proposed', 'retro.findings', 'goal.update.proposed', 'app.proposed', 'bet.proposed',
 ]);
 
-/** `Task.blockedOn` values that ask nothing of a person: another agent, or something outside (a date, a
+/** `Task.blockedOn` values that ask nothing of a person: another agent, its own scheduled run, or something outside (a date, a
  *  build, a vendor). Such a block is news, not a decision. One with no stated cause still counts. */
-const MACHINE_WAITS: ReadonlySet<string> = new Set(['agent', 'external']);
+const MACHINE_WAITS: ReadonlySet<string> = new Set(['agent', 'external', 'scheduled']);
 
 export type OpenDecisionKind = 'approval' | 'question' | 'proposed' | 'blocked' | 'review';
 
