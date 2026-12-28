@@ -56,7 +56,7 @@ export interface HygieneResult {
 interface Row {
   id: string; title: string; status: string; assignee: string | null; created_by: string;
   updated_at: number; due_at: number | null; start_at: number | null; last_session_id: string | null; auto_dispatch: number;
-  parent_status: string | null;
+  parent_status: string | null; blocked_on: string | null;
 }
 
 /** Sessions that are live right now, and the tasks they were dispatched for (`task:<id>` provenance). */
@@ -79,7 +79,7 @@ export function planTaskHygiene(os: AgentOS, now = Date.now()): HygienePlan {
   const live = liveRuns(os);
   const rows = os.db
     .prepare(`SELECT t.id, t.title, t.status, t.assignee, t.created_by, t.updated_at, t.due_at, t.start_at, t.last_session_id,
-                     t.auto_dispatch, p.status AS parent_status
+                     t.auto_dispatch, t.blocked_on, p.status AS parent_status
                 FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
                WHERE t.tenant = ? AND t.status NOT IN ('done','cancelled')
                ORDER BY t.updated_at ASC`)
@@ -88,6 +88,9 @@ export function planTaskHygiene(os: AgentOS, now = Date.now()): HygienePlan {
   const settle: HygienePlan['settle'] = [];
   for (const r of rows) {
     if (live.tasks.has(r.id) || (r.last_session_id && live.sessions.has(r.last_session_id))) continue;
+    // Waiting on its own scheduled run: not idle, it has a date. If that run falls through, the lapse sweep
+    // (Automations.sweepScheduledTasks) makes it an ordinary block first, and cleanup can judge it then.
+    if (r.blocked_on === 'scheduled') continue;
     // Waiting for a start date isn't neglect: the clock runs from the later of the last edit and that date.
     const idle = now - Math.max(r.updated_at, r.status === 'proposed' ? 0 : r.start_at ?? 0);
     const item = (rule: HygieneRule): HygieneItem => ({ id: r.id, title: r.title, status: r.status, assignee: r.assignee, idleDays: Math.floor(idle / DAY), rule });

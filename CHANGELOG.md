@@ -8,7 +8,7 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
-## [0.532.1] - 2026-12-28
+## [0.533.1] - 2026-12-28
 
 ### Fixed
 - **A healthy Claude account is no longer parked because an agent wrote about rate limits.** The end-of-run
@@ -19,6 +19,20 @@ new version heading in the same commit.
 - **Opening a run that is waiting for capacity no longer crashes it.** The terminal treated a queued run as a
   dead one and resumed it on its old account. It now shows that the run is waiting and attaches when it starts.
   **For users:** you can now open a run that is waiting for capacity. It shows when it should start, then connects on its own.
+
+## [0.533.0] - 2026-12-28
+
+### Added
+- **Scheduled: a task waiting on a run of its own is no longer "blocked".** An agent that has the work done
+  and only the moment left (a post timed for Monday 14:00) can now say so: `task_update({ status:'blocked',
+  blockedOn:'scheduled' })`, or `schedule({ ..., taskId })` in one call. The server ties it to one of that
+  agent's own pending scheduled runs or refuses. The board shows it in **Queued** as *Scheduled · Mon 28
+  Dec, 14:00*, with no "Needs you" card, no hand-back to the delegating agent, no overdue alert before the
+  run, and no cleanup. If the run is cancelled, never starts, or ends with the task still open, the task
+  turns back into an ordinary block and its owner is told (`task.schedule.lapsed`). Live trigger: an
+  instapods social post sat in Needs you as "waiting on something outside" and went overdue 14 hours
+  before the run that finishes it. Pinned by `scripts/task-scheduled-test.cjs`.
+  **For users:** Tasks an agent has timed for later now show as "Scheduled" with the time, instead of sitting in Needs you. If that run doesn't finish the task, it comes back to you as blocked. [Open Tasks](#/tasks)
 
 ## [0.532.0] - 2026-12-28
 

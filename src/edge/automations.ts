@@ -17,7 +17,7 @@ import { Strategist } from './strategist';
 import { AgentOS } from '../kernel';
 import { Db } from '../state/db';
 import { DmRef, inboxFileName, TerminalManager } from '../terminal';
-import { CodingRuntimeId, isCodingRuntime, Task, TaskDiscussionDelivery, TaskDispatchBlock, TaskTimelineEntry } from '../types';
+import { CodingRuntimeId, isCodingRuntime, SCHEDULED_FIRE_GRACE_MS, SCHEDULED_RUN_GRACE_MS, Task, TaskDiscussionDelivery, TaskDispatchBlock, TaskTimelineEntry } from '../types';
 import { runPrecheck, precheckVerdict, precheckBaseEnv, precheckNote, validatePrecheck, type PrecheckResult, type PrecheckVerdict } from './precheck';
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
@@ -2799,6 +2799,7 @@ export class Automations {
     // that is already waiting on a result is cheaper than anything that spawns fresh work, and the resume
     // lane debits the same budget.
     running += this.wakeups.sweep(cap > 0 ? Math.max(0, cap - running) : Infinity);
+    this.sweepScheduledTasks(now.getTime());
     this.sweepOverdue(now);
     this.sweepStranded(now, cap > 0 ? Math.max(0, cap - running) : Infinity);
     this.sweepTaskHygiene(now);
@@ -3086,6 +3087,43 @@ export class Automations {
       this.hygieneDrain = { stale: 0, orphan: 0, proposal: 0, settled: 0, normalized: 0 };
     } catch {
       // never let board cleanup take down the automation scheduler
+    }
+  }
+
+  /**
+   * Keep every `scheduled` wait honest. A task parked `blocked_on = 'scheduled'` is promised to a one-shot
+   * run of the agent's own; it is quiet everywhere (no card, no overdue, no cleanup) on the strength of
+   * that promise, so the promise has to be checked. A rescheduled run is followed; a run that was removed
+   * or switched off before firing, never started within {@link SCHEDULED_FIRE_GRACE_MS} of its time, or
+   * ran and ended with the task still open turns the task back into a plain block — which tells its owner
+   * (see `taskCard`) and puts it back in Needs you. Audited `task.schedule.lapsed`.
+   */
+  sweepScheduledTasks(now = Date.now()): void {
+    try {
+      const at = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+      for (const t of this.os.tasks.scheduledWaits(this.os.tenant)) {
+        const a = t.resumeRef ? this.get(t.resumeRef) : undefined;
+        const due = t.resumeAt ?? 0;
+        let why: string | undefined;
+        if (!a) why = t.resumeRef ? `its scheduled run (${t.resumeRef}) no longer exists` : 'nothing is scheduled to finish it';
+        else if (!a.lastFiredAt) {
+          if (!a.enabled) why = `its scheduled run (${a.id}) was switched off before it ran`;
+          else if (a.runAt && a.runAt !== due) {
+            this.os.tasks.update(t.id, { blockedOn: 'scheduled', resume: { at: a.runAt, ref: a.id }, by: 'system' });
+            continue;
+          } else if (now > due + SCHEDULED_FIRE_GRACE_MS) why = `its scheduled run (${a.id}) was due ${at(due)} and never started`;
+        } else if (!(a.lastSessionId && this.tm.reachable(a.lastSessionId)) && now > Math.max(a.lastFiredAt, due) + SCHEDULED_RUN_GRACE_MS) {
+          why = `its scheduled run (${a.id}) ran at ${at(a.lastFiredAt)} and ended with this still open`;
+        }
+        if (!why) continue;
+        this.os.tasks.update(t.id, { blockedOn: null, note: `⚠️ No longer scheduled: ${why}. Back to blocked until someone looks at it.`, by: 'system' });
+        this.os.audit.append({
+          ts: Date.now(), runId: a?.lastSessionId ?? '-', tenant: this.os.tenant, principal: 'scheduler',
+          type: 'task.schedule.lapsed', data: { id: t.id, automation: t.resumeRef ?? null, resumeAt: t.resumeAt ?? null, reason: why },
+        });
+      }
+    } catch {
+      // never let the scheduled-wait sweep take down the automation scheduler
     }
   }
 

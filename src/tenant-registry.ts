@@ -675,6 +675,10 @@ function taskCard(n: TaskNotice, unmetDeps: number): { audience: Audience; title
   if (n.kind === 'status' && isHumanMember(t.owner)) {
     const owner: Audience = { kind: 'member', id: t.owner };
     if (t.status === 'blocked') {
+      // Waiting on its own scheduled run: planned, not stuck — nobody is told. When that wait LAPSES (the
+      // run was cancelled, or ran and left it open) the plan the owner was counting on fell through: DM.
+      if (t.blockedOn === 'scheduled') return null;
+      if (n.detail?.startsWith('wait:scheduled→')) return { audience: owner, event: 'blocked', dm: true, title: 'Task blocked — its scheduled run did not finish it' };
       if (t.blockedOn === 'human') return { audience: owner, event: 'blocked', dm: true, title: 'Task blocked — needs you' };
       if (unmetDeps > 0) return null; // waiting on another task: self-clearing, tell nobody
       return { audience: owner, event: 'blocked', dm: false, title: t.blockedOn === 'agent' ? 'Task blocked — waiting on an agent' : 'Task blocked' };
@@ -837,6 +841,7 @@ function maybeHoldDelegate(tm: TerminalManager, os: AgentOS, notice: TaskNotice)
   if (notice.kind !== 'status') return;
   const t = notice.task;
   if (t.status !== 'blocked' && t.status !== 'cancelled') return;
+  if (notice.detail?.startsWith('wait:')) return;      // a change of wait, not a park: nothing to interrupt
   if (!t.lastSessionId) return;
   if (!tm.reachable(t.lastSessionId)) return;         // nothing running to interrupt (the PANE, not the row)
   // A headless task with criteria runs under `/goal`, whose evaluator re-prompts at every stop until the
@@ -889,10 +894,12 @@ function maybePokeCaller(autos: Automations, os: AgentOS, notice: TaskNotice): v
   // woke agent-author identically. `agent`/`external` still wake the caller — there it can re-scope, route
   // around, or chase the blocker — and an UNSTATED blocker keeps the old behaviour, so this only ever
   // narrows on an explicit declaration.
-  if (t.status === 'blocked' && t.blockedOn === 'human') {
+  if (t.status === 'blocked' && (t.blockedOn === 'human' || t.blockedOn === 'scheduled')) {
+    // `scheduled`: the delegate has the work in hand — a run of its own is due to finish it, and the
+    // completion poke comes then. Waking the caller now would hand back work nobody needs to touch.
     os.audit.append({
       ts: Date.now(), runId: '-', tenant: os.tenant, principal: 'system', type: 'agent.poke.skipped',
-      data: { caller: t.callerAgent, source: t.id, reason: 'blocked-on-human', owner: t.owner ?? null },
+      data: { caller: t.callerAgent, source: t.id, reason: t.blockedOn === 'scheduled' ? 'scheduled' : 'blocked-on-human', owner: t.owner ?? null },
     });
     return;
   }

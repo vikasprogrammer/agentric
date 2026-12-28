@@ -880,6 +880,10 @@ export interface Task {
   status: TaskStatus;
   /** Only meaningful while `status === 'blocked'` — see {@link TaskBlockedOn}. Absent = unstated. */
   blockedOn?: TaskBlockedOn;
+  /** With `blockedOn: 'scheduled'` only: when the run that finishes it is due (epoch ms), and that run's
+   *  one-shot automation id. Both clear when the task leaves the scheduled wait. */
+  resumeAt?: number;
+  resumeRef?: string;
   priority: number; // 0 urgent … 3 low
   labels: string[];
   assignee?: string; // member id | 'agent:<id>'
@@ -1090,9 +1094,25 @@ export interface TaskCreateInput {
  * any agent" and ended; `tsk_5aa0fd20` ("no deletions without founder sign-off") woke agent-author the same
  * way. Both correct, both a wasted resume on a large transcript.
  */
-export type TaskBlockedOn = 'human' | 'agent' | 'external';
+export type TaskBlockedOn = 'human' | 'agent' | 'external' | 'scheduled';
 
-export const TASK_BLOCKED_ON: readonly TaskBlockedOn[] = ['human', 'agent', 'external'];
+export const TASK_BLOCKED_ON: readonly TaskBlockedOn[] = ['human', 'agent', 'external', 'scheduled'];
+
+/**
+ * `scheduled` is the one wait that is not a block at all: the work is planned and a run of the agent's own
+ * (`schedule` → a `once` automation) is due to finish it at a known time. It is stored as `blocked` +
+ * `blocked_on = 'scheduled'` + `resume_at`/`resume_ref` rather than as a seventh status, so every status
+ * consumer (board columns, counts, filters, the dispatcher's `todo` scan) keeps working, but every place
+ * that READS a block as "stuck" or "needs you" must leave it out: notices, open decisions, the caller
+ * poke, overdue, board cleanup, and the console's Needs-you lane. Live trigger, instapods 2026-12-27: a
+ * social post timed for Monday 14:00 sat in "Needs you" as "waiting on something outside", then went
+ * overdue at midnight, fourteen hours before the run that closes it.
+ *
+ * A scheduled wait can lapse — the run is cancelled, or comes and goes leaving the task open — and then
+ * the sweep (`Automations.sweepScheduledTasks`) turns it back into a plain, visible block.
+ */
+export const SCHEDULED_FIRE_GRACE_MS = 2 * 60 * 60_000; // a run deferred by the concurrency cap still counts
+export const SCHEDULED_RUN_GRACE_MS = 10 * 60_000; // after the run ended, time for its task_update to land
 
 export interface TaskUpdateInput {
   title?: string;
@@ -1111,6 +1131,8 @@ export interface TaskUpdateInput {
   autoDispatch?: boolean; // whether the tick may start it — set by the console when a start date schedules it
   dueAt?: number | null; // epoch ms soft deadline; null clears it
   blockedOn?: TaskBlockedOn | null; // with status:'blocked' — what it waits on; null clears it
+  /** With blockedOn:'scheduled' — the run due to finish it (validated by the caller, see server.ts). */
+  resume?: { at: number; ref: string };
   note?: string; // free-text comment → appended as a task_event
   by: string; // author (member id | 'agent:<id>')
 }

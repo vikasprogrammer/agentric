@@ -661,6 +661,29 @@ async function autoWait(autos: Automations, tm: TerminalManager, session: string
   return out && out.ok && out.status !== 'already' ? out.id : undefined;
 }
 
+/**
+ * The run a `blocked_on: 'scheduled'` task waits for: one of the agent's OWN pending one-shot runs (the
+ * `schedule` tool). `scheduled` is quiet everywhere on the strength of that run, so it is never taken on the
+ * agent's word — no pending run, no scheduled wait. With several pending and no id named, the one whose
+ * instruction mentions the task wins; otherwise the agent is asked which.
+ */
+export function pendingScheduledRun(autos: Automations, agent: string, taskId: string, scheduleId?: string, now = Date.now()): { at: number; ref: string } | { error: string } {
+  const pending = autos.list()
+    .filter((a) => a.type === 'once' && a.agentId === agent && a.enabled && !a.lastFiredAt && (a.runAt ?? 0) > now)
+    .sort((x, y) => (x.runAt ?? 0) - (y.runAt ?? 0));
+  if (scheduleId) {
+    const a = pending.find((x) => x.id === scheduleId);
+    return a ? { at: a.runAt!, ref: a.id } : { error: `"${scheduleId}" is not a pending scheduled run of yours (it may have fired, been cancelled, or belong to another agent).` };
+  }
+  if (!pending.length) {
+    return { error: 'Nothing is scheduled to finish this task. blockedOn:"scheduled" means a run of yours is ALREADY due to finish it: call `schedule` first (pass taskId and it marks the task for you). If the task should simply start later, leave it todo and set `start` instead.' };
+  }
+  const named = pending.filter((a) => a.task.includes(taskId));
+  const pick = named.length === 1 ? named[0] : pending.length === 1 ? pending[0] : undefined;
+  if (!pick) return { error: `You have ${pending.length} pending scheduled runs (${pending.map((a) => a.id).join(', ')}) — say which one finishes this task with scheduleId.` };
+  return { at: pick.runAt!, ref: pick.id };
+}
+
 async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req: http.IncomingMessage, res: http.ServerResponse, ttydPort?: number, slack?: SlackSocket, discord?: DiscordSocket, appSup?: AppSupervisor, clickup?: ClickupIngress, telegram?: TelegramSocket): Promise<void> {
   const url = new URL(req.url || '/', 'http://localhost');
   const p = url.pathname;
@@ -1629,7 +1652,21 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     try {
       const a = autos.schedule({ agentId: agent, name: String(b.name || '').trim() || `Scheduled: ${task.slice(0, 40)}`, task, runAt, runAs: tm.sessionRunAs(session), resumeClaudeId, createdBy: 'automation' });
       os.audit.append({ ts: Date.now(), runId: session, tenant: os.tenant, principal: agent, type: 'automation.scheduled', data: { id: a.id, runAt, agent, resume: !!resumeClaudeId } });
-      return sendJson(res, 200, { ok: true, id: a.id, runAt, resume: !!resumeClaudeId });
+      // `taskId`: this run is what finishes that task — park it as Scheduled (not "blocked") in the same
+      // call, so the board says when it will be done instead of asking someone to unblock it.
+      let taskMarked: string | undefined;
+      const taskId = typeof b.taskId === 'string' ? b.taskId.trim() : '';
+      if (taskId) {
+        const t = os.tasks.get(taskId);
+        if (!t) taskMarked = `no task ${taskId}`;
+        else if (t.status === 'done' || t.status === 'cancelled' || t.status === 'proposed') taskMarked = `task ${taskId} is ${t.status}, left as it is`;
+        else if (t.assignee !== `agent:${agent}`) taskMarked = `task ${taskId} is not assigned to you, left as it is`;
+        else {
+          os.tasks.update(taskId, { status: 'blocked', blockedOn: 'scheduled', resume: { at: runAt, ref: a.id }, note: typeof b.note === 'string' && b.note.trim() ? b.note : undefined, by: `agent:${agent}` });
+          taskMarked = 'scheduled';
+        }
+      }
+      return sendJson(res, 200, { ok: true, id: a.id, runAt, resume: !!resumeClaudeId, ...(taskMarked ? { task: taskMarked } : {}) });
     } catch (e) {
       return sendJson(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
     }
@@ -2561,8 +2598,16 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (String(b.status || '') === 'blocked' && b.blockedOn === null) {
       return sendJson(res, 200, {
         ok: false,
-        error: 'Say what this is blocked on: call task_update again with blockedOn:"human" (only a person can decide or approve), "agent" (another agent owes you something) or "external" (a third party, build or vendor). It decides who gets woken — "human" alerts the task owner instead of resuming the agent that handed you this.',
+        error: 'Say what this is blocked on: call task_update again with blockedOn:"human" (only a person can decide or approve), "agent" (another agent owes you something), "external" (a third party, build or vendor) or "scheduled" (a run you scheduled will finish it). It decides who gets woken — "human" alerts the task owner instead of resuming the agent that handed you this.',
       });
+    }
+    // `scheduled` is only true if a run of this agent's own is pending to finish it — resolved here, never
+    // taken on the agent's word, because a scheduled task is kept out of every "needs you" surface.
+    let resume: { at: number; ref: string } | undefined;
+    if (b.blockedOn === 'scheduled' && (String(b.status || '') === 'blocked' || (b.status === undefined && cur?.status === 'blocked'))) {
+      const r = pendingScheduledRun(autos, agent, id, typeof b.scheduleId === 'string' && b.scheduleId ? b.scheduleId : undefined);
+      if ('error' in r) return sendJson(res, 200, { ok: false, error: r.error });
+      resume = r;
     }
     // On a proposal the agent's assignee is still only a suggestion — re-pointing it revises the pick, it
     // doesn't assign anyone (that, and the accept it implies, is the reviewer's).
@@ -2587,6 +2632,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       // What a `blocked` task waits on — decides whether the delegating agent is woken or only the owner
       // is carded. Validated against the vocabulary here; the store clears it when the task leaves blocked.
       blockedOn: b.blockedOn === null ? null : (TASK_BLOCKED_ON as readonly string[]).includes(String(b.blockedOn)) ? (b.blockedOn as TaskBlockedOn) : undefined,
+      ...(resume ? { resume } : {}),
       note: typeof b.note === 'string' ? b.note : undefined,
       by: `agent:${agent}`,
     }));
