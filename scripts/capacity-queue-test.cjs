@@ -73,6 +73,8 @@ const cardsFor = (id) => aos.db.prepare('SELECT type,title,body,status,outcome F
 const auditTypes = (id) => aos.db.prepare('SELECT type FROM audit_events WHERE run_id=?').all(id).map((r) => r.type);
 const preflight = (id) => tm.assertCredentialsUsable({ CLAUDE_CONFIG_DIR: deadDir }, spec(id), 'claude-code');
 
+const queuedMark = (id) => fs.existsSync(path.join(aos.paths.connectors, `session-${id}.queued`));
+
 const addLimited = (name, untilMs) => {
   const dir = path.join(HOME, 'acct-' + name);
   fs.mkdirSync(dir, { recursive: true });
@@ -88,6 +90,7 @@ const parked = mkSession();
   const proceed = preflight(parked);
   assert(proceed === false, 'the launch does not proceed (there is still nothing to authenticate with)');
   assert(statusOf(parked) === 'queued', 'the session is queued, not crashed', statusOf(parked));
+  assert(queuedMark(parked), 'attach.sh is told the run is waiting, so opening it does not resume it');
   const types = auditTypes(parked);
   assert(types.includes('session.launch.queued'), 'audited as session.launch.queued', types.join(','));
   assert(!types.includes('session.launch.refused'), 'NOT audited as a refusal — nothing is wrong with this box');
@@ -120,6 +123,7 @@ console.log('\n\x1b[1m3) The retry sweep launches the parked run once an account
   tm.retryCapacityQueue();
   assert(launched.includes(parked), 'an available account launches it');
   assert(statusOf(parked) === 'running', 'and the row goes back to running', statusOf(parked));
+  assert(!queuedMark(parked), 'the waiting marker is cleared');
   assert(auditTypes(parked).includes('session.launch.dequeued'), 'audited as session.launch.dequeued');
   const card = cardsFor(parked).find((c) => c.title.startsWith('Waiting for capacity'));
   assert(card && card.status === 'resolved', 'the waiting card is resolved — the wait is over', card && card.status);
@@ -141,7 +145,7 @@ console.log('\n\x1b[1m4) A wait past the ceiling gives up — late, but never si
   const types = auditTypes(stale);
   assert(types.includes('session.launch.queue.expired'), 'audited as session.launch.queue.expired', types.join(','));
   assert(types.includes('session.launch.refused'), 'and it falls back to the original credential refusal');
-  assert(!tm.capacityQueue.has(stale), 'and it leaves the queue');
+  assert(!tm.capacityQueue.has(stale) && !queuedMark(stale), 'and it leaves the queue');
 }
 
 console.log('\n\x1b[1m5) A queued row with no spec in memory (a restart mid-wait) is reported\x1b[0m');
@@ -163,7 +167,7 @@ console.log('\n\x1b[1m6) Stop works on a queued run\x1b[0m');
   assert(statusOf(waiting) === 'queued', 'parked first');
   assert(tm.stopSession(waiting, 'alice@example.com') === true, 'stop returns true');
   assert(statusOf(waiting) === 'stopped', 'the row is stopped, not left queued', statusOf(waiting));
-  assert(!tm.capacityQueue.has(waiting), 'and dropped from the queue');
+  assert(!tm.capacityQueue.has(waiting) && !queuedMark(waiting), 'and dropped from the queue');
   const before = launched.length;
   tm.retryCapacityQueue();
   assert(launched.length === before, 'a stopped run is never launched by a later sweep');

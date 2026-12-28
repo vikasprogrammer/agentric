@@ -53,8 +53,23 @@ MARK="${AOS_SESSION_DIR:-}/session-$ID.launching"
 TICK="${AOS_ATTACH_TICK_S:-0.25}"
 FLOOR="${AOS_ATTACH_FLOOR_TICKS:-12}"      # ~3s   — the no-marker wait, as before
 CEILING="${AOS_ATTACH_CEILING_TICKS:-480}" # ~120s — hard stop; a stale marker must never hang the terminal open forever
+# A run parked because every account is rate-limited has no pane either, but it is not dead: the server
+# starts it once one frees up. Resuming it here would launch it outside that queue, on the account it first
+# ran on, and crash it. Wait for as long as the marker stands (no ceiling: a wait can be hours).
+QUEUED="${AOS_SESSION_DIR:-}/session-$ID.queued"
+QUEUE_TICK="${AOS_ATTACH_QUEUE_TICK_S:-2}"
+SAID_QUEUED=""
 i=0
 while [ "$i" -lt "$CEILING" ]; do
+  if [ -f "$QUEUED" ]; then
+    if [ -z "$SAID_QUEUED" ]; then cat "$QUEUED" 2>/dev/null; SAID_QUEUED=1; fi
+    sleep "$QUEUE_TICK"
+    if tmux -S "$SOCK" has-session -t "$NAME" 2>/dev/null; then
+      exec tmux -u -S "$SOCK" attach -t "$NAME"
+    fi
+    i=0
+    continue
+  fi
   # Past the floor with no launch in flight → it really is gone. Stop waiting and decide below.
   if [ "$i" -ge "$FLOOR" ] && [ ! -f "$MARK" ]; then break; fi
   # One line of feedback for the slow-box case, so the pane isn't blank while we wait. tmux clears
