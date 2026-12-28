@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.532.0] - 2026-12-28
+
+### Added
+- **Replay evals: run an agent's past work again under a different prompt, with nothing leaving the box.**
+  `scripts/replay-eval.cjs` boots a sandbox on a copy of a tenant (no scheduler, chat sockets or tokens) and
+  replays past runs under two versions of an agent's instructions. A new record-only gate
+  (`src/governance/replay.ts`, on only in that sandbox) lets reads through and records every send, push,
+  remote change, write into a live folder or approval-needing action instead of running it, telling the
+  agent to carry on as if it happened. The harness compares the two prompts on success, cost and the
+  effects each would have had. Layer 3 of `docs/eval-plan.md`.
+
 ## [0.531.0] - 2026-12-27
 
 ### Added

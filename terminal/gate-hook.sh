@@ -89,8 +89,17 @@ IFS=$'\x1f' read -r TOOL SUBTYPE SUBID HOOKCWD INPUT <<<"$(printf '%s' "$EVENT" 
 # touch the outside world, so they bypass the gate entirely. Claude namespaces MCP tools
 # `mcp__<server>__<tool>`; Codex may present the bare `<server>__<tool>` — accept both spellings so the
 # OS's own server is never gated under either runtime.
+# EXCEPT in a replay sandbox (AOS_REPLAY, src/governance/replay.ts): there a run must not change the shared
+# world through them either, so every one that is not a read goes to the gate to be recorded. Keep this read
+# list in step with REPLAY_AGENTOS_PASS in replay.ts (the server re-checks it).
+AGENTOS_CAP=""
 case "$TOOL" in
-  mcp__agentos__*|agentos__*) exit 0 ;;
+  mcp__agentos__*|agentos__*)
+    [ -z "${AOS_REPLAY:-}" ] && exit 0
+    case "${TOOL##*__}" in
+      agent_get|agent_history|app_files|app_list|automation_get|automation_list|bet_list|check_inbox|directory_lookup|github_refresh|github_token|goal_get|goal_list|kb_history|kb_read|kb_search|library_list|list_agents|list_capabilities|policy_check|recall|report|secret_get|secret_list|session_history|session_open|skill_find|skill_get|task_get|task_list|update|stop|video_understand) exit 0 ;;
+    esac
+    AGENTOS_CAP="agentos.${TOOL##*__}" ;;
 esac
 
 # Route the tool to an Agentric capability (structural — the only thing the hook still decides). All
@@ -103,6 +112,7 @@ esac
 # allow-by-default arm, ungoverned. Keeping one table makes that class of bug impossible: a runtime whose
 # names diverge fails loudly at the `*)` arm rather than silently allowing.
 case "$TOOL" in
+  mcp__agentos__*|agentos__*) CAP="$AGENTOS_CAP" ;;
   Bash|shell|local_shell|exec_command|unified_exec) CAP="shell.exec" ;;
   # `Monitor` (claude-code) runs a shell command too — it streams a long-running script's stdout as
   # events. Its `tool_input.command` has the SAME shape as Bash's, so routing it here gives the enricher
@@ -201,6 +211,9 @@ while :; do
   # a guess at an opaque deny is indistinguishable from probing for a way around the gate.
   reason=$(printf '%s' "$resp" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const o=JSON.parse(d||"{}");process.stdout.write(o.reason||"")})')
   dcap=$(printf '%s' "$resp" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const o=JSON.parse(d||"{}");process.stdout.write(o.capability||"")})')
+  # A replay sandbox's record-only refusal carries its own wording ("treat it as done and carry on"); the
+  # hard-block wrapper below would tell the agent the opposite.
+  if [ "$dec" = "deny" ] && [ -n "${AOS_REPLAY:-}" ] && [ "${reason#REPLAY:}" != "$reason" ]; then emit deny "$reason"; fi
   case "$dec" in
     allow) if [ -n "$note" ]; then emit_allow_note "Agentric: allowed by policy." "$note"; else emit allow "Agentric: allowed by policy."; fi ;;
     deny)

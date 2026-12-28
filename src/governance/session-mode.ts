@@ -32,7 +32,7 @@ export function isSessionMode(v: unknown): v is SessionMode {
 const ALLOW: Decision = { effect: 'allow', riskClass: 'green', reason: 'no session-mode restriction' };
 
 /** Canonical capabilities that are an outward effect by definition. */
-const OUTWARD_CAPS = /^(email\.send|messaging\.post|repo\.pr\.create|repo\.issue\.create|payments\..+)$/;
+export const OUTWARD_CAPS = /^(email\.send|messaging\.post|repo\.pr\.create|repo\.issue\.create|payments\..+)$/;
 
 /** Agentric's own tools that speak to someone OTHER than the person in this conversation. The `*_reply`
  *  tools answer the thread the person is talking in, so they stay allowed. */
@@ -40,10 +40,10 @@ const AGENTOS_OUTWARD = /^mcp__agentos__(slack_send|slack_dm|discord_send|discor
 
 /** A connector action that writes somewhere outside: Composio slugs (`CLICKUP_CREATE_TASK_COMMENT`,
  *  `GMAIL_REPLY_TO_THREAD`), first-class MCP tools (`create_pull_request`). Read verbs never match. */
-const OUTWARD_TOOL = /(^|[_\W])(create|send|post|reply|comment|update|edit|delete|remove|publish|merge|upload|invite|assign|close|archive|move|add|patch|put|set|submit|approve|transfer|refund|charge|pay)([_\W]|$)/i;
+export const OUTWARD_TOOL = /(^|[_\W])(create|send|post|reply|comment|update|edit|delete|remove|publish|merge|upload|invite|assign|close|archive|move|add|patch|put|set|submit|approve|transfer|refund|charge|pay)([_\W]|$)/i;
 
 /** Shell commands that put something out under a name. */
-const OUTWARD_SHELL: RegExp[] = [
+export const OUTWARD_SHELL: RegExp[] = [
   /\bgit\s+push\b/,
   /\bgh\s+(pr|issue)\s+(create|comment|merge|review|close|edit|reopen|ready|lock)\b/,
   /\bgh\s+(release|gist|repo)\s+(create|edit|delete|upload)\b/,
@@ -54,7 +54,7 @@ const OUTWARD_SHELL: RegExp[] = [
 ];
 
 /** Shell commands that change local state (read-only mode). */
-const WRITE_SHELL: RegExp[] = [
+export const WRITE_SHELL: RegExp[] = [
   /\bgit\s+(commit|merge|rebase|reset|cherry-pick|revert|am|apply|stash|tag|clean)\b/,
   /\bgit\s+branch\s+-[dDmM]\b/,
   /(^|[;&|]\s*|\s)(rm|mv|rmdir|truncate|shred|chmod|chown|ln)\s/,

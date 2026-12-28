@@ -651,7 +651,11 @@ Key modules:
   when an agent turns `degrading` (guard: `scorecard.reviewed` audit). `changeEffects` (layer 2) gives each
   DAY of prompt changes a before/after (≤20 conversations a side, same strata; `overlaps` = later change days in
   the after-window), shown per agent and fed into the next retro pack (`effectLines`). `GET /api/scorecard`, Insights →
-  Scorecard. ⚠ Check the scorer before believing a trend: the first live look showed two "collapsing" agents
+  Scorecard. **Layer 3, replay evals:** `scripts/replay-eval.cjs` replays past runs under two prompts in a
+  sandbox server on a COPY of the tenant (`AOS_REPLAY_SANDBOX=1`: no scheduler/sockets/apps, tokens scrubbed). The
+  record-only gate (`src/governance/replay.ts`) records, never runs, anything that leaves the box; remote steps are
+  ALLOW-listed reads, and the gate hook routes non-read agentos tools to the gate only when `AOS_REPLAY` is set (keep
+  its read list in step with `REPLAY_AGENTOS_PASS`). Pinned by `scripts/replay-gate-test.cjs`. ⚠ Check the scorer before believing a trend: the first live look showed two "collapsing" agents
   that had only got faster (`died-early` scored fast reporting runs as deaths, fixed in scorer v2). Pinned by
   `scripts/scorecard-test.cjs`.
 - `src/edge/consolidation.ts` — the **consolidation gardener** (lever 4 of the learning loop): selects
