@@ -12293,7 +12293,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
             // links inside it stop the click so pressing Run doesn't also navigate away from the goal.
             <div key={t.id} onClick={() => nav('tasks', t.id)} className="cursor-pointer rounded-md border bg-muted/20 hover:bg-muted/40">
               <div className="flex items-center gap-2 px-2.5 py-2 text-[13px]">
-                <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] capitalize ${taskStatusTone(t.status)}`}>{t.status}</span>
+                <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] capitalize ${taskStatusTone(laneOf(t))}`}>{isScheduledTask(t) ? 'scheduled' : t.status}</span>
                 <a
                   href={navHref('tasks', t.id)}
                   onClick={(e) => { e.stopPropagation(); onNavClick(() => nav('tasks', t.id))(e) }}
@@ -12672,12 +12672,13 @@ function principalLabel(id: string | undefined, members: Member[]): string {
 }
 
 /** Due-date presentation: a short relative label + tone, and whether it's overdue (open tasks only). */
-function dueMeta(dueAt: number | undefined, status: TaskStatus): { label: string; overdue: boolean; soon: boolean } | null {
+function dueMeta(dueAt: number | undefined, status: TaskStatus, notLateBefore?: number): { label: string; overdue: boolean; soon: boolean } | null {
   if (!dueAt) return null
   const open = status !== 'done' && status !== 'cancelled'
   const day = 86_400_000
   const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0)
   const days = Math.round((new Date(dueAt).setHours(0, 0, 0, 0) - startOfToday.getTime()) / day)
+  if (notLateBefore && days < 0 && notLateBefore + 2 * 3_600_000 > Date.now()) return { label: 'Due today', overdue: false, soon: open }
   const overdue = open && days < 0
   const soon = open && days >= 0 && days <= 1
   let label: string
@@ -12697,9 +12698,17 @@ const fromDateInput = (v: string): number | null => (v ? new Date(v + 'T00:00:00
 // asked. `open` = still live work (blocked included — it's unfinished), `blocked` = the subset needing a
 // human, `done` = terminal, cancelled with it (both mean "off my plate"). '' matches everything.
 type QuickStatus = '' | 'open' | 'blocked' | 'done'
+/** Blocked in storage, but planned: a run of the agent's own is due to finish it (src/types.ts TaskBlockedOn).
+ *  Everywhere a person reads "blocked" as "stuck" or "needs you", this one is left out. */
+const isScheduledTask = (t: Pick<Task, 'status' | 'blockedOn'> | null | undefined): boolean => t?.status === 'blocked' && t.blockedOn === 'scheduled'
+/** The board lane a task sits in: a scheduled task is queued work with a time on it, not a block. */
+const laneOf = (t: Task): TaskStatus => (isScheduledTask(t) ? 'todo' : t.status)
+const scheduledWhen = (ms: number): string => new Date(ms).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+/** Not late while its scheduled run still has time to finish it (the server's overdue sweep agrees: +2h). */
+const taskDue = (t: Task) => dueMeta(t.dueAt, isScheduledTask(t) && (t.resumeAt ?? 0) + 2 * 3_600_000 > Date.now() ? 'todo' : t.status, isScheduledTask(t) ? t.resumeAt : undefined)
 function matchesQuickStatus(t: Task, s: QuickStatus): boolean {
   if (s === 'open') return t.status !== 'done' && t.status !== 'cancelled'
-  if (s === 'blocked') return t.status === 'blocked'
+  if (s === 'blocked') return t.status === 'blocked' && !isScheduledTask(t)
   if (s === 'done') return t.status === 'done' || t.status === 'cancelled'
   return true
 }
@@ -12732,9 +12741,9 @@ function myWorkSections(tasks: Task[], meId: string, isAdmin: boolean, now: numb
     for (const t of out) seen.add(t.id)
     return out
   }
-  const blocked = take((t) => t.status === 'blocked' && (t.assignee === meId || ((t.owner === meId || t.createdBy === meId) && t.blockedOn !== 'agent' && t.blockedOn !== 'external')))
+  const blocked = take((t) => t.status === 'blocked' && !isScheduledTask(t) && (t.assignee === meId || ((t.owner === meId || t.createdBy === meId) && t.blockedOn !== 'agent' && t.blockedOn !== 'external')))
   const proposed = take((t) => t.status === 'proposed' && (t.owner === meId || (isAdmin && !t.owner)), (a, b) => a.priority - b.priority || b.createdAt - a.createdAt)
-  const overdue = take((t) => t.assignee === meId && isOpen(t) && !!t.dueAt && t.dueAt < now)
+  const overdue = take((t) => t.assignee === meId && isOpen(t) && !!taskDue(t)?.overdue)
   const queue = take((t) => t.assignee === meId && (t.status === 'todo' || t.status === 'doing'))
   const flight = take((t) => isOpen(t) && t.assignee !== meId && (t.createdBy === meId || (t.owner === meId && !agentFiled(t))))
   const agentWork = take((t) => isOpen(t) && t.owner === meId && agentFiled(t))
@@ -13044,7 +13053,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
     if (fLabel && !t.labels.includes(fLabel)) return false
     if (fPriority !== '' && t.priority !== Number(fPriority)) return false
     if (fGoal && t.goalId !== fGoal) return false
-    if (skip !== 'overdue' && fOverdue && !dueMeta(t.dueAt, t.status)?.overdue) return false
+    if (skip !== 'overdue' && fOverdue && !taskDue(t)?.overdue) return false
     if (fLive && !liveOf(t)) return false
     if (skip !== 'unassigned' && fUnassigned && t.assignee) return false
     if (skip !== 'status' && !matchesQuickStatus(t, fStatus)) return false
@@ -13061,19 +13070,21 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   const authorPool = (tasks ?? []).filter((t) => passes(t, 'author'))
   const authorCount = (a: TaskAuthor) => authorPool.filter((t) => matchesAuthor(t, a, me.id)).length
   const subCount = (tasks ?? []).filter((t) => passes(t, 'root') && t.parentId).length
-  const overdueCount = (tasks ?? []).filter((t) => passes(t, 'overdue') && dueMeta(t.dueAt, t.status)?.overdue).length
+  const overdueCount = (tasks ?? []).filter((t) => passes(t, 'overdue') && taskDue(t)?.overdue).length
   const goalsPresent = [...new Set((tasks ?? []).map((t) => t.goalId).filter(Boolean) as string[])]
   const filterActive = mine || fAssignee || fLabel || fPriority !== '' || fGoal || fOverdue || fLive || fStatus !== 'open' || fUnassigned || fAuthor !== '' || fRoot
   const clearFilters = () => { setMine(false); setFAssignee(''); setFLabel(''); setFPriority(''); setFGoal(''); setFOverdue(false); setFLive(false); setFStatus('open'); setFUnassigned(false); setFAuthor(''); setFRoot(false) }
 
   /** "Starts Mon 29 Dec" while the date is ahead — the difference between a scheduled task and a forgotten one. */
-  const startChip = (t: Task) => (t.startAt && t.startAt > now && (t.status === 'todo' || t.status === 'proposed')
+  const startChip = (t: Task) => (isScheduledTask(t) && t.resumeAt
+    ? <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-500/10 px-1 text-[10px] text-sky-700" title={`A run of its own${t.resumeRef ? ` (${t.resumeRef})` : ''} is due to finish it then. If that run does not close it, it comes back here as blocked.`}><CalendarClock className="h-2.5 w-2.5" />Scheduled · {scheduledWhen(t.resumeAt)}</span>
+    : t.startAt && t.startAt > now && (t.status === 'todo' || t.status === 'proposed')
     ? <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-500/10 px-1 text-[10px] text-sky-700" title={t.autoDispatch ? 'Starts by itself on this date' : 'Not before this date'}><CalendarClock className="h-2.5 w-2.5" />Starts {startDay(t.startAt)}</span>
     : null)
 
   /** One task as a list row — shared by the List view and My work. `depth` indents chain mode. */
   const listRow = (t: Task, depth = 0) => {
-    const dm = dueMeta(t.dueAt, t.status)
+    const dm = taskDue(t)
     const live = liveOf(t)
     const agentAssigned = (t.assignee || '').startsWith('agent:')
     // Child count comes from the FULL board, not the visible set, so the badge doesn't
@@ -13082,7 +13093,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
     return (
       <div key={t.id} onClick={() => openTask(t.id)} className={`group flex cursor-pointer items-center gap-3 border-b px-3 py-2 last:border-b-0 hover:bg-muted/50 ${selId === t.id ? 'bg-muted' : ''} ${depth ? 'bg-muted/20' : ''}`}>
         {depth > 0 && <span className="shrink-0" style={{ width: `${Math.min(depth, 4) * 14}px` }} aria-hidden />}
-        <StatusDot status={t.status} />
+        <StatusDot status={laneOf(t)} />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <a href={navHref('tasks', t.id)} onClick={(e) => { e.stopPropagation(); onNavClick(() => openTask(t.id))(e) }} className={`truncate text-[13px] text-foreground no-underline hover:underline ${t.status === 'cancelled' ? 'line-through opacity-60' : ''}`}>{t.title}</a>
           {/* Fan-out marker — present in every grouping mode, because "this task started
@@ -13303,7 +13314,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
   if (!tasks) return <div className="text-sm text-muted-foreground">Loading…</div>
 
   const card = (t: Task) => {
-    const dm = dueMeta(t.dueAt, t.status)
+    const dm = taskDue(t)
     const live = liveOf(t)
     const doing = t.status === 'doing'
     const agentAssigned = t.assignee?.startsWith('agent:')
@@ -13342,7 +13353,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
           {/* What a blocked task waits on, as its delegate declared it. The column header says "Needs you",
               which is only true for `human` — this says which of the three it actually is, and `human` is
               also the one that routed the alert to the owner instead of waking the delegating agent. */}
-          {t.status === 'blocked' && t.blockedOn && (
+          {t.status === 'blocked' && t.blockedOn && t.blockedOn !== 'scheduled' && (
             <Badge variant="outline" className={`px-1.5 py-0 text-[10px] ${t.blockedOn === 'human' ? 'border-amber-500/40 text-amber-600' : ''}`}>
               waiting on {t.blockedOn}
             </Badge>
@@ -14081,7 +14092,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {TASK_COLUMNS.map((col) => {
-                const inCol = visible.filter((t) => t.status === col.status || (col.status === 'done' && t.status === 'cancelled'))
+                const inCol = visible.filter((t) => laneOf(t) === col.status || (col.status === 'done' && t.status === 'cancelled'))
                 return (
                   <div
                     key={col.status}
@@ -14133,7 +14144,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
               // has to reach the row render below; the other modes leave it null and indent nothing.
               let chain: ReturnType<typeof chainOrder> | null = null
               if (listGroup === 'priority') groups = [0, 1, 2, 3].map((p) => ({ key: String(p), label: <span className="flex items-center gap-2"><PriorityPips p={p} />{PRIORITY_LABEL[p]}</span>, items: within(visible.filter((t) => t.priority === p)) })).filter((g) => g.items.length)
-              else if (listGroup === 'status') groups = (['proposed', 'doing', 'blocked', 'todo', 'done', 'cancelled'] as TaskStatus[]).map((s) => ({ key: s, label: <span className="flex items-center gap-2"><StatusDot status={s} /><span className="capitalize">{s}</span></span>, items: within(visible.filter((t) => t.status === s)) })).filter((g) => g.items.length)
+              else if (listGroup === 'status') groups = (['proposed', 'doing', 'blocked', 'todo', 'done', 'cancelled'] as TaskStatus[]).map((s) => ({ key: s, label: <span className="flex items-center gap-2"><StatusDot status={s} /><span className="capitalize">{s}</span></span>, items: within(visible.filter((t) => laneOf(t) === s)) })).filter((g) => g.items.length)
               else if (listGroup === 'assignee') groups = [...new Set(visible.map((t) => t.assignee || ''))].sort().map((k) => ({ key: k || 'none', label: <span>{k ? assigneeChip(k, 'h-3.5 w-3.5') : 'Unassigned'}</span>, items: within(visible.filter((t) => (t.assignee || '') === k)) })).filter((g) => g.items.length)
               else if (listGroup === 'author') groups = [...new Set(visible.map((t) => t.createdBy || ''))].sort().map((k) => ({ key: k || 'none', label: <span>{k ? assigneeChip(k, 'h-3.5 w-3.5') : 'Unknown'}</span>, items: within(visible.filter((t) => (t.createdBy || '') === k)) })).filter((g) => g.items.length)
               else if (listGroup === 'goal') groups = [...new Set(visible.map((t) => t.goalId || ''))].sort((a, b) => (a ? goalTitle(a) : 'zzz').localeCompare(b ? goalTitle(b) : 'zzz')).map((k) => ({ key: k || 'none', label: <span className="flex items-center gap-1.5">{k ? <><Target className="h-3.5 w-3.5 text-muted-foreground" /><a href={navHref('goals', k)} onClick={onNavClick(() => nav('goals', k))} className="text-muted-foreground no-underline hover:text-foreground hover:underline">{goalTitle(k)}</a></> : 'No goal'}</span>, items: within(visible.filter((t) => (t.goalId || '') === k)) })).filter((g) => g.items.length)
@@ -14166,7 +14177,7 @@ function TasksPage({ me, agents, taskId, onOpen, nav, backTo, sessionActions }: 
                   const live = liveOf(t)
                   return (
                     <button key={t.id} onClick={() => openTask(t.id)} className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left hover:bg-muted/50 ${selId === t.id ? 'bg-muted' : ''}`}>
-                      <StatusDot status={t.status} />
+                      <StatusDot status={laneOf(t)} />
                       <div className="min-w-0 flex-1">
                         <div className={`truncate text-xs font-medium ${t.status === 'cancelled' ? 'line-through opacity-60' : ''}`}>{t.title}</div>
                         <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground">
@@ -14527,7 +14538,8 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
   const canRun = !!task && !!agentId && liveRuns.length === 0 && task.status !== 'done' && task.status !== 'cancelled' && task.status !== 'proposed'
   // "Send & run" is the DEFAULT only when the reply is plausibly the thing it waits for. A task parked on
   // another agent or an outside event isn't answered by typing — there the plain comment stays primary.
-  const runByDefault = canRun && blocked && task?.blockedOn !== 'agent' && task?.blockedOn !== 'external'
+  const scheduled = isScheduledTask(task)
+  const runByDefault = canRun && blocked && !scheduled && task?.blockedOn !== 'agent' && task?.blockedOn !== 'external'
   // What became of the last restart / idle comment. `runWith` offers the run after a comment nobody read.
   const [note, setNote] = useState<{ tone: 'ok' | 'warn'; text: string; runWith?: string } | null>(null)
   useEffect(() => { setNote(null) }, [taskId])
@@ -14725,7 +14737,16 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
   // place a person actually lands when they open the task. No answer box of its own: the composer below
   // IS the answer box, so there is one place to type.
   const waiting = task?.blockedOn === 'human' ? 'waiting on you' : task?.blockedOn === 'agent' ? 'waiting on an agent' : task?.blockedOn === 'external' ? 'waiting on something outside' : ''
-  const blockBanner = blocked && task ? (
+  const blockBanner = scheduled && task ? (
+    <div className="mb-2 rounded-lg border border-sky-300 bg-sky-50/40 px-3 py-2.5 dark:border-sky-500/30 dark:bg-sky-500/5">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-400">
+        <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+        Scheduled{task.resumeAt ? ` · ${scheduledWhen(task.resumeAt)}` : ''}
+        {agentId && <span className="font-normal text-muted-foreground">· @{agentId} has a run set to finish it{task.resumeRef ? ` (${task.resumeRef})` : ''}</span>}
+      </div>
+      <div className="mt-1 text-[11px] text-muted-foreground">Nothing is needed from anyone. If that run doesn't close this task, it comes back as blocked and the owner is told.</div>
+    </div>
+  ) : blocked && task ? (
     <div className="mb-2 rounded-lg border border-amber-300 bg-amber-50/40 px-3 py-2.5 dark:border-amber-500/30 dark:bg-amber-500/5">
       <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-500">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />

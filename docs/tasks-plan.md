@@ -446,6 +446,26 @@ leaves `blocked`, so a stale "waiting on the founder" can't mute a later done-po
 `scripts/blocked-routing-test.cjs`; the board shows it as a `waiting on …` chip, since the column header
 ("Needs you") is only true for one of the three.
 
+#### `scheduled` — the wait that isn't a block
+
+A fourth value, added after a live miss (instapods 2026-12-27, `tsk_9a8e8b697e1cecca`): `social-media`
+had a post fully prepared and a one-shot `schedule` run set for Monday 14:00 UTC to publish it and close the
+task. With only three words to choose from it parked the task `blocked` / `external`, so the board put a
+task that was entirely on track in **Needs you** as "waiting on something outside" — and because its due
+date was Monday (00:00 UTC) it also went **overdue** fourteen hours before the run that finishes it.
+
+`blockedOn: 'scheduled'` + `resume_at`/`resume_ref` (the automation). Kept as a wait on `blocked`, not a
+seventh status, so the dispatcher, counts and columns need no change; the readers that treat a block as
+"stuck" leave it out instead — `taskCard` (no card), `maybePokeCaller` (`reason: 'scheduled'`), open
+decisions, `overdue()` (not before `resume_at` + 2h), `settledBlocked`, board cleanup, and the console,
+which shows it in **Queued** as *Scheduled · Mon 28 Dec, 14:00*. Two rules keep it honest:
+
+- **Never on the agent's word.** The server resolves it to one of that agent's own pending `once` runs
+  (`pendingScheduledRun`) or refuses; `schedule({ taskId })` sets it in the same call.
+- **It lapses loudly.** `Automations.sweepScheduledTasks` follows a rescheduled run, and turns the task
+  back into a plain block — owner DM'd ("its scheduled run did not finish it"), `task.schedule.lapsed` —
+  when the run is removed, switched off, never starts within 2h, or ends leaving the task open.
+
 ### 3.8 What a wake-up is FOR decides whether it may spawn — `poke-done` is inject-only
 
 §3.7 asked who a `blocked` wake is for. The same question, asked of `done`, has a sharper answer, because

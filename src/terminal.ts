@@ -268,7 +268,8 @@ Other agents run in this workspace and you share state with them:
 - **Tasks** (\`task_*\`) are the shared, durable work queue. Before non-trivial work, \`task_list\` to
   check it isn't already filed or in flight, and \`task_claim\` to take one. When you work a task, close
   the loop with \`task_update\`: \`done\` with what you did, or \`blocked\` with why and \`blockedOn\`
-  (human / agent / external) so the right party is told. Talk on a task with \`task_say\` (@mention an
+  (human / agent / external) so the right party is told. Work that is finished except for its moment
+  (a post timed for Monday) is not blocked: \`schedule\` the run with \`taskId\` and it shows as Scheduled. Talk on a task with \`task_say\` (@mention an
   \`agent:<id>\` or a teammate to pull them in); read its discussion first via \`task_get\`.
   A task you file **without** \`autoDispatch\` is a **proposal**: it waits in a human's Inbox and nobody
   works it until they accept it — don't wait on it or re-file it.
@@ -8227,7 +8228,9 @@ export class TerminalManager {
    * exact failure the card exists to prevent.
    */
   syncTaskBlockedCards(taskId: string): void {
-    if (this.os.tasks.get(taskId)?.status === 'blocked') return;
+    const t = this.os.tasks.get(taskId);
+    // A task now waiting on its own scheduled run is no longer a block anyone should act on.
+    if (t?.status === 'blocked' && t.blockedOn !== 'scheduled') return;
     // Only the BLOCKED cards — a task's "assigned to you" / "done" cards share the `task:<id>` sentinel.
     this.db
       .prepare(`UPDATE messages SET status = 'approved' WHERE type = 'task' AND status = 'open' AND session_id = ? AND args LIKE '%"event":"blocked"%'`)
