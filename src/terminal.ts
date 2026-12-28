@@ -3943,14 +3943,14 @@ export class TerminalManager {
     } catch { /* best-effort */ }
   }
 
-  /** Drop launch markers orphaned by a server killed mid-launch. Runs once at construction: nothing is
+  /** Drop launch and capacity-queue markers orphaned by a server killed mid-launch or mid-wait. Runs once at construction: nothing is
    *  launching yet, so every marker on disk is by definition stale, and leaving one would make the next
    *  attach to that dead session sit through attach.sh's ceiling before giving up. */
   private sweepLaunchMarkers(): void {
     if (!this.os.paths) return;
     try {
       for (const f of fs.readdirSync(this.os.paths.connectors)) {
-        if (f.startsWith('session-') && f.endsWith('.launching')) fs.rmSync(path.join(this.os.paths.connectors, f), { force: true });
+        if (f.startsWith('session-') && (f.endsWith('.launching') || f.endsWith('.queued'))) fs.rmSync(path.join(this.os.paths.connectors, f), { force: true });
       }
     } catch { /* dir may not exist yet — nothing to sweep */ }
   }
@@ -5678,6 +5678,7 @@ export class TerminalManager {
   private queueForCapacity(o: LaunchSpec, runtime: CodingRuntimeId, pool: { until: number; accounts: number }, blocked: CredentialBlock): boolean {
     const now = Date.now();
     this.capacityQueue.set(o.id, { spec: o, runtime, queuedAt: now, until: pool.until, blocked });
+    this.markQueued(o.id, pool.until);
     this.db.prepare("UPDATE term_sessions SET status = 'queued', busy_since = NULL, updated_at = ? WHERE id = ?").run(now, o.id);
     this.audit(o.id, o.agent, 'session.launch.queued', { runtime, reason: 'every account is rate-limited', accounts: pool.accounts, until: pool.until, dir: blocked.dir });
     const label = CODING_RUNTIMES[runtime].label;
@@ -5688,6 +5689,24 @@ export class TerminalManager {
       audienceKind: 'sessionOwner', audienceId: o.id,
     });
     return false;
+  }
+
+  /** Tell attach.sh this run is waiting for an account. Without it, opening a queued run's terminal looked
+   *  like opening a dead one: the wrapper resumed it on the account it first ran on, and that refusal
+   *  crashed the run and dropped it from the queue (globex, 2026-12-28). Holds the line the wrapper prints. */
+  private markQueued(sessionId: string, until: number | null): void {
+    if (!this.os.paths) return;
+    const p = path.join(this.os.paths.connectors, `session-${sessionId}.queued`);
+    try {
+      if (until === null) { fs.rmSync(p, { force: true }); return; }
+      this.ensureSecureDir(this.os.paths.connectors);
+      fs.writeFileSync(p, `Waiting for capacity: every account is at its rate limit. This run starts on its own${TerminalManager.resetPhrase(until, Date.now())}.\n`, { mode: 0o600 });
+    } catch { /* best-effort */ }
+  }
+
+  private dropQueued(sessionId: string): void {
+    this.capacityQueue.delete(sessionId);
+    this.markQueued(sessionId, null);
   }
 
   /** " at 14:14 UTC (in about 40 min)" — the two halves an operator actually wants: when, and how long. */
@@ -5711,9 +5730,9 @@ export class TerminalManager {
     try {
       for (const [id, q] of [...this.capacityQueue]) {
         const row = this.db.prepare('SELECT status, agent FROM term_sessions WHERE id = ?').get<{ status: string; agent: string }>(id);
-        if (!row || row.status !== 'queued') { this.capacityQueue.delete(id); continue; }
+        if (!row || row.status !== 'queued') { this.dropQueued(id); continue; }
         if (now - q.queuedAt >= TerminalManager.CAPACITY_QUEUE_MAX_MS) {
-          this.capacityQueue.delete(id);
+          this.dropQueued(id);
           this.audit(id, q.spec.agent, 'session.launch.queue.expired', { runtime: q.runtime, waitedMs: now - q.queuedAt });
           this.refuseForCredential(id, q.spec.agent, q.runtime, q.blocked);
           continue;
@@ -5726,6 +5745,7 @@ export class TerminalManager {
         this.db.prepare("UPDATE term_sessions SET status = 'running', updated_at = ? WHERE id = ? AND status = 'queued'").run(now, id);
         this.resolveQueuedCard(id);
         this.launchAgentRuntime(q.spec);
+        this.markQueued(id, null); // after the launch marker is down, so attach.sh never sees neither
       }
       this.expireOrphanedQueued(now);
     } catch { /* a queue that can't be swept must never break the sweep */ }
@@ -5949,34 +5969,23 @@ export class TerminalManager {
       const acctDir = row.runtime_account
         ? this.os.runtimeAccounts.get(runtime, row.runtime_account)?.configDir
         : undefined;
-      // The pane is the fast path, but it is VOLATILE — a run killed on its first API call has usually
-      // already lost its pane by teardown, and `capturePane` then returns nothing. Measured on the live
-      // corpus: of 31 runs the derived outcome identifies as quota/auth deaths (from the
-      // transcript, which is durable), this detector had fired on **3**, and the pool recorded ZERO
-      // `runtime.account.limited` / `.invalid` events in 30 days. So the remediation machinery below was
-      // right and simply wasn't being reached. Fall back to the transcript tail, which says the same thing
-      // and outlives the pane. See docs/insights-revisit.md Step 2.
-      let text = this.backend.capturePane(space, tmux);
-      let via = 'pane';
-      if (!text || !(TerminalManager.USAGE_LIMIT_RE.test(text) || TerminalManager.AUTH_FAIL_RE.test(text))) {
-        const claudeId = this.db.prepare('SELECT claude_session_id FROM term_sessions WHERE id = ?')
-          .get<{ claude_session_id: string | null }>(sessionId)?.claude_session_id;
-        const end = claudeId ? readTranscriptEnd(claudeId, (id) => findTranscript(id, { preferRoot: acctDir })) : undefined;
-        // Only evidence written DURING this run describes this run. A copy left in another credential dir
-        // by an earlier run of the same conversation is stale by definition, and acting on it is how a
-        // healthy account gets retired for someone else's failure (globex, 2026-09-09).
-        if (end?.died && end.mtimeMs >= row.created_at) {
-          // Hand the classifier the phrase it expects rather than re-deriving here, so the two sources
-          // can never disagree about what counts as a limit vs a bad token.
-          text = end.deathKind === 'auth' ? 'oauth token expired' : 'hit your weekly limit';
-          via = 'transcript';
-        }
-      }
+      // The transcript decides whenever there is one: the runtime records its own refusals there as
+      // structured errors. The pane is prose, and matching it parked healthy accounts because an agent WROTE
+      // "no rate limit on the API routes" (globex, 2026-12-28: 21 of 26 parks in a week had no refusal behind
+      // them, and one of them emptied the pool). It also outlives the pane, which a run killed on its first
+      // call has usually lost. Only evidence written DURING this run counts: a copy left in another
+      // credential dir by an earlier run is stale (globex, 2026-09-09).
+      const claudeId = this.db.prepare('SELECT claude_session_id FROM term_sessions WHERE id = ?')
+        .get<{ claude_session_id: string | null }>(sessionId)?.claude_session_id;
+      const end = runtime === 'claude-code' && claudeId ? readTranscriptEnd(claudeId, (id) => findTranscript(id, { preferRoot: acctDir })) : undefined;
+      const fresh = end && end.mtimeMs >= row.created_at ? end : undefined;
+      const via = fresh ? 'transcript' : 'pane';
+      const text = fresh ? fresh.apiError?.text : this.backend.capturePane(space, tmux);
       if (!text) return;
-      const usageLimited = TerminalManager.USAGE_LIMIT_RE.test(text);
+      const usageLimited = fresh ? fresh.apiError?.kind === 'usage' : TerminalManager.USAGE_LIMIT_RE.test(text);
       // A usage-limit banner is checked first — it's the benign, self-healing case; an auth failure is only
       // acted on when there's no usage-limit signature, so an exhausted-but-valid token is never disabled.
-      const authFailed = !usageLimited && TerminalManager.AUTH_FAIL_RE.test(text);
+      const authFailed = !usageLimited && (fresh ? fresh.apiError?.kind === 'auth' : TerminalManager.AUTH_FAIL_RE.test(text));
       if (!usageLimited && !authFailed) return;
       if (authFailed) {
         if (row.runtime_account) this.retireOrVerifyAccount(sessionId, runtime, row.runtime_account, via);
@@ -5984,7 +5993,9 @@ export class TerminalManager {
         return;
       }
       const until = this.parseLimitReset(text) ?? Date.now() + 60 * 60_000; // 1h fallback keeps it parked but self-heals
-      if (row.runtime_account) {
+      if (row.runtime_account && !fresh && runtime === 'claude-code' && acctDir) {
+        void this.parkIfLimited(sessionId, runtime, row.runtime_account, acctDir, until);
+      } else if (row.runtime_account) {
         this.os.runtimeAccounts.markLimited(runtime, row.runtime_account, until);
         this.audit(sessionId, 'system', 'runtime.account.limited', { runtime, account: row.runtime_account, until, via });
       } else {
@@ -5992,6 +6003,23 @@ export class TerminalManager {
         this.audit(sessionId, 'system', 'runtime.usage_limited', { runtime, until, via });
       }
     } catch { /* detection is best-effort — never block teardown */ }
+  }
+
+  /** Pane text alone suggested a limit: ask the account before parking it. A definite "not limited" leaves
+   *  it in the pool; an answer we can't get parks it on the pane's word. */
+  private async parkIfLimited(sessionId: string, runtime: CodingRuntimeId, name: string, dir: string, until: number): Promise<void> {
+    let limitedUntil: number | null = until;
+    try {
+      const token = readConfigDirToken(dir);
+      const r = token ? await checkClaudeToken(token, 12000, { configDir: dir }) : null;
+      if (r?.limitedUntil) limitedUntil = r.limitedUntil;
+      else if (r?.ok === true) limitedUntil = null;
+    } catch { /* couldn't ask */ }
+    try {
+      if (limitedUntil === null) return;
+      this.os.runtimeAccounts.markLimited(runtime, name, limitedUntil);
+      this.audit(sessionId, 'system', 'runtime.account.limited', { runtime, account: name, until: limitedUntil, via: 'pane' });
+    } catch { /* best-effort, like the rest of detection */ }
   }
 
   /** How long an account sits parked while its auth failure is being verified. Short: the point is only
@@ -11444,7 +11472,7 @@ export class TerminalManager {
     // says they are no longer waiting. The status flip is what the retry sweep reads to drop the entry.
     if (r.status === 'running' || r.status === 'paused' || r.status === 'queued') {
       this.db.prepare("UPDATE term_sessions SET status = 'stopped', busy_since = NULL, paused_at = NULL, paused_by = NULL, updated_at = ? WHERE id = ?").run(Date.now(), sessionId);
-      if (r.status === 'queued') { this.capacityQueue.delete(sessionId); this.resolveQueuedCard(sessionId); }
+      if (r.status === 'queued') { this.dropQueued(sessionId); this.resolveQueuedCard(sessionId); }
     }
     // A human stopping it is a decision to be done with it — it no longer needs keeping in the sidebar.
     this.db.prepare('UPDATE term_sessions SET reaped_at = NULL, reap_reason = NULL WHERE id = ? AND reaped_at IS NOT NULL').run(sessionId);

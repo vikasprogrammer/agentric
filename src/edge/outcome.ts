@@ -194,12 +194,19 @@ const INTERRUPTED = /Request interrupted by user/i;
 const TAIL_BYTES = 8_000;
 /** A closing message shorter than this isn't a hand-off — it's an acknowledgement or a stub. */
 const SUBSTANTIVE_CHARS = 200;
+/** Wider window for the structured API error, which is parsed per record, so a longer look back cannot
+ *  pick up stray prose. */
+const ERROR_TAIL_BYTES = 64_000;
 
 /** What the transcript says about how a run ended. `undefined` when there is no transcript to read. */
 export interface TranscriptEnd {
   died: boolean;
   /** Which kind of death, when one was found — `usage` parks the account, `auth` retires it. */
   deathKind?: DeathKind;
+  /** Set only when the LAST assistant record is an error the runtime wrote itself (`isApiErrorMessage`),
+   *  never from an agent's own words. `died` matches text and is fine for scoring; anything that acts on
+   *  an account must use this. */
+  apiError?: { kind?: DeathKind; text: string };
   interrupted: boolean;
   closingChars: number;
   /** When this transcript file was last written. A run is only described by evidence written DURING it —
@@ -209,12 +216,33 @@ export interface TranscriptEnd {
   mtimeMs: number;
 }
 
+/** The runtime's own error, when that is the last thing the assistant side of the transcript says. Any
+ *  later assistant record (text or a tool call) means the run got past it. */
+function closingApiError(tail: string): TranscriptEnd['apiError'] {
+  let last: TranscriptEnd['apiError'];
+  for (const line of tail.split('\n')) {
+    try {
+      const j = JSON.parse(line) as { isApiErrorMessage?: boolean; error?: unknown; message?: { role?: string; content?: unknown } };
+      if (j.message?.role !== 'assistant') continue;
+      if (j.isApiErrorMessage !== true) { last = undefined; continue; }
+      const c = j.message.content;
+      const text = Array.isArray(c) ? (c as { text?: string }[]).map((x) => x.text ?? '').join(' ').trim() : String(c ?? '');
+      const known = RUNTIME_DEATH.filter(([re]) => re.test(text)).map(([, k]) => k);
+      const kind: DeathKind | undefined = j.error === 'authentication_failed' || known.includes('auth') ? 'auth'
+        : known.includes('usage') || /\bhit your .{0,20}limit\b/i.test(text) ? 'usage' : undefined;
+      last = { text, ...(kind ? { kind } : {}) };
+    } catch { /* partial or non-message line */ }
+  }
+  return last;
+}
+
 /** Read the tail of a conversation's transcript. Never throws: a missing or unreadable transcript is a
  *  normal case (95% coverage on the live box, and none on a machine that didn't run the agent). */
 export function readTranscriptEnd(convoId: string, find = findTranscript): TranscriptEnd | undefined {
   const p = find(convoId);
   if (!p) return undefined;
   let tail: string;
+  let wide: string;
   let mtimeMs = 0;
   try {
     const fd = fs.openSync(p, 'r');
@@ -222,10 +250,11 @@ export function readTranscriptEnd(convoId: string, find = findTranscript): Trans
       const st = fs.fstatSync(fd);
       const size = st.size;
       mtimeMs = st.mtimeMs;
-      const len = Math.min(size, TAIL_BYTES);
+      const len = Math.min(size, ERROR_TAIL_BYTES);
       const buf = Buffer.alloc(len);
       fs.readSync(fd, buf, 0, len, size - len);
-      tail = buf.toString('utf8');
+      wide = buf.toString('utf8');
+      tail = buf.subarray(Math.max(0, len - TAIL_BYTES)).toString('utf8');
     } finally { fs.closeSync(fd); }
   } catch { return undefined; }
 
@@ -248,9 +277,11 @@ export function readTranscriptEnd(convoId: string, find = findTranscript): Trans
   // never fix it, and the account silently returns to the pool still broken.
   const hits = RUNTIME_DEATH.filter(([re]) => re.test(tail)).map(([, k]) => k);
   const deathKind = hits.includes('auth') ? 'auth' : hits[0];
+  const apiError = closingApiError(wide);
   return {
     died: hits.length > 0,
     ...(deathKind ? { deathKind } : {}),
+    ...(apiError ? { apiError } : {}),
     interrupted: INTERRUPTED.test(tail),
     closingChars: closing.length,
     mtimeMs,

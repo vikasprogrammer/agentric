@@ -110,6 +110,26 @@ const fail = (msg) => { console.error('FAIL ' + msg); cleanup(); process.exit(1)
   if (r3.ms > ms(15000)) fail(`failed launch waited ${r3.ms}ms — it sat toward the 120s ceiling instead of following the marker`);
   console.log(`  ok  failed launch → releases in ${(r3.ms / 1000).toFixed(1)}s (follows the marker, not the ceiling)`);
 
+  // ---- 4. Queued for capacity: wait past the floor AND ceiling, never resurrect, then attach. ------
+  const q = 'ses_queued';
+  const qMark = path.join(dir, `session-${q}.queued`);
+  const resurrected = path.join(dir, 'resurrected');
+  fs.writeFileSync(qMark, 'Waiting for capacity\n');
+  // A resurrect sources this file, so its side effect is the proof one happened.
+  fs.writeFileSync(path.join(dir, `session-${q}.env`), `touch '${resurrected}'\nexit 0\n`);
+  process.env.AOS_ATTACH_QUEUE_TICK_S = '0.05';
+  process.env.AOS_ATTACH_CEILING_TICKS = '20';
+  const qRun = runAttach('aos-' + q);
+  await sleep(2500);
+  if (fs.existsSync(resurrected)) fail('opening a queued run resurrected it outside the queue');
+  spawnSync('tmux', ['-S', sock, 'new-session', '-d', '-s', 'aos-' + q, 'sleep', '60'], { stdio: 'ignore' });
+  fs.rmSync(qMark, { force: true });
+  const r4 = await qRun;
+  if (r4.ms < 2400) fail(`queued attach gave up after ${r4.ms}ms instead of waiting for the server`);
+  if (!NO_TTY.test(r4.err)) fail(`queued attach did not reach the pane once it started, got:\n${r4.err.trim()}`);
+  if (fs.existsSync(resurrected)) fail('the queued run was resurrected instead of attached');
+  console.log('  ok  queued run → waits for the server, never resurrects, then attaches');
+
   cleanup();
   console.log('attach-grace: ok');
 })().catch((e) => { console.error(e); cleanup(); process.exit(1); });

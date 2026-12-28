@@ -8,6 +8,18 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.532.1] - 2026-12-28
+
+### Fixed
+- **A healthy Claude account is no longer parked because an agent wrote about rate limits.** The end-of-run
+  check matched phrases in the terminal, so a successful run saying "no rate limit on the API routes" took its
+  account out of the pool for an hour (21 of 26 parks in a week on one live tenant had no real refusal behind
+  them). It now reads the error Claude Code itself records in the transcript. When there is no transcript, it
+  asks the account before parking it.
+- **Opening a run that is waiting for capacity no longer crashes it.** The terminal treated a queued run as a
+  dead one and resumed it on its old account. It now shows that the run is waiting and attaches when it starts.
+  **For users:** you can now open a run that is waiting for capacity. It shows when it should start, then connects on its own.
+
 ## [0.532.0] - 2026-12-28
 
 ### Added
