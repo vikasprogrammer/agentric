@@ -1210,6 +1210,8 @@ function migrate(db: Db): void {
   // `blocked_on = 'scheduled'`: when the agent's own one-shot run is due, and which automation it is.
   addColumn(db, 'tasks', 'resume_at', 'INTEGER');
   addColumn(db, 'tasks', 'resume_ref', 'TEXT');
+  // `blocked_on = 'human'`: JSON string[] — the answers the agent offered, one button each. Cleared with the block.
+  addColumn(db, 'tasks', 'block_options', 'TEXT');
   addColumn(db, 'bets', 'runner', 'TEXT'); // the agent that gets the work when a person starts a proposed bet
   // Durable approvals (see TerminalManager.carryPendingApprovals): an approval raised by an UNATTENDED run
   // outlives it. `carried_at` = the run ended with it still pending; `action_key` = the exact action (so a

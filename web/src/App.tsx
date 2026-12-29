@@ -5845,6 +5845,19 @@ const sessionName = (m: Msg): string => m.type === 'task' ? (m.title || 'Task') 
 
 /** Shared two-tier heading: the session name (primary) with the agent id as a secondary line below.
  *  Inline status badges/verb sit on the agent line so the session name always reads as the title. */
+/** The answers an agent offered on a blocked task, one click each (Inbox card + task page). Short ones sit in
+ *  a row; long ones stack so they stay readable. */
+function AnswerButtons({ options, disabled, title, onPick }: { options: string[]; disabled: boolean; title: string; onPick: (o: string) => void }) {
+  const short = options.every((o) => o.length <= 32)
+  return (
+    <div className={`mt-2 flex gap-1.5 ${short ? 'flex-wrap' : 'flex-col'}`}>
+      {options.map((o) => (
+        <Button key={o} size="sm" variant="outline" className={`h-auto min-h-7 whitespace-normal border-foreground/30 bg-background px-2.5 py-1 text-left text-xs font-medium ${short ? '' : 'w-full justify-start'}`} disabled={disabled} title={title} onClick={() => onPick(o)}>{o}</Button>
+      ))}
+    </div>
+  )
+}
+
 function MsgHeading({ m, children }: { m: Msg; children?: ReactNode }) {
   return (
     <div className="min-w-0">
@@ -7717,6 +7730,8 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
     const agentId = assignee?.startsWith('agent:') ? assignee.slice('agent:'.length) : ''
     const onHuman = a.blockedOn === 'human'
     const runnable = agents.filter((ag) => ag.runtime === 'claude-code')
+    // It offered answers and none is typed: the answer buttons lead, and running without one steps back.
+    const noAnswerYet = !!a.options?.length && !answer.trim()
     // The run that raised the block. While it's still up, "Unblock & run" would only be refused (one live
     // run per task) — the answer belongs IN that session, so the card offers it instead.
     const run = a.run
@@ -7801,11 +7816,7 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
             {/* The ask's own choices: one click files that option as the answer and puts the task back on
                 the board — the same shape the question card has always had, on the card that survives. */}
             {a.options?.length ? (
-              <div className="mt-1.5 flex flex-col gap-1">
-                {a.options.map((o) => (
-                  <Button key={o} size="sm" variant="outline" className="h-auto w-full justify-start whitespace-normal px-2 py-1 text-left text-xs font-normal" disabled={busy} onClick={() => act('todo', !!agentId, o)}>{o}</Button>
-                ))}
-              </div>
+              <AnswerButtons options={a.options} disabled={busy} title={agentId ? `Answer with this and start ${agentId}` : 'File this as your answer'} onPick={(o) => act('todo', !!agentId, o)} />
             ) : null}
             <textarea
               value={answer} onChange={(e) => setAnswer(e.target.value)} disabled={busy} rows={2}
@@ -7821,7 +7832,9 @@ function ActionItem({ m, me, members, agents, onOpen, onDismiss }: { m: Msg; me:
               ) : run?.alive
                 ? <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title="The run that raised this block is still up — answer it there instead of starting a second session" onClick={() => openRun(run.sessionId)}><TerminalSquare className="mr-1 h-3 w-3" />Open session</Button>
                 : agentId && !wait
-                  ? <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Put it back on the board and dispatch ${agentId} now`} onClick={() => act('todo', true)}><Play className="mr-1 h-3 w-3" />Unblock &amp; run</Button>
+                  ? noAnswerYet
+                    ? <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} title={`Start ${agentId} again without answering its question`} onClick={() => act('todo', true)}>Run without an answer</Button>
+                    : <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Put it back on the board and dispatch ${agentId} now`} onClick={() => act('todo', true)}><Play className="mr-1 h-3 w-3" />{a.options?.length ? 'Answer & run' : 'Unblock & run'}</Button>
                   : null}
               <Button size="sm" variant={wait ? 'ghost' : 'outline'} className={`h-7 px-2.5 text-xs ${wait ? 'text-muted-foreground' : ''}`} disabled={busy} title={wait ? `Put it back on the board now — the wait on ${wait.label} still resumes ${agentId || m.agent} later` : undefined} onClick={() => act('todo')}><Check className="mr-1 h-3 w-3" />{wait ? 'Unblock anyway' : 'Unblock'}</Button>
               <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} onClick={() => act('cancelled')}>Cancel task</Button>
@@ -14766,14 +14779,12 @@ function TaskDiscussion({ taskId, entries, unread, me, members, agents, onChange
       ) : (
         <>
           {block?.options?.length ? (
-            <div className="mt-2 flex flex-col gap-1">
-              {block.options.map((o) => (
-                <Button key={o} size="sm" variant="outline" className="h-auto w-full justify-start whitespace-normal px-2 py-1 text-left text-xs font-normal" disabled={busy} title={canRun ? `Answer with this and restart @${agentId}` : 'Post this as your answer'} onClick={() => void send('auto', o)}>{o}</Button>
-              ))}
-            </div>
+            <AnswerButtons options={block.options} disabled={busy} title={canRun ? `Answer with this and restart @${agentId}` : 'Post this as your answer'} onPick={(o) => void send('auto', o)} />
           ) : null}
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {canRun && <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Nothing to add — put it back on the board and start @${agentId} now`} onClick={() => void run()}><Play className="mr-1 h-3 w-3" />Unblock &amp; run</Button>}
+            {canRun && (block?.options?.length
+              ? <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} title={`Start @${agentId} again without answering its question`} onClick={() => void run()}>Run without an answer</Button>
+              : <Button size="sm" className="h-7 px-2.5 text-xs" disabled={busy} title={`Nothing to add — put it back on the board and start @${agentId} now`} onClick={() => void run()}><Play className="mr-1 h-3 w-3" />Unblock &amp; run</Button>)}
             <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} title="Put it back in To-do without starting a session now" onClick={() => void setStatus('todo')}><Check className="mr-1 h-3 w-3" />Unblock</Button>
             <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs text-muted-foreground" disabled={busy} onClick={() => void setStatus('cancelled')}>Cancel task</Button>
             {runByDefault && <span className="text-[11px] text-muted-foreground">…or reply below — sending restarts @{agentId} with your answer.</span>}
