@@ -8,6 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.533.3] - 2026-12-29
+
+### Fixed
+- **"Review in Goals" now opens the goal the edit is for, and the review is the first thing you see there.**
+  An agent's proposed goal edit linked to the Goals index, which lists goals rather than proposals, so the
+  card led nowhere; and the Approve/Reject card sat squeezed into the top of the goal's 320px side rail. The
+  inbox button and the chat DM now deep-link to the goal, and the proposal renders full width above the
+  goal's tabs.
+  **For admins:** clicking "Review in Goals" on a proposed goal edit takes you straight to that goal, with
+  the proposed change and its Approve / Reject buttons at the top of the page.
+
 ## [0.533.2] - 2026-12-29
 
 ### Fixed

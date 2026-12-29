@@ -10673,6 +10673,7 @@ export class TerminalManager {
       body: `${rationaleText}\n\nChanges to goal "${goal.title}": ${previewText}\n\nProposed by ${proposer} — maturity ${pct}/100.${demoted ? ` Above the auto-apply bar but held for review because ${forceReason}.` : ''}`,
       args: { goalId: target, fields: delta, note, rationale: rationaleText, preview: previewText, maturity, demoted },
       summary: `${proposer} (maturity ${pct}/100) proposes editing goal "${goal.title}" (${previewText})`,
+      link: { page: 'goals', detail: target, label: 'the goal' },
     });
     this.audit(sessionId, proposer, 'goal.update.proposed', { goal: target, fields: Object.keys(delta), note: !!note, maturity, demoted });
     return {
