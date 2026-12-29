@@ -5673,6 +5673,9 @@ function reviewTarget(m: Msg): { page: Route; detail?: string; label: string } |
   if (m.type === 'retro.findings' && ra) return { page: 'insights', detail: ra, label: `${ra}’s retro suggestions` }
   const goal = (m.args as { goalId?: string } | undefined)?.goalId
   if (m.type === 'bet.proposed' && goal) return { page: 'goals', detail: `${goal}/bets`, label: 'Bets' }
+  // A goal edit is reviewed in THAT goal's room (the review band sits above its tabs) — the Goals index
+  // lists goals, not proposals, so landing there left nothing to act on.
+  if (m.type === 'goal.update.proposed' && goal) return { page: 'goals', detail: goal, label: 'Goals' }
   return r
 }
 
@@ -10992,18 +10995,18 @@ function GoalUpdateProposalsCard({ goalId, metric, members, onResolved }: { goal
     return parts.join(' · ') || (f.metric ? '' : 'no fields')
   }
   return (
-    <div className="space-y-2 rounded-md border border-indigo-400/50 bg-indigo-500/10 p-3">
+    <div className="max-h-[45vh] shrink-0 space-y-2 overflow-y-auto border-b border-indigo-400/40 bg-indigo-500/10 px-4 py-3">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-800 dark:text-indigo-300"><Target className="h-3.5 w-3.5" /> Proposed edits from agents ({props.length})</div>
+        <div className="flex items-center gap-1.5 text-sm font-medium text-indigo-800 dark:text-indigo-300"><Target className="h-4 w-4" /> {props.length === 1 ? 'An agent proposed an edit to this goal' : `Agents proposed ${props.length} edits to this goal`} — nothing changes until you approve</div>
         {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
       </div>
       {props.map((pr) => (
-        <div key={pr.id} className="space-y-2 rounded border border-indigo-300/60 bg-background p-2.5">
+        <div key={pr.id} className="max-w-4xl space-y-2 rounded-md border border-indigo-300/60 bg-background p-3">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Bot className="h-3 w-3 shrink-0" /><span className="font-medium text-foreground">{principalLabel(`agent:${pr.agent}`, members)}</span>
             <span>· {new Date(pr.createdAt).toLocaleString()}</span>
           </div>
-          {pr.rationale && <div className="text-sm">{pr.rationale}</div>}
+          {pr.rationale && <div className="whitespace-pre-line break-words text-sm">{pr.rationale}</div>}
           {describe(pr.fields) && <div className="text-xs"><span className="text-muted-foreground">Change: </span><span className="font-mono">{describe(pr.fields)}</span></div>}
           {pr.fields.metric && <MetricDiff from={metric} to={pr.fields.metric} />}
           {pr.note && <div className="text-xs text-muted-foreground">Note: {pr.note}</div>}
@@ -12091,7 +12094,6 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
    *  progress) plus the destructive action, mirroring the task room's sidebar. */
   const goalSidebar = () => detail && (
     <div className="space-y-3.5">
-      {isAdmin && <GoalUpdateProposalsCard goalId={detail.goal.id} metric={detail.goal.metric} members={members} onResolved={() => { load(); refreshDetail(detail.goal.id) }} />}
       {signOffBox()}
       {workDoneNote()}
       <Field label="Status">
@@ -12425,6 +12427,9 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
           <button onClick={closeGoal} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"><X className="h-4 w-4" /></button>
         </div>
         {activateBar()}
+        {/* Agent-proposed edits waiting on a decision: full width above the tabs, so the "Review in Goals"
+            link lands on them whatever tab is open (they used to sit, cramped, at the top of the 320px rail). */}
+        {isAdmin && <GoalUpdateProposalsCard goalId={g.id} metric={g.metric} members={members} onResolved={() => { load(); refreshDetail(g.id) }} />}
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="flex min-w-0 flex-col overflow-hidden border-b lg:border-b-0 lg:border-r">
             {editing ? (
@@ -17209,7 +17214,7 @@ function AgentUpdateProposalsCard({ agentId, onApplied }: { agentId: string; onA
               {pr.stale && <div className="text-[11px] text-amber-800">The CLAUDE.md changed after this was written — applying it replaces that newer text with the “Proposed” side below.</div>}
               {pr.conflict && <div className="text-[11px] text-red-800">The CLAUDE.md changed after this was written and the edit no longer fits it ({pr.conflict}). Reject it; {pr.agent} can propose it again.</div>}
               {pr.rebased && <div className="text-[11px] text-sky-800">The CLAUDE.md changed after this was written. The edit has been re-applied to the current text — “Proposed” below is what approving writes, newer changes included.</div>}
-              {pr.rationale && <div className="text-sm">{pr.rationale}</div>}
+              {pr.rationale && <div className="whitespace-pre-line break-words text-sm">{pr.rationale}</div>}
               <div className="flex flex-wrap gap-1">
                 {keys.map((k) => <Badge key={k} variant="outline" className="px-1.5 py-0 text-[10px] font-normal">{FIELD_LABEL[k] ?? k}</Badge>)}
               </div>
