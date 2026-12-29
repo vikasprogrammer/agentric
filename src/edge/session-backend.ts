@@ -58,7 +58,7 @@ export interface SessionBackend {
    *  reach the pane simply doesn't implement it. */
   sendKey?(space: string, tmuxName: string, key: string): boolean;
   /** Live tmux session names, or null when liveness can't be polled (→ rely on end signals). */
-  aliveNames(): Set<string> | null;
+  aliveNames(fresh?: boolean): Set<string> | null;
   /** Per-session resident memory: tmux session name → summed RSS **in KiB** of that session's pane
    *  process tree (the shell + `claude`/node + its MCP subprocesses). Approximate — RSS counts shared
    *  pages (libraries) once per process, so a sum over the tree slightly over-reports. `null` when it
@@ -235,10 +235,13 @@ export class LocalSessionBackend implements SessionBackend {
    * returns), and every reap decision built on it uses minute-scale cutoffs. One second is far below the
    * smallest of those and far above a tick's worth of repeat calls. `null` (poll couldn't run) is cached
    * too — the fail-safe "reap nothing" answer must be as cheap as the happy path under fork pressure.
+   *
+   * `fresh` skips the cache, for a caller about to act on ONE missing pane (declaring a crash has no
+   * minute-scale cutoff on a re-opened session). Never pass it per row of a healthy list.
    */
-  aliveNames(): Set<string> | null {
+  aliveNames(fresh = false): Set<string> | null {
     const cached = this.alivePoll;
-    if (cached && Date.now() - cached.at < ALIVE_POLL_TTL_MS) return cached.names;
+    if (!fresh && cached && Date.now() - cached.at < ALIVE_POLL_TTL_MS) return cached.names;
     const names = this.pollAliveNames();
     this.alivePoll = { at: Date.now(), names };
     return names;
