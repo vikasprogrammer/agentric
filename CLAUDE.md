@@ -408,7 +408,9 @@ Key modules:
   consolidation gardener and the Memory-hub overview counts read the local `memories` **table**
   directly (not via the provider), so an EXTERNAL backend (automem/libsql) is wrapped by
   `mirror.ts` (`MirroredMemoryProvider`) which copies every write into that table — recall goes to the
-  upgraded store, consolidation keeps working. The `sqlite` backend IS the table (no wrap).
+  upgraded store, consolidation keeps working. The `sqlite` backend IS the table (no wrap). A write the
+  backend can't take (down, timeout, 401) is kept locally + queued in `memory_outbox`, sent by the reaper
+  sweep, and alerted after 30 min (`memory-store-down`); a 4xx rejection still throws.
   Backend + ranking + maintenance (prune/dedupe) + **shared `scope` (agent | tenant)** are all config in
   **Settings → Memory**, hot-swapped live. `memory-mcp.ts` = the OS-owned stdio MCP server injected into every session — 75 always-on tools
   + 17 conditional (chat-reply / chat-react / egress / media / multi-org `github_token` / the retro-only `retro_propose`/`retro_withdraw`, each exposed only when its
@@ -928,6 +930,11 @@ drift and prints the one-line fix.
   `terminal/claude-launch.sh` (`crossSessionInbound: "refuse"` + `isolatePeerMachines: true`) rather than
   by denying the tools, since the same `SendMessage` also serves subagents/agent teams inside one session.
   When claude-code updates, diff the tools reference against that routing table.
+- **An operator's custom pattern matches what a command DOES** (`src/governance/effect-text.ts`): pieces that
+  can only read are cut before the match, and anything that could run text it built (`eval`, `xargs`, `| sh`,
+  `$cmd`) is matched whole. It LOOSENS a guardrail, so extend the read-only list with care. Related trap in
+  `sanitizeForIntent`: an `echo` INSIDE a quoted remote command must never blank that command
+  (`ssh h "rm -rf /data; echo done"` read as harmless until v0.534.0). Pinned by `scripts/test-enrich-patterns.cjs`.
 - **A hosted tool router can hide every real action behind one tool name.** Composio's Tool Router
   exposes exactly SIX meta-tools no matter how many apps are connected, and the real action rides at
   `input.tools[].tool_slug` — so `args.tool` said `COMPOSIO_MULTI_EXECUTE_TOOL` and every plane keyed on

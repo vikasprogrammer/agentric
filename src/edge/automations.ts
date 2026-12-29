@@ -8,6 +8,7 @@
  * (`TriggerRef` in types.ts); the **Orchestrator** (core/orchestrator.ts) remains the internal run
  * engine. Zero-dependency cron: a minimal 5-field parser below (minute hour dom month dow).
  */
+import { poolExhausted } from './runtime-account-check';
 import { randomBytes } from 'crypto';
 import { requestMetrics } from './request-metrics';
 import { newId } from '../id';
@@ -878,7 +879,7 @@ export class Automations {
   private runtimePoolExhausted(agentId: string): { runtime: CodingRuntimeId; until: number | null } | null {
     const manifest = this.os.agents.get(agentId);
     const runtime: CodingRuntimeId = isCodingRuntime(manifest?.runtime) ? manifest!.runtime : 'claude-code';
-    const state = this.os.runtimeAccounts.allLimited(runtime);
+    const state = poolExhausted(this.os.runtimeAccounts, runtime);
     return state.limited ? { runtime, until: state.until } : null;
   }
 

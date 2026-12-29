@@ -182,6 +182,28 @@ console.log('\n\x1b[1m7) A credential with no tokens is not a 1970 expiry\x1b[0m
   assert(crashed.every((c) => /holds no usable login/.test(c.body)), 'they say the credential holds no usable login instead');
 }
 
+console.log('\n\x1b[1m8) A signed-out account does not make a limited pool look available\x1b[0m');
+{
+  // Live globex, 2026-12-18 to 12-21: the usable account was at its limit and a second one was signed out. Its
+  // row still said `available`, so 120 launches fell through to an unusable box default and were refused.
+  for (const a of aos.runtimeAccounts.list()) aos.runtimeAccounts.remove(a.runtime, a.name);
+  addLimited('live', Date.now() + 30 * MIN);
+  aos.runtimeAccounts.add({ runtime: 'claude-code', name: 'signedout', kind: 'oauth', configDir: deadDir });
+  const { poolExhausted } = require(path.join(ROOT, 'dist/edge/runtime-account-check.js'));
+  assert(aos.runtimeAccounts.allLimited('claude-code').limited === false, 'the table alone says one is available');
+  const ex = poolExhausted(aos.runtimeAccounts, 'claude-code');
+  assert(ex.limited && ex.until && ex.signedOut.join() === 'signedout', 'asking the logins says exhausted until the reset', JSON.stringify(ex));
+  const id = mkSession();
+  preflight(id);
+  assert(statusOf(id) === 'queued', 'so the run waits instead of crashing', statusOf(id));
+  const card = cardsFor(id).find((c) => c.title.startsWith('Waiting for capacity'));
+  assert(card && /signedout is signed out/.test(card.body) && /account is at/.test(card.body), 'and the card says which account to sign in', card && card.body);
+  aos.runtimeAccounts.clearLimit('claude-code', 'live');
+  assert(!poolExhausted(aos.runtimeAccounts, 'claude-code').limited, 'the limit resetting frees it');
+  aos.runtimeAccounts.setEnabled('claude-code', 'live', false);
+  assert(!poolExhausted(aos.runtimeAccounts, 'claude-code').limited, 'only signed-out accounts left: nothing to wait for, still a refusal');
+}
+
 try { fs.rmSync(HOME, { recursive: true, force: true }); } catch { /* best effort */ }
 console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m\n`);
 process.exit(fail ? 1 : 0);

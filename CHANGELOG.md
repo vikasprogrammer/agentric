@@ -8,6 +8,37 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.534.0] - 2026-12-29
+
+### Fixed
+- **A remote command with an `echo` in it is no longer waved through.** `ssh host "rm -rf /data; echo done"` was
+  read as harmless: the `echo` inside the quotes made the check treat the whole quoted command as printed
+  text, so the destructive-command rule never saw it. Text inside quotes is now judged as its own command line. Python
+  source and `sed` scripts keep the old reading.
+- **Custom approval patterns match what a command does, not words in it.** Reading, listing or searching for a
+  script named in a pattern no longer asks an owner; 74 such approvals in 30 days on one live tenant, none of
+  which ran the action. The same change catches the action when an `echo` sat beside it in a remote command.
+  Anything that could run text it built (`eval`, `xargs`, `| sh`, `$cmd`) is still matched whole.
+  **For admins:** your custom approval patterns now ignore commands that only read or search for the thing you
+  named, so you get fewer approval requests that were never needed. [Open Governance](#/settings/governance)
+- **Memories written while the memory store is down are kept and sent later.** A save went to the external
+  store first and to this box only if that worked, so an outage lost it from both. It is now kept here, recall
+  falls back to keyword search, and the queue is sent with its original dates when the store answers.
+- **A signed-out account no longer turns "wait for the limit to reset" into a failed run.** With every working
+  account at its limit and another signed out, the pool looked available and runs were refused. They now wait,
+  and the card names the account to sign in.
+- **An unattended agent's question stays open for 72 hours after its run ends.** The agent was told its
+  question was "not lost" and to finish; finishing cancelled it, usually within minutes. A late answer now
+  resumes the conversation. A run a person stops still cancels its questions, and closing the task clears them.
+  **For users:** questions from background agents now stay in your Inbox for 72 hours, and answering one
+  picks the work back up. [Open Inbox](#/inbox)
+
+### Added
+- **Alerts when the memory store is down for 30 minutes, or the drift check keeps failing.** Both used to fail
+  silently, one for six days.
+  **For admins:** you are now told when agents cannot save memories, or when the check that they are still on
+  task has stopped working.
+
 ## [0.533.3] - 2026-12-29
 
 ### Fixed

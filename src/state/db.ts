@@ -695,6 +695,8 @@ function migrate(db: Db): void {
       scope      TEXT NOT NULL DEFAULT 'agent'  -- 'agent' (private to agent_id) | 'tenant' (shared tenant-wide)
     );
     CREATE INDEX IF NOT EXISTS idx_mem_agent ON memories(tenant, agent_id, created_at);
+    -- Memories an external backend could not take; the row itself is in memories. See memory/mirror.ts.
+    CREATE TABLE IF NOT EXISTS memory_outbox (id TEXT PRIMARY KEY, queued_at INTEGER NOT NULL, last_error TEXT);
 
     -- Full-text index over content+tags for ranked (bm25) recall. External-content FTS5:
     -- the virtual table holds only the index; triggers keep it in sync with the memories table.
