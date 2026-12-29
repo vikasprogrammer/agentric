@@ -61,7 +61,7 @@ const cases = [
   ['remote drop beside an echo', 'shell.exec', bash('ssh h \'mysql -e "drop database x"; echo done\''), 'destructive', true],
   ['remote rm from a variable, beside an echo', 'shell.exec', bash('C="rm -rf /data; echo done"; ssh h "$C"'), 'destructive', true],
   ['an rm inside python source', 'shell.exec', bash('python3 - <<\'EOF\'\nend=\'rm -rf "$W/tt"; echo END\'\nopen("x","w").write(end)\nEOF'), 'destructive', false],
-  ['an rm inside a sed script', 'shell.exec', bash('sed -i \'s#^rm -rf /x$#echo hi; rm -rf /x#\' a.sh && grep -c x a.sh'), 'destructive', false],
+  ['a delete sed writes into a script that then runs', 'shell.exec', bash('sed -i "s/a/sql(\\"delete from domains\\");a/" x.cjs && node x.cjs; grep -c x a'), 'destructive', true],
   ['remote grep for a delete', 'shell.exec', bash('ssh h "echo hi; grep -rn \'rm -rf /\' /opt"'), 'destructive', false],
   ['local grep for a delete', 'shell.exec', bash('grep -rn "delete from" src; echo done'), 'destructive', false],
   ['no patterns → no custom facts', 'shell.exec', bash('reboot'), 'serverReboot', undefined, []],

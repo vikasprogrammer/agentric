@@ -14,7 +14,7 @@ new version heading in the same commit.
 - **A remote command with an `echo` in it is no longer waved through.** `ssh host "rm -rf /data; echo done"` was
   read as harmless: the `echo` inside the quotes made the check treat the whole quoted command as printed
   text, so the destructive-command rule never saw it. Text inside quotes is now judged as its own command line. Python
-  source and `sed` scripts keep the old reading.
+  and other program source keeps the old reading.
 - **Custom approval patterns match what a command does, not words in it.** Reading, listing or searching for a
   script named in a pattern no longer asks an owner; 74 such approvals in 30 days on one live tenant, none of
   which ran the action. The same change catches the action when an `echo` sat beside it in a remote command.

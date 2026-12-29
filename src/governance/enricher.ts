@@ -294,8 +294,9 @@ export function sanitizeForIntent(command: string, opts: { keepDataLines?: boole
       const inner = q[0] === '"' ? q.slice(1, -1).replace(/\\(["\\$`])/g, '$1') : q.slice(1, -1);
       return depth < 3 && DATA_CMD.test(inner) ? `${q[0]}${blankData(inner, depth + 1)}${q[0]}` : q;
     });
-  // A program's source fed to python/php/… and a `sed` script are not shell, so an `echo` in one of THEIR
-  // strings still blanks it: `end='rm -rf "$W/tt"; echo END'` there is text being written, not a delete.
+  // A program's source fed to python/php/… is not shell, so an `echo` in one of ITS strings still blanks it:
+  // `end='rm -rf "$W/tt"; echo END'` there is text being written, not a delete. A `sed` script gets no such
+  // pass: agents use one to write a delete into a file they run on the same line.
   const sourceLines = new Set<number>();
   s.split('\n').forEach((line, i, all) => {
     const open = line.match(/<<-?\s*(['"]?)([A-Za-z_]\w*)\1/);
@@ -314,10 +315,8 @@ export function sanitizeForIntent(command: string, opts: { keepDataLines?: boole
     for (let i = 0; i < segs.length; i += 2) {
       const pipedToInterpreter = segs[i + 1] === '|' && INTERPRETER.test(segs[i + 2] ?? '');
       if (pipedToInterpreter) continue;
-      // A `sed` script edits text; only GNU's `s///e` flag runs it.
-      const edits = /^\s*(?:sudo\s+)?sed\s/.test(segs[i]!) && !/[/#|]\w*e\w*['"]/.test(segs[i]!);
       const judged = source ? segs[i]! : segs[i]!.replace(QUOTED, '""');
-      segs[i] = edits || DATA_CMD.test(judged) ? segs[i]!.replace(QUOTED, '""') : intoQuotes(segs[i]!, depth);
+      segs[i] = DATA_CMD.test(judged) ? segs[i]!.replace(QUOTED, '""') : intoQuotes(segs[i]!, depth);
     }
     return segs.join('');
   };
