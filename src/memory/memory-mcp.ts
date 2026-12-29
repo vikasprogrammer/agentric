@@ -1498,7 +1498,7 @@ const TOOLS = [
       'reprioritise, or set/extend its `due` date. This is how you CLOSE YOUR LOOP — when you finish work dispatched to you, call ' +
       'task_update({ id, status:"done", note:"<what you did>" }); if you\'re stuck, status:"blocked" with why. ' +
       'When you block, ALWAYS say what you are waiting on with `blockedOn`: "human" (a person must decide or ' +
-      'approve — the owner is notified and the agent that handed you the task is NOT woken, because it cannot ' +
+      'approve — put the question in `note` and the answers in `options`; the owner is notified and the agent that handed you the task is NOT woken, because it cannot ' +
       'make that decision either), "agent" (another agent owes you something), "external" (a third party, a ' +
       'build, a vendor), or "scheduled" (a run you already scheduled will finish it — the board then shows it as ' +
       'Scheduled with that time, tells nobody, and turns it back into a block if that run does not close it). ' +
@@ -1526,6 +1526,15 @@ const TOOLS = [
         },
         scheduleId: { type: 'string', description: 'With blockedOn:"scheduled" — the id `schedule` returned for the run that finishes this task.' },
         note: { type: 'string', description: 'A comment / progress note appended to the timeline.' },
+        options: {
+          type: 'array', items: { type: 'string' },
+          description:
+            'With status:"blocked" and blockedOn:"human" — the answers you would accept, each shown as a one-click ' +
+            'button; `note` is the question. Whenever the answer is one of a few known choices, pass them here ' +
+            'instead of writing "reply X or Y" in the note. Make each a full decision that reads on its own ' +
+            '(["Merge #42", "Hold #42"], not ["Yes", "No"]): the one picked is filed as the person\'s reply and ' +
+            'restarts the task. They can always type something else. Max 8.',
+        },
         assignee: { type: 'string', description: 'Reassign: "agent:<id>", a member id, "me", or null to unassign.' },
         priority: { type: 'number', minimum: 0, maximum: 3, description: '0 urgent … 3 low.' },
         labels: { type: 'array', items: { type: 'string' }, description: 'Replace the label set.' },
@@ -4253,6 +4262,7 @@ async function taskUpdate(args: Record<string, unknown>): Promise<string> {
         ? (args.blockedOn !== undefined ? String(args.blockedOn) : null)
         : undefined,
       scheduleId: typeof args.scheduleId === 'string' && args.scheduleId ? args.scheduleId : undefined,
+      options: Array.isArray(args.options) ? args.options.map(String) : undefined,
     }),
   });
   const d = (await res.json()) as { ok?: boolean; task?: TaskLite; error?: string };

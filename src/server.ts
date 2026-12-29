@@ -2605,6 +2605,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         error: 'Say what this is blocked on: call task_update again with blockedOn:"human" (only a person can decide or approve), "agent" (another agent owes you something), "external" (a third party, build or vendor) or "scheduled" (a run you scheduled will finish it). It decides who gets woken — "human" alerts the task owner instead of resuming the agent that handed you this.',
       });
     }
+    // Buttons answer the question in `note`, so without one the card would show choices with no question.
+    const blockOptions = Array.isArray(b.options) ? (b.options as unknown[]).map((o) => String(o).trim()).filter(Boolean) : undefined;
+    if (blockOptions?.length) {
+      const blocks = b.status === 'blocked' || (b.status === undefined && cur?.status === 'blocked');
+      const onHuman = (b.blockedOn ?? cur?.blockedOn) === 'human';
+      if (!blocks || !onHuman) return sendJson(res, 200, { ok: false, error: '`options` are one-click answers for a person: use them with status:"blocked" and blockedOn:"human".' });
+      if (typeof b.note !== 'string' || !b.note.trim()) return sendJson(res, 200, { ok: false, error: '`options` need a `note` with the question they answer.' });
+    }
     // `scheduled` is only true if a run of this agent's own is pending to finish it — resolved here, never
     // taken on the agent's word, because a scheduled task is kept out of every "needs you" surface.
     let resume: { at: number; ref: string } | undefined;
@@ -2637,6 +2645,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       // is carded. Validated against the vocabulary here; the store clears it when the task leaves blocked.
       blockedOn: b.blockedOn === null ? null : (TASK_BLOCKED_ON as readonly string[]).includes(String(b.blockedOn)) ? (b.blockedOn as TaskBlockedOn) : undefined,
       ...(resume ? { resume } : {}),
+      blockOptions,
       note: typeof b.note === 'string' ? b.note : undefined,
       by: `agent:${agent}`,
     }));

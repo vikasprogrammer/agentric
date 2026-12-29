@@ -238,7 +238,7 @@ export const UNATTENDED_TURN_BRIEF =
   'to stop first, `report` that the hand-off is in flight.\n' +
   '- `ask_human` — on this lane it waits only about two minutes, because nobody is watching. If no answer ' +
   'comes, do not guess on anything risky: if you are working a task, `task_update` it `blocked` with ' +
-  '`blockedOn: "human"` so the question travels with the task and the answer re-opens it, then `report` ' +
+  '`blockedOn: "human"` (the question in `note`, its choices in `options`) so the question travels with the task and the answer re-opens it, then `report` ' +
   'and stop. Ending the run cancels the Inbox question itself.\n' +
   '- `wait_for` — when you are blocked on a PR merge, an app connection, a task someone else owns, or a ' +
   'secret: register the wait with what to do next, `report`, and stop. The OS checks for free and resumes ' +

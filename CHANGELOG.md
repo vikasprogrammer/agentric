@@ -8,6 +8,24 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.535.0] - 2026-12-29
+
+### Added
+- **One-click answers on a blocked task.** `task_update` takes `options` when it blocks on a person, so an agent can
+  offer "Merge #42" and "Hold #42" as buttons. Only the `ask` tool could, and an agent that parks its task had to
+  write "reply merge 42" and leave the typing to you. They show on the Inbox card and the task page, and as a
+  numbered list in a DM. The pick is filed as your reply and restarts the task. "Unblock & run" steps back to "Run
+  without an answer" while a question has buttons.
+  **For users:** when an agent stops to ask you something, you can now answer with one click instead of typing the
+  reply. [Open Inbox](#/inbox)
+
+### Changed
+- **A waiting session says what it is waiting for.** The alert showed Claude Code's own "Claude is waiting for your
+  input"; it now shows the end of the agent's last message. An interrupted turn, or a runtime with no transcript we
+  can read, keeps the old line.
+  **For users:** "waiting for you" alerts now show what the agent last said, so you know what it needs before you
+  open it. [Open Inbox](#/inbox)
+
 ## [0.534.0] - 2026-12-29
 
 ### Fixed

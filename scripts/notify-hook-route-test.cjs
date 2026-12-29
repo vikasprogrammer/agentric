@@ -56,6 +56,30 @@ const { TenantRegistry } = require(path.join(ROOT, 'dist/tenant-registry.js'));
   const card = aos.db.prepare("SELECT COUNT(*) n FROM messages WHERE session_id='ses_hook' AND type='notification'").get().n;
   assert(card === 1, 'and raises the inbox card the operator is meant to see', `got ${card}`);
 
+  // The card says what the agent is waiting for, not Claude Code's stock "waiting for your input".
+  const { closingWords } = require(path.join(ROOT, 'dist/terminal.js'));
+  const { registerTranscriptRoot } = require(path.join(ROOT, 'dist/edge/conversation.js'));
+  const root = path.join(HOME, 'cc');
+  const dir = path.join(root, 'projects', 'p');
+  fs.mkdirSync(dir, { recursive: true });
+  registerTranscriptRoot(root);
+  aos.db.prepare("UPDATE term_sessions SET claude_session_id = 'cs-notify-test' WHERE id = 'ses_hook'").run();
+  const line = (type, text) => JSON.stringify({ type, timestamp: new Date().toISOString(), message: { role: type, content: [{ type: 'text', text }] } }) + '\n';
+  const { tm } = registry.default();
+  const cardBody = () => aos.db.prepare("SELECT body FROM messages WHERE session_id='ses_hook' AND type='notification' AND status='open'").get()?.body;
+  const file = path.join(dir, 'cs-notify-test.jsonl');
+  // A long history first: only the tail is read, and the answer must still be the last message.
+  fs.writeFileSync(file, line('user', 'x'.repeat(400 * 1024)) + line('assistant', 'PR #7 is ready. Merge it now?'));
+  tm.notify('ses_hook', 'engineer', 'idle_prompt', 'Claude is waiting for your input');
+  assert(cardBody() === 'PR #7 is ready. Merge it now?', 'an idle wait shows the last thing the agent said', cardBody());
+  tm.notify('ses_hook', 'engineer', 'permission_prompt', 'Claude needs your permission to use Bash');
+  assert(/permission to use Bash/.test(cardBody()), 'a permission prompt keeps its own text', cardBody());
+  fs.appendFileSync(file, line('user', '[Request interrupted by user]'));
+  tm.notify('ses_hook', 'engineer', 'idle_prompt', 'Claude is waiting for your input');
+  assert(cardBody() === 'Claude is waiting for your input', 'an interrupted turn falls back to the stock line', cardBody());
+  const long = closingWords('intro '.repeat(200) + '\n\nWhich one do you want?');
+  assert(long === 'Which one do you want?', 'a long message keeps its closing paragraph, where the question is', long);
+
   await new Promise((r) => server.close(r));
   fs.rmSync(HOME, { recursive: true, force: true });
   console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m\n`);

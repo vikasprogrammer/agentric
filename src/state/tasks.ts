@@ -27,7 +27,7 @@ interface TaskRow {
   labels: string; assignee: string | null; suggested_assignee?: string | null; owner: string | null; parent_id: string | null;
   mode: string; model: string | null; effort: string | null; auto_dispatch: number; goal_id: string | null; bet_id?: string | null; criteria: string | null;
   caller_agent: string | null; caller_claude_id: string | null; poke_on_done: number;
-  blocked_on: string | null; resume_at?: number | null; resume_ref?: string | null;
+  blocked_on: string | null; resume_at?: number | null; resume_ref?: string | null; block_options?: string | null;
   due_at: number | null; start_at?: number | null; attempts: number; last_session_id: string | null;
   created_by: string; created_at: number; updated_at: number; updated_by: string;
   external_key?: string | null;
@@ -312,6 +312,18 @@ export class TaskStore {
         sets.push('resume_at = NULL', 'resume_ref = NULL');
       }
     }
+    // The offered answers belong to ONE question: they go when the block ends or stops being a person's,
+    // and when the agent blocks again with a new note and no choices (the old buttons would answer the wrong
+    // question). New choices on a task that is already blocked are a new ask, so its card is raised again.
+    const nextOn = input.blockedOn !== undefined ? input.blockedOn : t.blockedOn;
+    const had = t.blockOptions ?? [];
+    let options = nextStatus === 'blocked' && nextOn === 'human' ? had : [];
+    if (options === had && input.blockOptions === undefined && input.status === 'blocked' && input.note?.trim()) options = [];
+    if (nextStatus === 'blocked' && nextOn === 'human' && input.blockOptions !== undefined) options = cleanOptions(input.blockOptions);
+    if (JSON.stringify(options) !== JSON.stringify(had)) {
+      sets.push('block_options = ?'); vals.push(options.length ? JSON.stringify(options) : null);
+      if (options.length && t.status === 'blocked' && !statusChange && !waitChange) waitChange = 'wait:options';
+    }
     // Accepting a proposal that has no assignee yet takes the proposing agent's suggestion — "accept" means
     // accept it as proposed. An explicit assignee in the same edit (the reviewer's own pick) wins.
     let assignee = input.assignee === undefined ? undefined : (this.canonicalAssignee(input.assignee) ?? null);
@@ -508,7 +520,7 @@ export class TaskStore {
     const by = opts.by ?? 'system';
     const now = Date.now();
     const res = this.db
-      .prepare(`UPDATE tasks SET archived_from = status, status = 'cancelled', blocked_on = NULL,
+      .prepare(`UPDATE tasks SET archived_from = status, status = 'cancelled', blocked_on = NULL, block_options = NULL,
                  archived_at = ?, archived_reason = ?, updated_at = ?, updated_by = ?
                  WHERE id = ? AND status NOT IN ('done','cancelled') AND updated_at < ?`)
       .run(now, reason, now, by, id, opts.staleBefore ?? now + 1);
@@ -529,7 +541,7 @@ export class TaskStore {
     const cur = this.get(id);
     if (!cur || TERMINAL.has(cur.status) || cur.status === to) return false;
     const res = this.db
-      .prepare(`UPDATE tasks SET status = ?, blocked_on = NULL, updated_at = ?, updated_by = ?
+      .prepare(`UPDATE tasks SET status = ?, blocked_on = NULL, block_options = NULL, updated_at = ?, updated_by = ?
                  WHERE id = ? AND status = ? AND updated_at < ?`)
       .run(to, now, by, id, cur.status, opts.staleBefore ?? now + 1);
     if (!res.changes) return false;
@@ -959,11 +971,17 @@ function toFtsQuery(query?: string): string {
   return [...new Set(tokens)].map((t) => `"${t}"`).join(' OR ');
 }
 
+/** Offered answers as stored: trimmed, blanks and repeats dropped, at most 8 (the `ask` tool's limit). */
+function cleanOptions(options: string[]): string[] {
+  return [...new Set(options.map((o) => String(o).replace(/\s+/g, ' ').trim()).filter(Boolean))].slice(0, 8);
+}
+
 function toTask(r: TaskRow): Task {
   return {
     id: r.id, tenant: r.tenant, title: r.title, body: r.body, status: r.status as TaskStatus,
     blockedOn: (TASK_BLOCKED_ON as readonly string[]).includes(r.blocked_on ?? '') ? (r.blocked_on as Task['blockedOn']) : undefined,
     ...(r.blocked_on === 'scheduled' && r.resume_at ? { resumeAt: r.resume_at, ...(r.resume_ref ? { resumeRef: r.resume_ref } : {}) } : {}),
+    ...(r.blocked_on === 'human' && r.block_options ? { blockOptions: JSON.parse(r.block_options) as string[] } : {}),
     priority: r.priority, labels: JSON.parse(r.labels) as string[], assignee: r.assignee ?? undefined,
     suggestedAssignee: r.suggested_assignee ?? undefined,
     owner: r.owner ?? undefined, parentId: r.parent_id ?? undefined,

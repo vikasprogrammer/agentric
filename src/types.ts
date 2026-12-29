@@ -888,6 +888,8 @@ export interface Task {
    *  one-shot automation id. Both clear when the task leaves the scheduled wait. */
   resumeAt?: number;
   resumeRef?: string;
+  /** With `blockedOn: 'human'` only: the answers the agent offered, one button each. Clears with the block. */
+  blockOptions?: string[];
   priority: number; // 0 urgent … 3 low
   labels: string[];
   assignee?: string; // member id | 'agent:<id>'
@@ -1137,6 +1139,8 @@ export interface TaskUpdateInput {
   blockedOn?: TaskBlockedOn | null; // with status:'blocked' — what it waits on; null clears it
   /** With blockedOn:'scheduled' — the run due to finish it (validated by the caller, see server.ts). */
   resume?: { at: number; ref: string };
+  /** With blockedOn:'human' — one-click answers to the question in `note`; [] clears them. */
+  blockOptions?: string[];
   note?: string; // free-text comment → appended as a task_event
   by: string; // author (member id | 'agent:<id>')
 }

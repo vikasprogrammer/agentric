@@ -882,6 +882,21 @@ export function resolveOptionReply(reply: string, options: string[] | undefined)
   return options.find((o) => stripOrdinal(o).toLowerCase() === norm);
 }
 
+/** The last whole paragraphs of a message that fit in `max` characters. From the END, because that is where
+ *  an agent puts its question; a long last paragraph keeps its own ending. */
+export function closingWords(text: string, max = 400): string {
+  const body = text.trim();
+  if (body.length <= max) return body;
+  const paras = body.split(/\n\s*\n/);
+  let out = '';
+  while (paras.length) {
+    const next = paras.pop()!.trim();
+    if (out && out.length + next.length + 2 > max) break;
+    out = out ? `${next}\n\n${out}` : next;
+  }
+  return out.length <= max ? out : '… ' + out.slice(-max).replace(/^\S*\s+/, '');
+}
+
 export interface QuestionNotice {
   /** The pending question's id — the notifier binds it to the DM(s) it sends so a reply can answer it. */
   questionId: string;
@@ -8149,6 +8164,8 @@ export class TerminalManager {
    * tenant-registry wiring (the `os.tasks` notifier) can call it.
    */
   postTaskCard(input: { taskId: string; agent: string; title: string; body: string; audience: Audience; event: string; reason?: string; options?: string[] }): void {
+    // One open "blocked" card per task: a re-ask replaces the old one, whose buttons answer an old question.
+    if (input.event === 'blocked') this.closeBlockedCards(input.taskId);
     this.addMessage({
       type: 'task', sessionId: `task:${input.taskId}`, agent: input.agent, title: input.title,
       body: input.body, status: 'open',
@@ -8197,8 +8214,12 @@ export class TerminalManager {
 
   /** The ask behind a task, via its last run — the task-level entry point to {@link latestAskFor}. */
   taskAsk(taskId: string): { prompt: string; options?: string[] } | undefined {
-    const sid = this.os.tasks.get(taskId)?.lastSessionId;
-    return sid ? this.latestAskFor(sid) : undefined;
+    const t = this.os.tasks.get(taskId);
+    // Choices given on the block itself (`task_update({ options })`) are the newest ask: their question is the
+    // note filed with them, and an earlier `ask` in the same run must not put its own text above them.
+    const prompt = t?.blockOptions?.length ? this.os.tasks.lastComment(taskId, { agentOnly: true }) : undefined;
+    if (t?.blockOptions?.length && prompt) return { prompt, options: t.blockOptions };
+    return t?.lastSessionId ? this.latestAskFor(t.lastSessionId) : undefined;
   }
 
   /**
@@ -8261,6 +8282,10 @@ export class TerminalManager {
     const t = this.os.tasks.get(taskId);
     // A task now waiting on its own scheduled run is no longer a block anyone should act on.
     if (t?.status === 'blocked' && t.blockedOn !== 'scheduled') return;
+    this.closeBlockedCards(taskId);
+  }
+
+  private closeBlockedCards(taskId: string): void {
     // Only the BLOCKED cards — a task's "assigned to you" / "done" cards share the `task:<id>` sentinel.
     this.db
       .prepare(`UPDATE messages SET status = 'approved' WHERE type = 'task' AND status = 'open' AND session_id = ? AND args LIKE '%"event":"blocked"%'`)
@@ -9648,10 +9673,24 @@ export class TerminalManager {
     // A run that already reported is finished, not waiting: its idle prompt would undo the "Finished" card.
     if (kind === 'idle_prompt' && this.db.prepare("SELECT 1 FROM term_sessions WHERE id = ? AND status = 'done'").get(sessionId)) return;
     const fallback = kind === 'permission_prompt' ? 'Claude needs permission to continue.' : 'Claude is waiting for your input.';
-    const body = (message || '').trim() || fallback;
+    // Claude Code's own text for an idle wait says only THAT it waits. What it waits for is the last thing
+    // the agent said. A permission prompt's text names the tool, so that one stays as it is.
+    const said = kind === 'permission_prompt' ? '' : this.lastSaid(sessionId);
+    const body = said || (message || '').trim() || fallback;
     this.addMessage({ type: 'notification', sessionId, agent, title: `${WAITING_TITLE}${agent}`, body, status: 'open', audienceKind: 'sessionOwner', audienceId: sessionId });
     this.audit(sessionId, agent, 'session.notified', { kind, message });
     this.fireSessionEvent(sessionId, agent, 'waiting', `${WAITING_TITLE}${agent}`, body);
+  }
+
+  /** The end of the agent's last message, when that message is the newest thing said in the conversation.
+   *  '' when a person spoke last (an interrupted turn) or there is no transcript (other runtimes). Reads only
+   *  the file's tail: this runs on the event loop and a long transcript is tens of MB. */
+  private lastSaid(sessionId: string): string {
+    const claudeId = this.db.prepare('SELECT claude_session_id AS id FROM term_sessions WHERE id = ?').get<{ id: string | null }>(sessionId)?.id;
+    const file = claudeId ? findTranscript(claudeId) : undefined;
+    if (!file) return '';
+    const last = readConversationBounded(file, 256 * 1024, 0).turns.filter((t) => t.kind !== 'activity').pop();
+    return last?.kind === 'assistant' ? closingWords(last.text) : '';
   }
 
   /** Drop any open 'waiting' notification for a session — once it reports/ends, the bell is stale. */

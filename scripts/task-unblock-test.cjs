@@ -185,6 +185,41 @@ const cards = (taskId) => aos.db.prepare("SELECT id, title, status, args FROM me
   assert(aos.tasks.lastComment(t7.id) === 'merged, carry on', 'the plain last comment is the newest one, whoever wrote it');
   assert(aos.tasks.lastComment(t7.id, { agentOnly: true }) === 'Fix is in PR #12, needs review and merge.', 'agentOnly skips the human reply and keeps the block reason');
 
+  console.log('\n\x1b[1mE. answers offered on the block itself\x1b[0m');
+  // `task_update({ status:'blocked', blockedOn:'human', note, options })`: the note is the question, the options
+  // its buttons. Before this an agent could only write 'reply "merge 1760"' and leave the person to type it.
+  const send = async (id) => { dms = []; await notifyTaskEvent(aos, tm, slack, discord, 'https://console.example.com', notice(aos.tasks.get(id))); };
+  const openCards = (id) => cards(id).filter((c) => c.status === 'open' && JSON.parse(c.args).event === 'blocked');
+  const ask = (id, note, blockOptions) => aos.tasks.update(id, { status: 'blocked', blockedOn: 'human', note, blockOptions, by: 'agent:engineer' });
+  const t8 = mkTask({ title: 'release PR 42' });
+  tm.askQuestion(mkSession(t8.id), 'engineer', 'An earlier question', undefined, ['Old A', 'Old B']);
+  ask(t8.id, 'Merge #42? I recommend: merge.', ['Merge #42', ' Hold #42 ', '', 'Hold #42']);
+  await send(t8.id);
+  const c8 = JSON.parse(openCards(t8.id)[0].args);
+  assert(JSON.stringify(c8.options) === '["Merge #42","Hold #42"]', 'the card carries the offered answers, cleaned', JSON.stringify(c8.options));
+  assert(/^Merge #42\?/.test(c8.reason), 'above them is the note, not an older question from the same run', c8.reason);
+  assert(/Merge #42/.test(dms[0]?.text ?? '') && /just the number/.test(dms[0]?.text ?? ''), 'the DM lists them numbered');
+
+  let fired = [];
+  aos.tasks.setNotifier((x) => fired.push(x));
+  aos.tasks.update(t8.id, { note: 'still here', by: owner.id });
+  assert(fired.length === 0 && aos.tasks.get(t8.id).blockOptions.length === 2, 'a plain comment keeps the choices and raises nothing');
+  ask(t8.id, 'CI changed. Merge or redo?', ['Merge anyway', 'Redo']);
+  assert(fired.length === 1, 'new choices on a blocked task are a new ask', 'fired=' + fired.length);
+  await send(t8.id);
+  assert(openCards(t8.id).length === 1 && JSON.parse(openCards(t8.id)[0].args).options[0] === 'Merge anyway', 'and its card replaces the old one', openCards(t8.id).length);
+  ask(t8.id, 'CI changed. Merge or redo?', ['Merge anyway', 'Redo']);
+  assert(fired.length === 1, 'the same choices again do not notify twice', 'fired=' + fired.length);
+
+  const r8 = tm.unblockTaskFromChat('slack', 'U_OWNER', '2', t8.id);
+  assert(r8 && aos.tasks.lastComment(t8.id) === 'Redo', 'a digit in the DM files the full answer', aos.tasks.lastComment(t8.id));
+  assert(!aos.tasks.get(t8.id).blockOptions, 'the choices go when the block ends');
+  ask(t8.id, 'One more?', ['A', 'B']);
+  block(t8.id, 'human', 'Actually, a different open question');
+  assert(!aos.tasks.get(t8.id).blockOptions, 'blocking again with a new note and no choices drops the old ones');
+  aos.tasks.update(t8.id, { status: 'blocked', blockedOn: 'agent', blockOptions: ['A'], note: 'x', by: 'agent:engineer' });
+  assert(!aos.tasks.get(t8.id).blockOptions, 'choices are only kept on a block that waits for a person');
+
   console.log(`\n${fail === 0 ? '\x1b[32m' : '\x1b[31m'}${pass} passed, ${fail} failed\x1b[0m`);
   fs.rmSync(HOME, { recursive: true, force: true });
   process.exit(fail === 0 ? 0 : 1);
