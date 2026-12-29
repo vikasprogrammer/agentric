@@ -255,8 +255,9 @@ export class RuntimeAccountStore {
 
   /** Is the whole pool for a runtime exhausted right now — non-empty, and every enabled account limited?
    *  Returns the earliest reset time so the scheduler knows when to resume. `{ limited:false }` when the pool
-   *  is empty (rotation inert) or at least one account is available. */
-  allLimited(runtime: CodingRuntimeId, now: number = Date.now()): { limited: boolean; until: number | null } {
+   *  is empty (rotation inert) or at least one account is available. `unusable` names accounts the caller knows
+   *  cannot be launched on (signed out): they are neither available nor something to wait for. */
+  allLimited(runtime: CodingRuntimeId, now: number = Date.now(), unusable: string[] = []): { limited: boolean; until: number | null } {
     this.recover(now);
     // Same kind filter as pick(): an account the launcher can't authenticate with is not "an account the
     // scheduler can fall back on". Without this, one unusable-but-available row would mask an exhausted
@@ -264,9 +265,10 @@ export class RuntimeAccountStore {
     const kinds = liveKinds(runtime);
     const inKinds = `kind IN (${kinds.map(() => '?').join(',')})`;
     if (this.enabledCount(runtime) === 0) return { limited: false, until: null };
-    const avail = this.db.prepare(`SELECT COUNT(*) AS n FROM runtime_accounts WHERE runtime = ? AND enabled = 1 AND status = 'available' AND ${inKinds}`).get<{ n: number }>(runtime, ...kinds);
+    const skip = unusable.length ? ` AND name NOT IN (${unusable.map(() => '?').join(',')})` : '';
+    const avail = this.db.prepare(`SELECT COUNT(*) AS n FROM runtime_accounts WHERE runtime = ? AND enabled = 1 AND status = 'available' AND ${inKinds}${skip}`).get<{ n: number }>(runtime, ...kinds, ...unusable);
     if ((avail?.n ?? 0) > 0) return { limited: false, until: null };
-    const soonest = this.db.prepare(`SELECT MIN(limited_until) AS t FROM runtime_accounts WHERE runtime = ? AND enabled = 1 AND status = 'limited' AND ${inKinds}`).get<{ t: number | null }>(runtime, ...kinds);
+    const soonest = this.db.prepare(`SELECT MIN(limited_until) AS t FROM runtime_accounts WHERE runtime = ? AND enabled = 1 AND status = 'limited' AND ${inKinds}${skip}`).get<{ t: number | null }>(runtime, ...kinds, ...unusable);
     return { limited: true, until: soonest?.t ?? null };
   }
 }

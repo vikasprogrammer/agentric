@@ -541,6 +541,8 @@ export interface StoreInput {
   metadata?: Record<string, unknown>;
   /** Visibility; defaults to 'agent' (private). 'tenant' shares it workspace-wide. */
   scope?: MemoryScope;
+  /** When it was learned (epoch ms); defaults to now. Set when a write held back by an outage is sent late. */
+  ts?: number;
 }
 
 export interface RecallQuery {
@@ -611,6 +613,8 @@ export interface MemoryProvider {
    * what it did. Backends that consolidate server-side (automem) may no-op. Safe to call repeatedly.
    */
   maintain?(opts: MemoryMaintenance): Promise<MemoryMaintenanceResult>;
+  /** Optional: send the writes an outage held back. Only the mirrored (external-backend) provider has any. */
+  flushPending?(limit?: number): Promise<{ sent: number; rejected: number; remaining: number }>;
 }
 
 /** What one maintenance pass changed. */

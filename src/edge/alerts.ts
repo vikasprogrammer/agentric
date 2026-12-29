@@ -103,6 +103,12 @@ export function detectAlerts(os: AgentOS, now = Date.now()): InsightAlert[] {
   const degraded = summarizerDegraded(os, now);
   if (degraded) out.push(degraded);
 
+  const memory = memoryStoreDown(os, now);
+  if (memory) out.push(memory);
+
+  const judge = driftJudgeDown(os, now);
+  if (judge) out.push(judge);
+
   // Approvals piling up on a human.
   const oldestH = ins.friction.oldestPendingAgeMs ? Math.round(ins.friction.oldestPendingAgeMs / 3_600_000) : 0;
   if (ins.friction.pendingApprovals >= 3 && oldestH >= 4) {
@@ -308,6 +314,67 @@ function summarizerDegraded(os: AgentOS, now: number): InsightAlert | null {
       `anywhere else.`,
     route: 'audit',
     detail: 'session.summarized',
+  };
+}
+
+/** How long writes must have been held back before it is an outage and not a restart. */
+const OUTBOX_STALE_MS = 30 * 60_000;
+
+/**
+ * The external memory store is not taking writes. Live northwind, 2026-12-23 to 12-29: the container runtime
+ * behind it stopped, every run's episode failed to save for six days, and nobody was told. Present-tense: the
+ * queue drains itself when the store recovers, and an empty queue is no alert.
+ */
+function memoryStoreDown(os: AgentOS, now: number): InsightAlert | null {
+  const backend = os.settings.memoryConfig()?.backend ?? 'sqlite';
+  if (backend === 'sqlite') return null;
+  const q = os.db.prepare('SELECT COUNT(*) AS n, MIN(o.queued_at) AS since FROM memory_outbox o JOIN memories m ON m.id = o.id').get<{ n: number; since: number | null }>();
+  if (!q?.n || !q.since || now - q.since < OUTBOX_STALE_MS) return null;
+  const err = os.db.prepare('SELECT last_error AS e FROM memory_outbox ORDER BY queued_at LIMIT 1').get<{ e: string | null }>()?.e;
+  const mins = Math.round((now - q.since) / 60_000);
+  const age = mins < 120 ? `${mins} minutes` : `${Math.round(mins / 60)} hours`;
+  return {
+    key: 'memory-store-down',
+    severity: 'high',
+    title: `The memory store has been down for ${age}`,
+    body:
+      `Agentric cannot save to the ${backend} memory store${err ? ` (${err})` : ''}. ${q.n} ${q.n === 1 ? 'memory is' : 'memories are'} kept ` +
+      `on this box and will be sent when it is back. Until then agents recall by keyword only.\n\n` +
+      `Check that the store is running, then use Test in Settings → Memory.`,
+    route: 'settings',
+    detail: 'memory',
+  };
+}
+
+const JUDGE_WINDOW_MS = 24 * 3_600_000;
+const JUDGE_MIN_ATTEMPTS = 8;
+const JUDGE_FAIL_RATE = 0.8;
+
+/**
+ * The drift check (is a run still on its task?) is failing nearly every time. It fails silently by design, so
+ * live northwind had none from 2026-12-05 to 12-14, 420 failed calls, with nobody aware. A day's window and the
+ * latest attempt having failed keep it about now.
+ */
+function driftJudgeDown(os: AgentOS, now: number): InsightAlert | null {
+  if (os.settings.driftMode() === 'off') return null;
+  const rows = os.db
+    .prepare("SELECT type, data FROM audit_events WHERE type IN ('drift.judged', 'drift.judge_failed') AND ts >= ? ORDER BY ts DESC")
+    .all<{ type: string; data: string }>(now - JUDGE_WINDOW_MS);
+  const failed = rows.filter((r) => r.type === 'drift.judge_failed');
+  if (rows.length < JUDGE_MIN_ATTEMPTS || rows[0]!.type !== 'drift.judge_failed' || failed.length / rows.length < JUDGE_FAIL_RATE) return null;
+  let via = '', reason = '';
+  try { ({ via = '', reason = '' } = JSON.parse(failed[0]!.data) as { via?: string; reason?: string }); } catch { /* shape drift must not cost us the alert */ }
+  return {
+    key: 'drift-judge-down',
+    severity: 'medium',
+    title: 'Agents are not being checked for drifting off task',
+    body:
+      `${failed.length} of the last ${rows.length} checks failed in 24 hours${reason ? ` (${reason})` : ''}. ` +
+      (via === 'api'
+        ? 'They run on the model set in Settings → AI model. Check that its key works and has credit.'
+        : 'They run on the Claude accounts in Settings → Runtime. Check that one is signed in and under its limit.'),
+    route: 'audit',
+    detail: 'drift.judge_failed',
   };
 }
 

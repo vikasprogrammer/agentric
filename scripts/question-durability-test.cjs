@@ -10,7 +10,8 @@
  * So a question carrying a `default` or a `deadline` now survives the session end, the deadline resolves
  * it to that default (deterministically, off the scheduler tick), and the answer — human's or defaulted —
  * is delivered to the agent through the wake queue rather than into nothing. Also pinned: the bounds on
- * the deadline, multi-pick validation, and that a PLAIN question still dies with its run (unchanged).
+ * the deadline, multi-pick validation, and what happens to a PLAIN question: an unattended run's is carried for
+ * 72 h (the agent is told it is not lost), one a person stopped or an interactive run asked still dies.
  *
  * Isolated home; no ttyd.
  */
@@ -60,12 +61,41 @@ const HOUR = 3_600_000;
   const delivered = [];
   tm.setQuestionDeliverer((n) => delivered.push(n));
 
-  console.log('\n\x1b[1m1) A plain question still dies with its run\x1b[0m');
+  console.log('\n\x1b[1m1) A plain question outlives an UNATTENDED run, for 72 h\x1b[0m');
   const s1 = mkSession();
   const plain = await ask(s1, { question: 'What now?' });
   assert(!!plain.id, 'it posts', plain);
   tm.stopSession(s1, 'system');
-  assert(qrow(plain.id).status === 'cancelled', 'cancelled when the session ends — unchanged behaviour', qrow(plain.id));
+  const carried1 = qrow(plain.id);
+  assert(carried1.status === 'pending' && Math.abs(carried1.expires_at - (Date.now() + 72 * HOUR)) < 5000, 'still pending, with a 72 h limit', carried1);
+  delivered.length = 0;
+  tm.answerQuestion(plain.id, 'Go', owner.id);
+  assert(delivered.length === 1 && delivered[0].answer === 'Go', 'a late answer reaches the agent', delivered);
+  const s1b = mkSession();
+  const stopped = await ask(s1b, { question: 'Stopped by a person?' });
+  tm.stopSession(s1b, owner.email);
+  assert(qrow(stopped.id).status === 'cancelled', 'a PERSON stopping the run still cancels it', qrow(stopped.id));
+  const s1c = mkSession();
+  aos.db.prepare('UPDATE term_sessions SET headless = 0 WHERE id = ?').run(s1c);
+  const attended = await ask(s1c, { question: 'Interactive?' });
+  tm.stopSession(s1c, 'system');
+  assert(qrow(attended.id).status === 'cancelled', 'so does the end of an interactive run', qrow(attended.id));
+
+  console.log('\n\x1b[1m1b) Closing the task settles what its ended runs asked\x1b[0m');
+  {
+    const t = aos.tasks.create({ tenant: aos.tenant, title: 'Ship PR 12', assignee: `agent:${agent}`, createdBy: owner.id, owner: owner.id });
+    const task = t.task ?? t;
+    const old = mkSession(), cur = mkSession();
+    for (const id of [old, cur]) aos.db.prepare('UPDATE term_sessions SET spawned_by = ? WHERE id = ?').run(`task:${task.id}`, id);
+    const q1 = await ask(old, { question: 'Merge PR 12?' });
+    const q2 = await ask(old, { question: 'Post it?', default: 'No' });
+    tm.stopSession(old, 'system');
+    const q3 = await ask(cur, { question: 'Do PR 13 next?' });
+    aos.tasks.update(task.id, { status: 'done', by: `agent:${agent}` });
+    assert(qrow(q1.id).status === 'cancelled', 'the ended run\'s question leaves the Inbox', qrow(q1.id));
+    assert(qrow(q2.id).status === 'pending', 'one with a default keeps its deadline', qrow(q2.id));
+    assert(qrow(q3.id).status === 'pending', 'one from a run still going stays', qrow(q3.id));
+  }
 
   console.log('\n\x1b[1m2) A question with a default OUTLIVES its run\x1b[0m');
   const s2 = mkSession();

@@ -91,6 +91,38 @@ export class SqliteMemoryProvider implements MemoryProvider {
       );
   }
 
+  // ── outbox: writes an external backend could not take (see MirroredMemoryProvider) ──────────────
+  /** Keep a record locally and queue it for the backend. */
+  storePending(rec: MemoryRecord, error: string): MemoryRecord {
+    this.insertRecord(rec);
+    this.db.prepare('INSERT OR REPLACE INTO memory_outbox (id, queued_at, last_error) VALUES (?, ?, ?)').run(rec.id, Date.now(), error.slice(0, 300));
+    return rec;
+  }
+
+  pendingRecords(limit: number): MemoryRecord[] {
+    return this.db.prepare('SELECT m.* FROM memory_outbox o JOIN memories m ON m.id = o.id ORDER BY o.queued_at, o.rowid LIMIT ?').all<MemoryRow>(limit).map(toRecord);
+  }
+
+  pendingCount(): number {
+    return Number(this.db.prepare('SELECT COUNT(*) AS n FROM memory_outbox o JOIN memories m ON m.id = o.id').get<{ n: number }>()?.n ?? 0);
+  }
+
+  isPending(id: string): boolean {
+    return !!this.db.prepare('SELECT 1 AS x FROM memory_outbox WHERE id = ?').get(id);
+  }
+
+  notePendingError(id: string, error: string): void {
+    this.db.prepare('UPDATE memory_outbox SET last_error = ? WHERE id = ?').run(error.slice(0, 300), id);
+  }
+
+  /** Take a record off the queue. With `newId` the local row takes the backend's id, so later edits line up.
+   *  False when the local row is already gone. */
+  settlePending(id: string, newId: string | null): boolean {
+    this.db.prepare('DELETE FROM memory_outbox WHERE id = ?').run(id);
+    if (newId === null) return true;
+    return this.db.prepare('UPDATE memories SET id = ? WHERE id = ?').run(newId, id).changes > 0;
+  }
+
   /** Drop a mirrored record by (tenant, id) — the delete counterpart of `insertRecord`. */
   removeRecord(tenant: string, id: string): void {
     this.db.prepare('DELETE FROM memories WHERE tenant = ? AND id = ?').run(tenant, id);

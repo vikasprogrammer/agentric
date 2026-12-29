@@ -31,6 +31,7 @@ import * as path from 'node:path';
 import { ApprovalLevel, EnrichPattern, Role, canApprove } from '../types';
 import { computeHostFacts, type HostGrant } from './host-match';
 import { screenInjection } from './semantic-guard';
+import { shellEffectText } from './effect-text';
 import type { ScriptBody } from './script-bodies';
 
 // A force push that can clobber someone else's commits. `--force-with-lease` / `--force-if-includes`
@@ -282,25 +283,44 @@ export function sanitizeForIntent(command: string, opts: { keepDataLines?: boole
   // live replay, segment scope made 121 of 15.5k instapods commands newly risky, nearly all a quoted
   // `--workflow "Deploy to Production"` beside a grep, and risky only asks, it never refuses.
   const QUOTED = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g;
-  s = s
-    .split('\n')
-    .map((line) => {
-      if (!DATA_CMD.test(line) || EXEC_STR.test(line)) return line;
-      if (opts.dataScope !== 'segment') return line.replace(QUOTED, '""');
-      // Alternating [segment, separator, segment, …], split at unquoted `;` `&` `|`.
-      const parts = line.match(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[;&|]+|[^'";&|]+|['"]/g) ?? [line];
-      const segs: string[] = [''];
-      for (const t of parts) {
-        if (/^[;&|]+$/.test(t)) segs.push(t, '');
-        else segs[segs.length - 1] += t;
-      }
-      for (let i = 0; i < segs.length; i += 2) {
-        const pipedToInterpreter = segs[i + 1] === '|' && INTERPRETER.test(segs[i + 2] ?? '');
-        if (DATA_CMD.test(segs[i]!) && !pipedToInterpreter) segs[i] = segs[i]!.replace(QUOTED, '""');
-      }
-      return segs.join('');
-    })
-    .join('\n');
+  //
+  // "Runs a data command" is judged with quoted text masked. A quoted string is one argument of the command it
+  // belongs to, so an `echo` INSIDE one says nothing about the rest of the line: `ssh h "rm -rf /data; echo
+  // done"` used to be blanked whole and read as harmless. The remote command line inside those quotes is
+  // blanked by the same rule on its own terms, so `ssh h "grep 'rm -rf' x"` still reads as a search.
+  const TOKENS = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[;&|]+|[^'";&|]+|['"]/g;
+  const intoQuotes = (text: string, depth: number): string =>
+    text.replace(QUOTED, (q) => {
+      const inner = q[0] === '"' ? q.slice(1, -1).replace(/\\(["\\$`])/g, '$1') : q.slice(1, -1);
+      return depth < 3 && DATA_CMD.test(inner) ? `${q[0]}${blankData(inner, depth + 1)}${q[0]}` : q;
+    });
+  // A program's source fed to python/php/… is not shell, so an `echo` in one of ITS strings still blanks it:
+  // `end='rm -rf "$W/tt"; echo END'` there is text being written, not a delete. A `sed` script gets no such
+  // pass: agents use one to write a delete into a file they run on the same line.
+  const sourceLines = new Set<number>();
+  s.split('\n').forEach((line, i, all) => {
+    const open = line.match(/<<-?\s*(['"]?)([A-Za-z_]\w*)\1/);
+    if (!open || sourceLines.has(i) || !/\b(?:python[0-9.]*|perl|php|node|ruby)\b/.test(line.slice(0, open.index))) return;
+    for (let j = i + 1; j < all.length && all[j]!.trim() !== open[2]; j++) sourceLines.add(j);
+  });
+  const blankData = (line: string, depth = 0, source = false): string => {
+    if (!DATA_CMD.test(line) || EXEC_STR.test(line)) return line;
+    if (opts.dataScope !== 'segment' && (source || DATA_CMD.test(line.replace(QUOTED, '""')))) return line.replace(QUOTED, '""');
+    // Alternating [segment, separator, segment, …], split at unquoted `;` `&` `|`.
+    const segs: string[] = [''];
+    for (const t of line.match(TOKENS) ?? [line]) {
+      if (/^[;&|]+$/.test(t)) segs.push(t, '');
+      else segs[segs.length - 1] += t;
+    }
+    for (let i = 0; i < segs.length; i += 2) {
+      const pipedToInterpreter = segs[i + 1] === '|' && INTERPRETER.test(segs[i + 2] ?? '');
+      if (pipedToInterpreter) continue;
+      const judged = source ? segs[i]! : segs[i]!.replace(QUOTED, '""');
+      segs[i] = DATA_CMD.test(judged) ? segs[i]!.replace(QUOTED, '""') : intoQuotes(segs[i]!, depth);
+    }
+    return segs.join('');
+  };
+  s = s.split('\n').map((line, i) => blankData(line, 0, sourceLines.has(i))).join('\n');
   return s;
 }
 
@@ -597,7 +617,7 @@ export function enrichArgs(
     // scratch/tmp/relative delete is routine agent work, not an irreversible world effect. Targets are
     // read from the command WITHOUT the data-line blanking, which would turn `"$x"` into `""`.
     const dangerousRm =
-      hasFileRmRf(classifyText) &&
+      hasFileRmRf(destructiveText) &&
       !rmTargetsAllSafe(isShell ? sanitizeForIntent(command, { keepDataLines: true }) : classifyText, workdir, shellCwd);
     const scriptDestructive = !!scriptText && SCRIPT_DESTRUCTIVE.some((re) => re.test(scriptText));
     destructive = otherDestructive || dangerousRm || scriptDestructive;
@@ -728,9 +748,9 @@ export function enrichArgs(
   // Workspace-defined custom patterns (Settings → Governance): each sets a boolean fact the policy
   // gates on — the extension point for operator-specific dangerous ops without editing this file.
   // Applied to shell + connector calls only (never file.write, whose haystack is file *content*).
-  // For a shell command, match the SANITIZED text (same payload-stripping as the built-in scan) so a
-  // custom `prodBuild`/`serverReboot` rule can't be tripped by a PR body / commit message that merely
-  // MENTIONS the trigger — only by an executed command.
+  // For a shell command, match what it DOES (`shellEffectText`): the sanitized text minus the pieces that
+  // can only read. A PR body, a `grep -i suspend` or a `sed -n` of the script MENTIONS the action; only
+  // running it counts. Scripts the command executes get the same treatment.
   //
   // Script bodies are matched LINE BY LINE, not as one blob. Operator patterns are free-form, and the
   // multi-condition idiom `(?=[\s\S]*A)(?=[\s\S]*B)` is unanchored, so the engine retries it from every
@@ -738,8 +758,9 @@ export function enrichArgs(
   // synchronously inside the gate (measured on globex, 2026-09-29). Per line it's negligible; the cost is
   // that a pattern needing two conditions on DIFFERENT lines of a script won't fire (the command line
   // itself is still matched whole, as before).
-  const patternHaystack = isShell ? `${tool}\n${commandIntent}` : `${tool}\n${haystack}`;
-  const scriptLines = scriptText ? scriptText.split('\n').filter((l) => l.trim()) : [];
+  const effectOf = (text: string): string => shellEffectText(sanitizeForIntent(text, { keepDataLines: true }), (t) => sanitizeForIntent(t, { dataScope: 'segment' }));
+  const patternHaystack = !patterns.length ? '' : isShell ? `${tool}\n${effectOf(command)}` : `${tool}\n${haystack}`;
+  const scriptLines = isShell && patterns.length ? scripts.flatMap((sc) => effectOf(sc.body).split('\n')).filter((l) => l.trim()) : [];
   for (const p of patterns) {
     if (!p || typeof p.pattern !== 'string' || typeof p.fact !== 'string' || !p.fact) continue;
     const scope = p.scope ?? 'any';

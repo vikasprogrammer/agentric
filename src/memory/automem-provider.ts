@@ -55,7 +55,7 @@ export class AutomemMemoryProvider implements MemoryProvider {
     // other agents can recall it without the author filter. (Phase-0 tenant-sharing, now implemented.)
     const tags = [...(input.tags ?? []), ...this.ns(input.agentId, input.tenant)];
     if (scope === 'tenant') tags.push(SHARED_TAG);
-    const ts = Date.now();
+    const ts = input.ts ?? Date.now();
     // Fit the backend's length limit so a long memory is truncated-and-kept, never rejected-and-lost.
     // Store the SAME fitted content on the returned record so the local mirror matches what automem holds.
     const content = fitContent(input.content);

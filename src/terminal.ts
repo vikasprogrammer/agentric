@@ -186,7 +186,7 @@ import { LauncherClient } from './edge/launcher';
 import { parseSecretRef } from './edge/secrets';
 import { materializeSubagents, AGY_SUBAGENT_TOOLS } from './edge/subagents';
 import { GithubIdentity } from './edge/github-identity';
-import { credentialDirHasLogin, credentialReadiness, preflightCredential, readConfigDirToken, configDirCanRefresh, checkClaudeToken } from './edge/runtime-account-check';
+import { credentialDirHasLogin, credentialReadiness, poolExhausted, preflightCredential, readConfigDirToken, configDirCanRefresh, checkClaudeToken } from './edge/runtime-account-check';
 
 /** What a credential pre-flight refuses on — the two states in which a launch is certain to authenticate
  *  as nobody. Mirrors `preflightCredential`'s return so the refusal path has one shape to switch on. */
@@ -5563,11 +5563,11 @@ export class TerminalManager {
   /** Is this runtime's pool exhausted-but-recovering — every enabled account rate-limited, with a reset
    *  time to wait for? Null when rotation is inert (no pool), something is available, or nothing carries a
    *  reset. Shared by the launch pre-flight and the queue's retry so the two agree on what "exhausted" is. */
-  private poolCapacity(runtime: CodingRuntimeId): { until: number; accounts: number } | null {
+  private poolCapacity(runtime: CodingRuntimeId): { until: number; accounts: number; signedOut: string[] } | null {
     try {
-      const all = this.os.runtimeAccounts.allLimited(runtime);
+      const all = poolExhausted(this.os.runtimeAccounts, runtime);
       if (!all.limited || !all.until) return null;
-      return { until: all.until, accounts: this.os.runtimeAccounts.enabledCount(runtime) };
+      return { until: all.until, accounts: this.os.runtimeAccounts.enabledCount(runtime) - all.signedOut.length, signedOut: all.signedOut };
     } catch { return null; }
   }
 
@@ -5688,17 +5688,17 @@ export class TerminalManager {
   private static readonly CAPACITY_QUEUE_MAX_MS = 6 * 60 * 60_000;
 
   /** Park a launch until an account frees up. Always returns false — the caller's launch does not proceed. */
-  private queueForCapacity(o: LaunchSpec, runtime: CodingRuntimeId, pool: { until: number; accounts: number }, blocked: CredentialBlock): boolean {
+  private queueForCapacity(o: LaunchSpec, runtime: CodingRuntimeId, pool: { until: number; accounts: number; signedOut: string[] }, blocked: CredentialBlock): boolean {
     const now = Date.now();
     this.capacityQueue.set(o.id, { spec: o, runtime, queuedAt: now, until: pool.until, blocked });
     this.markQueued(o.id, pool.until);
     this.db.prepare("UPDATE term_sessions SET status = 'queued', busy_since = NULL, updated_at = ? WHERE id = ?").run(now, o.id);
-    this.audit(o.id, o.agent, 'session.launch.queued', { runtime, reason: 'every account is rate-limited', accounts: pool.accounts, until: pool.until, dir: blocked.dir });
+    this.audit(o.id, o.agent, 'session.launch.queued', { runtime, reason: 'every account is rate-limited', accounts: pool.accounts, until: pool.until, dir: blocked.dir, ...(pool.signedOut.length ? { signedOut: pool.signedOut } : {}) });
     const label = CODING_RUNTIMES[runtime].label;
     this.addMessage({
       type: 'notification', sessionId: o.id, agent: o.agent, status: 'open',
       title: `Waiting for capacity — ${o.agent}`,
-      body: `All ${pool.accounts} ${label} ${pool.accounts === 1 ? 'account is' : 'accounts are'} at their rate limit, so this run has not started yet. It starts on its own once the first one resets${TerminalManager.resetPhrase(pool.until, now)}. Nothing has been lost — no turn ran and nothing was billed.`,
+      body: `All ${pool.accounts} ${label} ${pool.accounts === 1 ? 'account is' : 'accounts are'} at their rate limit, so this run has not started yet. It starts on its own once the first one resets${TerminalManager.resetPhrase(pool.until, now)}. Nothing has been lost — no turn ran and nothing was billed.${pool.signedOut.length ? ` ${pool.signedOut.join(', ')} ${pool.signedOut.length === 1 ? 'is' : 'are'} signed out: an admin can sign in again under Settings → Runtime to add capacity.` : ''}`,
       audienceKind: 'sessionOwner', audienceId: o.id,
     });
     return false;
@@ -5819,7 +5819,7 @@ export class TerminalManager {
           // right now. Previously silent, which is how globex spent 14 hours quietly launching onto a box
           // default nobody had checked. The pre-flight refuses the run when that default is dead; this line
           // says WHY rotation had nothing to offer, which is the question an operator asks next.
-          const all = this.os.runtimeAccounts.allLimited(runtime);
+          const all = poolExhausted(this.os.runtimeAccounts, runtime);
           if (all.limited || this.os.runtimeAccounts.enabledCount(runtime) > 0) {
             this.audit(sessionId, agent, 'runtime.account.unusable', { runtime, resident, reason: 'every enabled account is limited or disabled — using the box default', until: all.until });
           }
@@ -9355,6 +9355,20 @@ export class TerminalManager {
     // that the decision is still live after the asker has gone (the sweep resolves it, a late answer is
     // delivered through the wake queue). Cancelling those was the bug — an unattended run dies ~5 minutes
     // after asking, so every slower human answered a card that was already dead.
+    //
+    // An UNATTENDED run's plain question is carried too, for QUESTION_CARRY_MAX_MS, unless a PERSON stopped
+    // the run (the same rule as cancelPendingApprovals). `ask` tells the agent its question "is NOT lost" and
+    // to end the run, and ending the run is what cancelled it: 136 questions in 30 days across three tenants
+    // were dead within 15 minutes of being asked, some about hacked sites, before anyone could answer.
+    const headless = this.db.prepare('SELECT headless FROM term_sessions WHERE id = ?').get<{ headless: number | null }>(sessionId)?.headless === 1;
+    if (headless && !by.includes('@')) {
+      const until = Date.now() + QUESTION_CARRY_MAX_MS;
+      for (const q of all) {
+        if (q.expires_at !== null || q.default_answer !== null) continue;
+        this.db.prepare('UPDATE questions SET expires_at = ? WHERE id = ?').run(until, q.id);
+        q.expires_at = until;
+      }
+    }
     const carried = all.filter((q) => q.expires_at !== null || q.default_answer !== null);
     const pending = all.filter((q) => q.expires_at === null && q.default_answer === null);
     for (const q of carried) this.audit(sessionId, by, 'question.carried', { questionId: q.id, expiresAt: q.expires_at ?? null, hasDefault: q.default_answer !== null });
@@ -9417,6 +9431,25 @@ export class TerminalManager {
       }
     }
     return pending.length;
+  }
+
+  /**
+   * A task that is finished no longer needs the answers its ENDED runs were waiting for: a carried "may I merge
+   * PR #12?" must not sit in the Inbox for days after the PR shipped. Left alone: a question from a run still
+   * going (it may be asking about what comes next), and one with a default (its author chose what silence means).
+   */
+  settleQuestionsForClosedTask(taskId: string, by: string): number {
+    const rows = this.db
+      .prepare(`SELECT q.id, q.run_id FROM questions q JOIN term_sessions s ON s.id = q.run_id
+                 WHERE q.status = 'pending' AND q.default_answer IS NULL AND s.status NOT IN ('running', 'queued', 'paused')
+                   AND (s.spawned_by = ? OR s.id = (SELECT last_session_id FROM tasks WHERE id = ?))`)
+      .all<{ id: string; run_id: string }>(`task:${taskId}`, taskId);
+    for (const q of rows) {
+      this.db.prepare("UPDATE questions SET status = 'cancelled', answered_by = ?, answered_at = ? WHERE id = ?").run(by, Date.now(), q.id);
+      this.audit(q.run_id, by, 'question.cancelled', { questionId: q.id, reason: 'task closed', task: taskId });
+      try { this.db.prepare("UPDATE messages SET status = 'cancelled' WHERE question_id = ? AND status IN ('pending','open')").run(q.id); } catch { /* advisory */ }
+    }
+    return rows.length;
   }
 
   /** Copy a dying question onto the task its run left blocked on a human, once (guarded on the text
@@ -11674,7 +11707,7 @@ export class TerminalManager {
       // static `token` carries no refresh token into the process, so it would hit /login mid-conversation.
       const acct = this.pickUsableAccount(runtime, { kinds: ['oauth', 'apikey'], exclude: row.runtime_account ? [row.runtime_account] : [] }, sessionId, agent);
       if (!acct) {
-        const all = this.os.runtimeAccounts.allLimited(runtime);
+        const all = poolExhausted(this.os.runtimeAccounts, runtime);
         return { note: all.limited ? 'every other account is at its limit — reloaded on the current one' : 'no other account available — reloaded on the current one' };
       }
       const resolved = this.credentialEnvFor(acct, runtime, sessionId, agent);
@@ -12608,6 +12641,8 @@ function audienceIdOf(a: Audience): string | undefined {
 /** The sentence a proposer is told when its new edit withdrew older pending cards for the same target. */
 /** How long a carried approval waits for a human before it expires. */
 export const APPROVAL_CARRY_MAX_MS = 72 * 60 * 60 * 1000;
+/** The same, for an unattended run's question that names no deadline of its own. */
+export const QUESTION_CARRY_MAX_MS = 72 * 60 * 60 * 1000;
 /** How long an approved carried action stays grantable (one use) after the decision. */
 export const APPROVAL_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 /** A gate status poll this recent means a live run is waiting on the approval itself. */

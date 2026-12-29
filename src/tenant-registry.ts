@@ -717,6 +717,7 @@ export function wireTaskNotices(
     if (notice.kind === 'status' && notice.detail?.startsWith('blocked→') && !notice.by.startsWith('agent:')) {
       tm.resolveTaskQuestions(notice.task.id, notice.by, notice.note);
     }
+    if (notice.kind === 'status' && (notice.task.status === 'done' || notice.task.status === 'cancelled')) tm.settleQuestionsForClosedTask(notice.task.id, notice.by);
     // Async poke-back: a delegate that closed a `poke_on_done` hand-off wakes the CALLER agent with the
     // outcome, so a fire-and-forget delegation never has to poll.
     maybePokeCaller(autos, os, notice);

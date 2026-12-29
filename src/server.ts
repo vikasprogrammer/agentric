@@ -491,6 +491,10 @@ export function startServer(port = Number(process.env.PORT) || 3010): http.Serve
     // The inverse of the reaper: runs parked because every runtime account was rate-limited, launched as
     // soon as one resets. Same 60s cadence, because a limit reset is only ever known to the minute.
     try { requestMetrics.phase('reaper:capacityQueue', () => rt.tm.retryCapacityQueue()); } catch { /* a parked launch must never crash the sweep */ }
+    // Memories held back while an external memory store was down, sent as soon as it answers again.
+    void rt.os.memory.flushPending?.().then((r) => {
+      if (r.sent || r.rejected) rt.os.audit.append({ ts: Date.now(), runId: '-', tenant: rt.os.tenant, principal: 'system', type: 'memory.outbox.flushed', data: r });
+    }).catch(() => { /* retried on the next sweep */ });
    });
   }, 60_000);
   reaper.unref?.();

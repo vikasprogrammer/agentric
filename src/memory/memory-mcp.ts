@@ -2335,9 +2335,10 @@ async function ask(args: Record<string, unknown>): Promise<string> {
   if (UNATTENDED) {
     return withTail(`Nobody answered in the ${UNATTENDED_ASK_WAIT_S}s window on this unattended run (automation/cron/task). ` +
       `Your question is recorded in ${who === 'the operator' ? "the operator's" : `${who}'s`} Inbox and they have been ` +
-      'notified, so it is NOT lost. Do NOT proceed with any risky or irreversible action on a guess. Wrap up ' +
-      'now: call `report` to summarise what you did and note that you are blocked on this question, then end the ' +
-      'run. They will follow up (e.g. by answering and re-running you). Question id: ' + id + ' — to replace it with a corrected version later, ask with `supersedes: "' + id + '"`.');
+      'notified, so it is NOT lost: it stays open for 72 hours after this run ends, and an answer resumes this ' +
+      'conversation. Do NOT proceed with any risky or irreversible action on a guess, and do NOT re-ask it next run. ' +
+      'Wrap up now: call `report` to summarise what you did and note that you are blocked on this question, then end ' +
+      'the run. Question id: ' + id + ' — to replace it with a corrected version later, ask with `supersedes: "' + id + '"`.');
   }
   return withTail(`No answer yet (timed out waiting on ${who}; question ${id}). Proceed using your best judgement, or ask again — if the new question replaces this one, pass \`supersedes: "${id}"\`.`);
 }

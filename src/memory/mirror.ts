@@ -15,6 +15,13 @@
  * agents still recall from the upgraded store. When the backend already IS SQLite the provider *is*
  * the local table, so the factory skips the wrapper entirely (no double-writes).
  *
+ * **When the backend is down, nothing is lost.** A write the backend could not take is kept in the local
+ * table and queued in `memory_outbox`; `flushPending()` sends it once the backend answers again, and recall
+ * falls back to the local table meanwhile. Before this a store went to the backend FIRST and to the mirror only
+ * on success, so an outage lost the memory from both: live northwind, 2026-12-23 to 12-29, a stopped container
+ * runtime cost 500+ episodes and lessons, and nothing said so. A write the backend REJECTED (a 4xx) is not an
+ * outage: retrying cannot help, so it still throws.
+ *
  * The mirror is best-effort: a mirror failure never fails the underlying store/recall. Ids and
  * timestamps are preserved (we mirror the record the backend RETURNS, not the input), so revise/forget
  * stay aligned by id. Maintenance prunes the local mirror with the same policy the backend self-applies.
@@ -23,13 +30,31 @@ import {
   DeleteInput, MemoryMaintenance, MemoryMaintenanceResult, MemoryProvider, MemoryRecord,
   RecallQuery, StoreInput, UpdateInput,
 } from '../types';
+import { newId } from '../id';
 import { SqliteMemoryProvider } from './sqlite-provider';
 
+/** Did the backend refuse this write for what it says (so a retry cannot help), rather than fail to take it?
+ *  401/403 (a stale token), 408 and 429 pass once someone or something recovers, so they count as an outage. */
+function isRejection(e: unknown): boolean {
+  const code = Number(/→ (\d{3})\b/.exec(e instanceof Error ? e.message : String(e))?.[1]);
+  return code >= 400 && code < 500 && ![401, 403, 408, 429].includes(code);
+}
+
 export class MirroredMemoryProvider implements MemoryProvider {
+  private flushing = false;
   constructor(private readonly backend: MemoryProvider, private readonly mirror: SqliteMemoryProvider) {}
 
   async store(input: StoreInput): Promise<MemoryRecord> {
-    const rec = await this.backend.store(input);
+    let rec: MemoryRecord;
+    try {
+      rec = await this.backend.store(input);
+    } catch (e) {
+      if (isRejection(e)) throw e;
+      return this.mirror.storePending(
+        { ...input, id: newId('memory'), tags: input.tags ?? [], ts: Date.now(), scope: input.scope ?? 'agent' },
+        e instanceof Error ? e.message : String(e),
+      );
+    }
     try { this.mirror.insertRecord(rec); } catch { /* mirror is best-effort */ }
     return rec;
   }
@@ -44,7 +69,9 @@ export class MirroredMemoryProvider implements MemoryProvider {
    * delete memories recalled hundreds of times in the backend. Best-effort: never fail a recall.
    */
   async recall(q: RecallQuery): Promise<MemoryRecord[]> {
-    const out = await this.backend.recall(q);
+    let out: MemoryRecord[];
+    try { out = await this.backend.recall(q); }
+    catch { return this.mirror.recall(q); } // backend down: keyword recall over the local copy beats none
     if (q.query && out.length) {
       try { this.mirror.reinforce(out.map((r) => r.id)); } catch { /* mirror is best-effort */ }
     }
@@ -89,13 +116,51 @@ export class MirroredMemoryProvider implements MemoryProvider {
     }
   }
 
+  /**
+   * Send what an outage held back, oldest first. Stops at the first failure that is not a rejection: the
+   * backend is still down, and one attempt per pass is enough to find that out. A row the backend rejects is
+   * dropped from the queue but stays in the local table. Safe to call on a timer; overlapping calls no-op.
+   */
+  async flushPending(limit = 100): Promise<{ sent: number; rejected: number; remaining: number }> {
+    if (this.flushing) return { sent: 0, rejected: 0, remaining: this.mirror.pendingCount() };
+    this.flushing = true;
+    let sent = 0, rejected = 0;
+    try {
+      for (const rec of this.mirror.pendingRecords(limit)) {
+        try {
+          const stored = await this.backend.store({
+            tenant: rec.tenant, agentId: rec.agentId, content: rec.content, tags: rec.tags, type: rec.type,
+            importance: rec.importance, metadata: rec.metadata, scope: rec.scope, ts: rec.ts,
+          });
+          // Deleted locally while it was in flight: the delete wins, on both sides.
+          if (!this.mirror.settlePending(rec.id, stored.id)) {
+            await this.backend.delete({ tenant: rec.tenant, agentId: rec.agentId, id: stored.id, admin: true });
+            continue;
+          }
+          sent++;
+        } catch (e) {
+          if (!isRejection(e)) { this.mirror.notePendingError(rec.id, e instanceof Error ? e.message : String(e)); break; }
+          this.mirror.settlePending(rec.id, null);
+          rejected++;
+        }
+      }
+    } finally { this.flushing = false; }
+    return { sent, rejected, remaining: this.mirror.pendingCount() };
+  }
+
   async update(input: UpdateInput): Promise<MemoryRecord | null> {
+    if (this.mirror.isPending(input.id)) return this.mirror.update(input); // the backend has never seen it
     const rec = await this.backend.update(input);
     if (rec) { try { this.mirror.insertRecord(rec); } catch { /* best-effort */ } }
     return rec;
   }
 
   async delete(input: DeleteInput): Promise<boolean> {
+    if (this.mirror.isPending(input.id)) {
+      const gone = await this.mirror.delete(input);
+      if (gone) this.mirror.settlePending(input.id, null);
+      return gone;
+    }
     const ok = await this.backend.delete(input);
     if (ok) { try { this.mirror.removeRecord(input.tenant, input.id); } catch { /* best-effort */ } }
     return ok;

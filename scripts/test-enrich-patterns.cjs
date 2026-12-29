@@ -14,7 +14,7 @@ const conn = (tool, input = {}) => ({ tool, input });
 const patterns = [
   { pattern: '\\breboot\\b|systemctl\\s+reboot|shutdown\\s+-r', fact: 'serverReboot', scope: 'shell' },
   { pattern: 'v-globex-suspend-user|hestia.*suspend', fact: 'userSuspend', scope: 'shell' },
-  { pattern: '(vite build|npm run build)[\\s\\S]*(app-atomic|159\\.65\\.64\\.73)', fact: 'prodBuild', scope: 'shell' },
+  { pattern: '(app-atomic|198\\.51\\.100\\.23)[\\s\\S]*(vite build|npm run build)', fact: 'prodBuild', scope: 'shell' },
   { pattern: 'stripe-refund|STRIPE_REFUND', fact: 'stripeRefund', scope: 'any' },
   { pattern: 'freescout-manager\\.php reply|freescout[\\s\\S]*\\breply\\b', fact: 'freescoutSend', scope: 'shell' },
 ];
@@ -33,6 +33,37 @@ const cases = [
   ['shell-scoped pattern ignores connector calls', 'connector.call', conn('mcp__x__reboot_thing'), 'serverReboot', undefined],
   ['file.write is never matched by custom patterns', 'file.write', { tool: 'Write', input: { file_path: '/tmp/x', content: 'reboot the server' } }, 'serverReboot', undefined],
   ['bad regex is ignored, never throws', 'shell.exec', bash('anything'), 'oops', undefined, [{ pattern: '(', fact: 'oops', scope: 'shell' }]],
+  // Reading, searching for or listing the action is not doing it (74 owner approvals in 30 days on live globex).
+  ...[
+    'sed -n 1,120p bin/v-globex-suspend-user', 'ls bin | grep -i v-globex-suspend-user | head',
+    'f=$(ls */v-globex-suspend-user | head -1); echo "f=$f"; [ -n "$f" ] && grep -v "^#" "$f"',
+    'for s in v-globex-suspend-user v-other; do wc -l bin/$s; done', 'git log --oneline -- bin/v-globex-suspend-user',
+    "ssh root@h 'grep -c x /opt/bin/v-globex-suspend-user' 2>/dev/null", 'make test # covers v-globex-suspend-user',
+    'S="ssh -n root@h"; $S "cat /opt/bin/v-globex-suspend-user"', 'find . -name v-globex-suspend-user | xargs grep -l x',
+  ].map((c) => [`read only: ${c.slice(0, 60)}`, 'shell.exec', bash(c), 'userSuspend', undefined]),
+  ['shell heredoc that only reads', 'shell.exec', bash('ssh root@h bash -s <<EOF\nuptime\nlast -x reboot | head -3\nEOF'), 'serverReboot', undefined],
+  ['shell heredoc that reboots', 'shell.exec', bash('ssh root@h bash -s <<EOF\nuptime\nreboot\nEOF'), 'serverReboot', true],
+  ['last -x reboot reads the boot log', 'shell.exec', bash('last -x reboot | head -3'), 'serverReboot', undefined],
+  // Every way of actually running it still counts, whatever reads sit beside it.
+  ...[
+    'ssh root@h "/opt/bin/v-globex-suspend-user bob; echo rc=$?" 2>&1 | grep -v known', 'echo hi; v-globex-suspend-user bob',
+    'ssh root@h "echo hi; v-globex-suspend-user bob"', 'B=/opt/bin; $B/v-globex-suspend-user bob | tail -1',
+    'c=v-globex-suspend-user; $c bob', 'f=$(ls /opt/bin/v-globex-suspend-user); $f bob', 'f=$(ls /opt/bin/v-globex-suspend-user); sudo "$f" bob',
+    'echo v-globex-suspend-user bob | sh', 'echo v-globex-suspend-user bob | ssh root@h', 'ls bin/v-globex-suspend-user | xargs -I{} {} bob',
+    'eval "$(echo v-globex-suspend-user bob)"', 'ls bin/v-globex-suspend-user | while read f; do $f bob; done',
+    'for u in a b; do ssh root@h "v-globex-suspend-user $u"; done', 'bash <<EOF\nv-globex-suspend-user bob\nEOF',
+    'cat x || v-globex-suspend-user bob', 'x=$(v-globex-suspend-user bob)', 'echo "$(v-globex-suspend-user bob)"',
+    'if true; then v-globex-suspend-user bob; fi', 'find . -name x -exec v-globex-suspend-user bob \\;', '(v-globex-suspend-user bob)',
+    'grep x f && timeout 5 ssh h \'v-globex-suspend-user bob\'', 'cat <(v-globex-suspend-user bob)', 'echo `v-globex-suspend-user bob`',
+  ].map((c) => [`runs it: ${c.slice(0, 60).replace(/\n/g, '⏎')}`, 'shell.exec', bash(c), 'userSuspend', true]),
+  // The built-in check had the same blind spot: an `echo` inside a remote command hid the rest of it.
+  ['remote rm beside an echo', 'shell.exec', bash('ssh root@h "rm -rf /data; echo done"'), 'destructive', true],
+  ['remote drop beside an echo', 'shell.exec', bash('ssh h \'mysql -e "drop database x"; echo done\''), 'destructive', true],
+  ['remote rm from a variable, beside an echo', 'shell.exec', bash('C="rm -rf /data; echo done"; ssh h "$C"'), 'destructive', true],
+  ['an rm inside python source', 'shell.exec', bash('python3 - <<\'EOF\'\nend=\'rm -rf "$W/tt"; echo END\'\nopen("x","w").write(end)\nEOF'), 'destructive', false],
+  ['a delete sed writes into a script that then runs', 'shell.exec', bash('sed -i "s/a/sql(\\"delete from domains\\");a/" x.cjs && node x.cjs; grep -c x a'), 'destructive', true],
+  ['remote grep for a delete', 'shell.exec', bash('ssh h "echo hi; grep -rn \'rm -rf /\' /opt"'), 'destructive', false],
+  ['local grep for a delete', 'shell.exec', bash('grep -rn "delete from" src; echo done'), 'destructive', false],
   ['no patterns → no custom facts', 'shell.exec', bash('reboot'), 'serverReboot', undefined, []],
 ];
 

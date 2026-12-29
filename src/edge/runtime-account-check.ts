@@ -26,7 +26,7 @@ import { join, resolve } from 'path';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
 import { spawnSync } from 'child_process';
-import { RuntimeUsage, RuntimeUsageWindow } from '../state/runtime-accounts';
+import { RuntimeAccountStore, RuntimeUsage, RuntimeUsageWindow } from '../state/runtime-accounts';
 import { CodingRuntimeId, CODING_RUNTIMES } from '../types';
 
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
@@ -311,6 +311,28 @@ export function credentialReadiness(runtime: CodingRuntimeId, dir: string): Cred
     const expiredAt = isDeadCredential(runtime, dir);
     return expiredAt !== null ? { ok: false, reason: 'expired', expiredAt } : { ok: true, via: 'keychain' };
   } catch { return { ok: false, reason: 'missing' }; }
+}
+
+/**
+ * Is there nothing to launch on until a rate limit resets? The pool's own answer, minus accounts that are
+ * signed out: those keep the status `available` (rotation skips them at launch, on purpose), so one dead login
+ * made a pool whose every live account was limited read as "not exhausted". Runs were then refused instead of
+ * waiting: live globex, 2026-12-18 to 12-21, 120 launches fell through to an unusable box default.
+ * The login probe reads the Keychain, so it runs only when an account is limited AND the rest look available.
+ */
+export function poolExhausted(
+  accounts: Pick<RuntimeAccountStore, 'allLimited' | 'list'>, runtime: CodingRuntimeId, now = Date.now(),
+): { limited: boolean; until: number | null; signedOut: string[] } {
+  const plain = accounts.allLimited(runtime, now);
+  if (plain.limited) return { ...plain, signedOut: [] };
+  const pool = accounts.list(now).filter((a) => a.runtime === runtime && a.enabled);
+  if (!pool.some((a) => a.status === 'limited')) return { ...plain, signedOut: [] };
+  const signedOut = pool.filter((a) => {
+    if (a.status !== 'available' || a.kind !== 'oauth' || !a.configDir) return false;
+    const st = credentialReadiness(runtime, a.configDir);
+    return !st.ok && st.reason === 'expired';
+  }).map((a) => a.name);
+  return { ...(signedOut.length ? accounts.allLimited(runtime, now, signedOut) : plain), signedOut };
 }
 
 /** The credential dir a launch's environment will actually authenticate through: whatever rotation or
