@@ -372,6 +372,35 @@ const rev2 = aos.db.prepare("SELECT data FROM audit_events WHERE type='session.r
 assert(rev2 && JSON.parse(rev2.data).via === 'activity', '…and "activity" for the unattended one');
 
 // Idempotence: a second tick must not re-restore, re-audit or re-kill anything.
+
+// (e) A prompt typed into a falsely-crashed session stamps last_activity and updated_at with ONE timestamp.
+// Live globex, 2026-12-28: that tie failed the "since the mark" test and the session read crashed for 3h.
+const resTyped = mkSession({ status: 'crashed', tmux: 'aos-RES-TYPED', created_at: Date.now() - 400 * H, updated_at: crashedAt, last_activity: crashedAt - 1 });
+livePanes.add('aos-RES-TYPED');
+tm.markTurnBusy(resTyped);
+tm.reapIdleSessions();
+assert(statusOf(resTyped) === 'running', 'crashed + live pane + a new prompt, nobody attached → restored');
+assert(!killed.includes('aos-RES-TYPED'), '…and its pane was NOT killed');
+
+// (f) Reopened inside the liveness cache window: the shared answer predates the pane, a fresh one has it.
+{
+  const cached = new Set(livePanes);
+  const allLive = tm.backend.aliveNames;
+  const justBack = mkSession({ tmux: 'aos-JUST-BACK', created_at: Date.now() - 24 * H, last_activity: Date.now() });
+  const reallyDead = mkSession({ tmux: 'aos-REALLY-DEAD', created_at: Date.now() - 24 * H, last_activity: Date.now() });
+  livePanes.add('aos-JUST-BACK');
+  tm.backend.aliveNames = (fresh) => new Set(fresh ? livePanes : cached);
+  tm.listSessions();
+  assert(statusOf(justBack) === 'running', 'console poll: a stale "no pane" answer does not crash a reopened session');
+  assert(statusOf(reallyDead) === 'crashed', '…while a pane that is really gone still does');
+  tm.reapIdleSessions();
+  assert(statusOf(justBack) === 'running', 'timer sweep: same');
+  tm.backend.aliveNames = (fresh) => fresh ? null : new Set(cached);
+  tm.reapIdleSessions();
+  assert(statusOf(justBack) === 'running', 'a confirmation poll that fails crashes nothing');
+  tm.backend.aliveNames = allLive;
+}
+
 const before = aos.db.prepare("SELECT COUNT(*) c FROM audit_events WHERE type='session.restored'").get().c;
 killed.length = 0;
 tm.reapIdleSessions();

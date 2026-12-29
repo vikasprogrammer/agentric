@@ -65,6 +65,7 @@ import { DEFAULT_VIDEO_COST_PER_SEC_USD, DEFAULT_VIDEO_DURATION_SEC, resolveVide
 import { understandMedia } from './edge/media-understand';
 import { readSessionCost } from './edge/session-cost';
 import { readTranscriptEnd } from './edge/outcome';
+import { parseLimitReset } from './edge/limit-reset';
 import { pendingBackgroundWork, BACKGROUND_GRACE_MS, UNATTENDED_TURN_BRIEF, WAITING_BRIEF } from './edge/background-work';
 import { findCodexRollout, readCodexCost, readCodexConversation } from './edge/codex-transcript';
 import { antigravityTranscriptPath, readAntigravityCost, readAntigravityConversation } from './edge/antigravity-transcript';
@@ -1655,15 +1656,7 @@ export class TerminalManager {
     // only when something is 'running' — because a terminal-state row (a `done` interactive session)
     // can still have a live, attachable pane, and the UI colours the dot green off that.
     const alive = rows.length ? this.backend.aliveNames() : null;
-    if (alive) {
-      const cutoff = Date.now() - 10_000;
-      for (const r of rows) {
-        // `launching` shields a run whose pane is still being brought up — a RE-launch (a chat turn, a
-        // revive) reuses an old row, so `created_at` grace doesn't cover it and the poll would otherwise
-        // read the gap as a crash.
-        if (r.status === 'running' && !alive.has(r.tmux) && r.created_at < cutoff && !this.launching.has(r.id)) this.markCrashed(r);
-      }
-    }
+    for (const r of this.vanished(rows, alive)) this.markCrashed(r);
     const visible = viewer ? rows.filter((r) => this.canReadRow(r.id, r.spawned_by, r.run_as, viewer)) : rows;
     // Cost is derived from the transcript once a run is terminal, then cached on the row. Backfill any
     // still-uncosted terminal rows here (bounded per call so a first load with a large history doesn't
@@ -2038,6 +2031,24 @@ export class TerminalManager {
   }
 
   /**
+   * The `running` rows whose pane is gone, i.e. the ones to declare crashed. Past a 10s grace for a new row,
+   * and never one in `launching`: a RE-launch (a chat turn, a revive) reuses an old row, so the age grace
+   * doesn't cover the gap before its pane exists.
+   *
+   * A miss is confirmed with a fresh poll before anyone acts on it. The shared answer may be a second old, and
+   * a re-opened session's pane is created by ttyd's attach wrapper, which this process never sees. Reopening
+   * inside that second read as a death: 79 live sessions on globex in 30 days, one 366ms after it came back,
+   * (and a crash cancels pending approvals and plain questions). Liveness unknown (either poll) → nothing has vanished.
+   */
+  private vanished(rows: SessionRow[], alive: Set<string> | null): SessionRow[] {
+    if (!alive) return [];
+    const cutoff = Date.now() - 10_000;
+    const missing = rows.filter((r) => r.status === 'running' && !alive.has(r.tmux) && r.created_at < cutoff && !this.launching.has(r.id));
+    const now = missing.length ? this.backend.aliveNames(true) : null;
+    return now ? missing.filter((r) => !now.has(r.tmux)) : [];
+  }
+
+  /**
    * Timer-driven crash detection — the same rule `listSessions` applies lazily on read, but run on the
    * process-wide 60s sweep so a crash (and its always-on owner/admin DM) surfaces even when nobody has the
    * console open (before this, an unattended run that OOM'd at 3am stayed `running` in the DB until the next
@@ -2047,14 +2058,13 @@ export class TerminalManager {
    */
   private sweepCrashed(alive: Set<string> | null): void {
     if (!alive) return;
-    const cutoff = Date.now() - 10_000;
     const rows = this.db.prepare("SELECT * FROM term_sessions WHERE status = 'running'").all<SessionRow>();
+    for (const r of this.vanished(rows, alive)) {
+      try { this.markCrashed(r); } catch { /* one bad row must not stop the sweep */ }
+    }
     for (const r of rows) {
-      if (!alive.has(r.tmux) && r.created_at < cutoff && !this.launching.has(r.id)) {
-        try { this.markCrashed(r); } catch { /* one bad row must not stop the sweep */ }
-      } else if (alive.has(r.tmux)) {
-        try { this.guardHookTrust(r); } catch { /* one bad row must not stop the sweep */ }
-      }
+      if (!alive.has(r.tmux)) continue;
+      try { this.guardHookTrust(r); } catch { /* one bad row must not stop the sweep */ }
     }
   }
 
@@ -5411,8 +5421,10 @@ export class TerminalManager {
    * falsified by evidence, exactly as {@link restoreRunningAfterDelivery} does for a `done` row that kept
    * running. Two independent proofs, either sufficient:
    *   · a client is ATTACHED — someone is looking at it right now;
-   *   · `last_activity` is NEWER than `updated_at`, which `markCrashed` stamps at the moment of the mark —
-   *     i.e. the session has done governed work SINCE being declared dead.
+   *   · `last_activity` is not older than `updated_at`, which `markCrashed` stamps at the moment of the mark —
+   *     i.e. the session has done governed work SINCE being declared dead. EQUAL counts: a turn start writes
+   *     both columns with one timestamp, so requiring "newer" never matched and a working session read
+   *     `crashed` until someone opened it (globex, 2026-12-28: nearly three hours).
    * Both are needed: a member's interactive session rarely stamps `last_activity` (so attachment covers
    * it), and a detached-but-working run has no client (so the activity clock covers it).
    *
@@ -5433,7 +5445,7 @@ export class TerminalManager {
       try {
         if (!alive.has(r.tmux)) continue;                       // pane really is gone — the mark was right
         const attached = this.backend.hasClient(this.spaceFor(r.run_as ?? r.spawned_by), r.tmux) === true;
-        const workedSince = r.last_activity != null && r.last_activity > r.updated_at;
+        const workedSince = r.last_activity != null && r.last_activity >= r.updated_at;
         if (!attached && !workedSince) continue;
         // Restored under an ATTACHED human = a deliberate re-open, so it restarts the lifetime clock too;
         // restored on agent activity alone does not (that is the never-idle case the ceiling exists for).
@@ -5972,7 +5984,7 @@ export class TerminalManager {
         : undefined;
       // The transcript decides whenever there is one: the runtime records its own refusals there as
       // structured errors. The pane is prose, and matching it parked healthy accounts because an agent WROTE
-      // "no rate limit on the API routes" (globex, 2026-12-28: 21 of 26 parks in a week had no refusal behind
+      // "no rate limit on the API routes" (globex, 2026-12-28: 22 of 26 parks in a week had no refusal behind
       // them, and one of them emptied the pool). It also outlives the pane, which a run killed on its first
       // call has usually lost. Only evidence written DURING this run counts: a copy left in another
       // credential dir by an earlier run is stale (globex, 2026-09-09).
@@ -5993,7 +6005,9 @@ export class TerminalManager {
         else this.audit(sessionId, 'system', 'runtime.auth_failed', { runtime, via });
         return;
       }
-      const until = this.parseLimitReset(text) ?? Date.now() + 60 * 60_000; // 1h fallback keeps it parked but self-heals
+      // Read against the moment of the refusal: "resets 10am" seen at 10:30 is this morning's, already over.
+      const until = parseLimitReset(text, fresh?.apiError?.at ?? Date.now()) ?? Date.now() + 60 * 60_000; // 1h fallback keeps it parked but self-heals
+      if (until <= Date.now()) return;
       if (row.runtime_account && !fresh && runtime === 'claude-code' && acctDir) {
         void this.parkIfLimited(sessionId, runtime, row.runtime_account, acctDir, until);
       } else if (row.runtime_account) {
@@ -6078,18 +6092,6 @@ export class TerminalManager {
         }
       } catch { /* leave it parked — recover() un-parks it at AUTH_SUSPECT_PARK_MS */ }
     })();
-  }
-
-  /** Best-effort parse of a reset time from a limit message ("resets Jul 30, 10am (UTC)" / "resets 3:10pm").
-   *  Returns epoch ms, or null when nothing parseable is found (caller applies a fallback). Timezone-naive
-   *  parses are fine — a slightly-off reset just means one extra retry, which re-parks the account. */
-  private parseLimitReset(text: string): number | null {
-    const m = /\bresets?\b[^.\n]*/i.exec(text);
-    if (!m) return null;
-    // Pull a date-ish or time-ish fragment out of the "resets …" clause and let Date parse it.
-    const frag = m[0].replace(/^resets?\s*/i, '').replace(/\(([^)]*)\)/, '$1').trim();
-    const t = Date.parse(frag);
-    return Number.isFinite(t) ? t : null;
   }
 
   /** `{ AOS_URL, SESSION, AGENT, TASK_B64, AOS_SECRET }` — the base env every runner/launcher inherits. */
@@ -11368,6 +11370,7 @@ export class TerminalManager {
    *  it via `claude --resume`. Flip the row back to `running` so the console shows it active, and drop
    *  an activity note. No-op if the row is already running (or unknown). */
   markResumed(sessionId: string): void {
+    this.backend.aliveNames(true); // its pane was created outside this process — don't let a cached poll call it dead
     const s = this.db.prepare('SELECT agent, status FROM term_sessions WHERE id = ?').get<{ agent: string; status: string }>(sessionId);
     if (!s || s.status === 'running') return;
     // Refresh last_activity too, not just updated_at: a resident chat session resurrected via attach.sh

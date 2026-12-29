@@ -8,12 +8,26 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.533.2] - 2026-12-29
+
+### Fixed
+- **Reopening a session no longer marks it crashed.** The console's list of live terminals can be a second
+  old, and a session reopened inside that second was missing from it, so it was declared dead while running
+  (79 times in 30 days on one live tenant) which also cancels approvals and
+  plain questions it is waiting on. A missing
+  terminal is now checked again before a crash is declared. The repair for a wrong mark also failed when the
+  newest activity was a prompt someone typed, which left a working session "crashed" for hours.
+  **For users:** a session you reopen now stays shown as running, and keeps what it was waiting on you for.
+- **A rate-limited account waits until its real reset time.** Agentric could not read the time in Claude's
+  own message ("resets Dec 31, 4am (UTC)"), so it always tried the account again after an hour, even when the
+  weekly limit had days left. Dated and time-only resets are now read, in the time zone the message names.
+
 ## [0.533.1] - 2026-12-28
 
 ### Fixed
 - **A healthy Claude account is no longer parked because an agent wrote about rate limits.** The end-of-run
   check matched phrases in the terminal, so a successful run saying "no rate limit on the API routes" took its
-  account out of the pool for an hour (21 of 26 parks in a week on one live tenant had no real refusal behind
+  account out of the pool for an hour (22 of 26 parks in a week on one live tenant had no real refusal behind
   them). It now reads the error Claude Code itself records in the transcript. When there is no transcript, it
   asks the account before parking it.
 - **Opening a run that is waiting for capacity no longer crashes it.** The terminal treated a queued run as a

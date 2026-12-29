@@ -46,6 +46,11 @@ assert.strictEqual(calls(), afterKill + 1, 'kill() must invalidate the cached li
 backend.aliveNames();
 assert.strictEqual(calls(), afterKill + 1, 'the poll after a kill should itself be cached again');
 
+// (2b) a caller about to declare a crash can skip the cache, and refreshes it for everyone else.
+backend.aliveNames(true);
+backend.aliveNames();
+assert.strictEqual(calls(), afterKill + 2, 'aliveNames(true) must re-poll, and its answer be cached');
+
 // (3) the per-row loop must not come back. `dispatchTasks` is the exact site that froze the tick; it now
 // reads the batched `busyTaskAgents()`, and a future `reachable()` in there would restore the stall
 // silently (correct behaviour, quadratic cost — the failure mode no test catches by observing output).

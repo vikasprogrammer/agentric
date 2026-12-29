@@ -206,7 +206,7 @@ export interface TranscriptEnd {
   /** Set only when the LAST assistant record is an error the runtime wrote itself (`isApiErrorMessage`),
    *  never from an agent's own words. `died` matches text and is fine for scoring; anything that acts on
    *  an account must use this. */
-  apiError?: { kind?: DeathKind; text: string };
+  apiError?: { kind?: DeathKind; text: string; at?: number };
   interrupted: boolean;
   closingChars: number;
   /** When this transcript file was last written. A run is only described by evidence written DURING it —
@@ -222,7 +222,7 @@ function closingApiError(tail: string): TranscriptEnd['apiError'] {
   let last: TranscriptEnd['apiError'];
   for (const line of tail.split('\n')) {
     try {
-      const j = JSON.parse(line) as { isApiErrorMessage?: boolean; error?: unknown; message?: { role?: string; content?: unknown } };
+      const j = JSON.parse(line) as { isApiErrorMessage?: boolean; error?: unknown; timestamp?: string; message?: { role?: string; content?: unknown } };
       if (j.message?.role !== 'assistant') continue;
       if (j.isApiErrorMessage !== true) { last = undefined; continue; }
       const c = j.message.content;
@@ -230,7 +230,8 @@ function closingApiError(tail: string): TranscriptEnd['apiError'] {
       const known = RUNTIME_DEATH.filter(([re]) => re.test(text)).map(([, k]) => k);
       const kind: DeathKind | undefined = j.error === 'authentication_failed' || known.includes('auth') ? 'auth'
         : known.includes('usage') || /\bhit your .{0,20}limit\b/i.test(text) ? 'usage' : undefined;
-      last = { text, ...(kind ? { kind } : {}) };
+      const at = Date.parse(j.timestamp ?? '');
+      last = { text, ...(kind ? { kind } : {}), ...(Number.isFinite(at) ? { at } : {}) };
     } catch { /* partial or non-message line */ }
   }
   return last;

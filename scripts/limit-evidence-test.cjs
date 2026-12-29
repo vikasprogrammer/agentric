@@ -62,6 +62,33 @@ const types = (id) => aos.db.prepare('SELECT type FROM audit_events WHERE run_id
   await new Promise((r) => setTimeout(r, 50));
   aos.runtimeAccounts.setEnabled('claude-code', 'a', true);
 
+  // Reset times, in the shapes real banners use. `at` = when the banner was written.
+  const { parseLimitReset } = require(path.join(ROOT, 'dist/edge/limit-reset.js'));
+  const reset = (text, at) => { const t = parseLimitReset(text, Date.parse(at)); return t === null ? null : new Date(t).toISOString().slice(0, 16); };
+  for (const [text, at, want] of [
+    ["You've hit your weekly limit · resets Dec 31, 4am (UTC)", '2026-12-28T05:18:00Z', '2026-12-31T04:00'],
+    ["You've hit your weekly limit · resets Dec 23, 2pm (UTC)", '2026-12-18T11:30:00Z', '2026-12-23T14:00'],
+    ["You've hit your weekly limit · resets Jan 2, 12am (UTC)", '2026-12-30T10:00:00Z', '2027-01-02T00:00'],
+    ["You've hit your weekly limit · resets 6am (UTC)", '2026-12-13T12:41:00Z', '2026-12-14T06:00'],
+    ["You've hit your 5-hour limit · resets 11:10am (UTC)", '2026-12-18T07:38:00Z', '2026-12-18T11:10'],
+    ["You've hit your 5-hour limit · resets 12:30pm (UTC)", '2026-12-18T12:33:00Z', '2026-12-18T12:30'],
+    ["You've hit your session limit · resets 1am (Asia/Calcutta)", '2026-12-28T17:00:00Z', '2026-12-28T19:30'],
+    ["You've hit your weekly limit · resets Nov 3 at 9am (America/New_York)", '2026-10-30T12:00:00Z', '2026-11-03T14:00'],
+    ["You've hit your weekly limit · resets Mar 3, 9am (UTC)", '2026-12-28T12:00:00Z', null],
+    ["You've hit your Opus limit · resets Dec 31, 4am (UTC)", '2026-12-28T12:00:00Z', null],
+    ["You've hit your weekly limit · resets 4am (Nowhere/Land)", '2026-12-28T12:00:00Z', null],
+    ['usage limit reached', '2026-12-28T12:00:00Z', null],
+  ]) assert(reset(text, at) === want, `${text.slice(18)} → ${want ?? 'unknown (1h park)'}`, String(reset(text, at)));
+
+  const day = new Date(Date.now() + 3 * 86_400_000);
+  const banner = `You've hit your weekly limit · resets ${day.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} ${day.getUTCDate()}, 4am (UTC)`;
+  run([{ ...err('rate_limit', banner), timestamp: new Date().toISOString() }], '');
+  assert(acct().limitedUntil === Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 4), 'a weekly refusal parks the account until its stated reset', String(acct().limitedUntil));
+  const hoursAgo = new Date(Date.now() - 6 * 3_600_000), over = new Date(Date.now() - 2 * 3_600_000);
+  const clock = `${over.getUTCHours() % 12 || 12}${over.getUTCHours() < 12 ? 'am' : 'pm'}`;
+  run([{ ...err('rate_limit', `You've hit your 5-hour limit · resets ${clock} (UTC)`), timestamp: hoursAgo.toISOString() }], '');
+  assert(acct().status !== 'limited', 'a limit that already reset by the time the run is closed parks nothing');
+
   // No transcript: the pane is only a hint, so the account is asked. The API is stubbed.
   fs.writeFileSync(path.join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-x', refreshToken: 'r', expiresAt: Date.now() + 36e5 } }));
   const settle = () => new Promise((r) => setTimeout(r, 200));
