@@ -1005,6 +1005,29 @@ function migrate(db: Db): void {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_retro_notes_agent ON retro_notes(agent, status);
+    -- A blocker = something holding an agent back that only a person can fix (docs/insights-plan.md step 1).
+    -- Filed by a retro with evidence from its pack; cost is computed by the server from that evidence.
+    CREATE TABLE IF NOT EXISTS retro_blockers (
+      id          TEXT PRIMARY KEY,
+      retro_id    TEXT NOT NULL,                -- the retro that filed it (a later one may add evidence)
+      agent       TEXT NOT NULL,
+      kind        TEXT NOT NULL,                -- access | broken | guardrail | config | security | waiting | other
+      title       TEXT NOT NULL,
+      what        TEXT NOT NULL,                -- what keeps happening, and what it costs
+      ask         TEXT NOT NULL,                -- the one concrete thing a person should do
+      evidence    TEXT NOT NULL,                -- JSON string[] of session ids, newest last
+      status      TEXT NOT NULL,                -- open | fixed | dismissed | withdrawn
+      reopened    INTEGER NOT NULL DEFAULT 0,   -- times it came back after a person marked it fixed
+      first_seen  INTEGER NOT NULL,
+      last_seen   INTEGER NOT NULL,
+      decided_by  TEXT,
+      decided_at  INTEGER,
+      note        TEXT,
+      last_retro  TEXT,                         -- the retro that last filed or updated it (its card lists it)
+      created_at  INTEGER NOT NULL,
+      updated_at  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_retro_blockers_agent ON retro_blockers(agent, status);
 
     CREATE TABLE IF NOT EXISTS goal_readings (
       id       TEXT PRIMARY KEY,

@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type ScorecardResp, type AgentScorecard, type ScoreVerdict, type EffectVerdict } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type RetroBlocker, type ScorecardResp, type AgentScorecard, type ScoreVerdict, type EffectVerdict } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -2804,6 +2804,16 @@ function ProposedEditsBadge({ n, className = '' }: { n: number; className?: stri
   )
 }
 
+/** Red marker: this agent is blocked on something only a person can fix (Insights → Blockers). */
+function BlockerBadge({ n, className = '' }: { n: number; className?: string }) {
+  if (!n) return null
+  return (
+    <Badge variant="outline" className={`shrink-0 gap-1 border-rose-300 px-1.5 py-0 text-[10px] font-normal text-rose-700 ${className}`} title={`blocked on ${n} thing${n === 1 ? '' : 's'} only a person can fix`}>
+      <AlertTriangle className="h-2.5 w-2.5 shrink-0" /> {n}
+    </Badge>
+  )
+}
+
 /** Amber marker: this agent's nightly retro left suggestions about its own prompt that await review. */
 function RetroPendingBadge({ n, className = '' }: { n: number; className?: string }) {
   if (!n) return null
@@ -3037,9 +3047,10 @@ function AgentsPage({
   }, [selected])
   // Open retro suggestions per agent (owner/admin only; a 403 leaves the map empty).
   const [retroCounts, setRetroCounts] = useState<Record<string, number>>({})
+  const [blockerCounts, setBlockerCounts] = useState<Record<string, number>>({})
   useEffect(() => {
     let ok = true
-    api.retroPendingCounts().then((r) => { if (ok && !r.error) setRetroCounts(r.counts ?? {}) }).catch(() => {})
+    api.retroPendingCounts().then((r) => { if (ok && !r.error) { setRetroCounts(r.counts ?? {}); setBlockerCounts(r.blockers ?? {}) } }).catch(() => {})
     return () => { ok = false }
   }, [selected])
 
@@ -3188,6 +3199,11 @@ function AgentsPage({
             <Pencil className="h-3.5 w-3.5" /> {proposalCounts[agent.id]} proposed {proposalCounts[agent.id] === 1 ? 'edit' : 'edits'}
           </a>
         )}
+        {(blockerCounts[agent.id] ?? 0) > 0 && (
+          <a href={navHref('insights', `blockers:${agent.id}`)} onClick={onNavClick(() => nav('insights', `blockers:${agent.id}`))} title="this agent is blocked on something only a person can fix" className={AGENT_CHIP + ' border-rose-300 text-rose-700 dark:text-rose-400'}>
+            <AlertTriangle className="h-3.5 w-3.5" /> {blockerCounts[agent.id]} {blockerCounts[agent.id] === 1 ? 'blocker' : 'blockers'}
+          </a>
+        )}
         {(retroCounts[agent.id] ?? 0) > 0 && (
           <a href={navHref('insights', agent.id)} onClick={onNavClick(() => nav('insights', agent.id))} title="this agent's retro suggested changes to its own prompt — review them" className={AGENT_CHIP + ' border-amber-300 text-amber-700 dark:text-amber-400'}>
             <Lightbulb className="h-3.5 w-3.5" /> {retroCounts[agent.id]} retro {retroCounts[agent.id] === 1 ? 'suggestion' : 'suggestions'}
@@ -3288,6 +3304,7 @@ function AgentsPage({
                         {a.builtIn && <BuiltInBadge />}
                         <MaturityBadge s={maturity[a.id]} />
                         <ProposedEditsBadge n={proposalCounts[a.id] ?? 0} />
+                        <BlockerBadge n={blockerCounts[a.id] ?? 0} />
                         <RetroPendingBadge n={retroCounts[a.id] ?? 0} />
                       </span>
                       {a.description && <span className="line-clamp-2 text-[11px] text-muted-foreground">{a.description}</span>}
@@ -3322,6 +3339,7 @@ function AgentsPage({
                       <span className="ml-auto flex shrink-0 items-center gap-1">
                         <AgentLiveMark runs={liveRunsOf(a.id)} />
                         <ProposedEditsBadge n={proposalCounts[a.id] ?? 0} />
+                        <BlockerBadge n={blockerCounts[a.id] ?? 0} />
                         <RetroPendingBadge n={retroCounts[a.id] ?? 0} />
                         <MaturityBadge s={maturity[a.id]} />
                         {a.builtIn && <BuiltInBadge />}
@@ -5675,7 +5693,8 @@ function reviewTarget(m: Msg): { page: Route; detail?: string; label: string } |
   if (m.type === 'agent.update.proposed' && tgt) return { page: 'agent', detail: tgt, label: `${tgt}’s settings` }
   // A retro's findings are reviewed on the agent's own page (the Retro findings card sits at the top).
   const ra = (m.args as { agent?: string } | undefined)?.agent
-  if (m.type === 'retro.findings' && ra) return { page: 'insights', detail: ra, label: `${ra}’s retro suggestions` }
+  const onlyBlockers = !((m.args as { pending?: number } | undefined)?.pending) && !!((m.args as { blockers?: number } | undefined)?.blockers)
+  if (m.type === 'retro.findings' && ra) return onlyBlockers ? { page: 'insights', detail: `blockers:${ra}`, label: `${ra}’s blockers` } : { page: 'insights', detail: ra, label: `${ra}’s retro suggestions` }
   const goal = (m.args as { goalId?: string } | undefined)?.goalId
   if (m.type === 'bet.proposed' && goal) return { page: 'goals', detail: `${goal}/bets`, label: 'Bets' }
   // A goal edit is reviewed in THAT goal's room (the review band sits above its tabs) — the Goals index
@@ -8056,7 +8075,7 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
     : m.type === 'bet.proposed' && meta.goalId && onOpenGoal ? () => onOpenGoal(`${meta.goalId}/bets`) : null
   // An 'agent.update.proposed' card deep-links to the TARGET agent's page, where the owner review
   // card lives — not the proposer's session terminal. Hash routing, so setting the hash routes in place.
-  const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : m.type === 'retro.findings' && meta.agent ? () => { window.location.hash = navHref('insights', meta.agent!) } : null
+  const goAgentEdit = m.type === 'agent.update.proposed' && meta.target ? () => { window.location.hash = navHref('agent', meta.target!) } : m.type === 'retro.findings' && meta.agent ? () => { const a = m.args as { pending?: number; blockers?: number } | undefined; window.location.hash = navHref('insights', !a?.pending && a?.blockers ? `blockers:${meta.agent}` : meta.agent!) } : null
   const rowAction = goArtifact ?? goTask ?? goGoal ?? goAgentEdit ?? open
   // The new-tab target mirrors the click action — each deep-links fully (artifact by id, task by
   // id, goal by id, agent edit by target, else the session terminal).
@@ -8135,7 +8154,8 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
   } else if (m.type === 'retro.findings') {
     Icon = Lightbulb; iconCls = 'text-amber-600'; highlight = m.status === 'open'
     const resolved = m.status === 'open' ? '' : 'reviewed'
-    verb = 'proposed changes to itself'; detail = m.body
+    const ca = m.args as { pending?: number; total?: number; blockers?: number } | undefined
+    verb = ca?.total ? (ca?.blockers ? 'proposed changes to itself and named blockers' : 'proposed changes to itself') : 'named blockers only you can fix'; detail = m.body
     badge = resolved
       ? <ResolutionChip status={m.status} word={resolved} />
       : <Badge variant="outline" className="border-amber-300 px-1.5 py-0 text-[10px] font-normal text-amber-700">review in Insights</Badge>
@@ -18487,20 +18507,25 @@ function agoLabel(ts: number): string {
  * reflection page was retired in v0.514.0; its digest, decisions and alerts settings moved to
  * Settings → Reports and consolidation to Settings → Memory.
  */
-/** Insights: the scorecard (is each agent getting better or worse?) and the retro suggestions. The detail
- *  picks the tab: '' / `scorecard` / `scorecard:<agent>` → scorecard; `retro` or an agent id → suggestions
- *  (the agents list's amber marker links `insights/<agent>`). */
+/** Insights (docs/insights-plan.md): what only a person can fix (blockers), whether each agent is getting
+ *  better or worse (scorecard), and the retro suggestions. The detail picks the tab: '' / `blockers` /
+ *  `blockers:<agent>` → blockers; `scorecard` / `scorecard:<agent>` → scorecard; `retro` or an agent id →
+ *  suggestions (the agents list's amber marker links `insights/<agent>`, the red one `insights/blockers:<agent>`). */
 function InsightsPage({ me, agentFilter, nav }: { me: Member; agentFilter: string; nav: (r: Route, detail?: string) => void }) {
-  const onScorecard = !agentFilter || agentFilter === 'scorecard' || agentFilter.startsWith('scorecard:')
+  const onBlockers = !agentFilter || agentFilter === 'blockers' || agentFilter.startsWith('blockers:')
+  const onScorecard = agentFilter === 'scorecard' || agentFilter.startsWith('scorecard:')
   const focus = agentFilter.startsWith('scorecard:') ? agentFilter.slice('scorecard:'.length) : ''
-  const retroFilter = onScorecard || agentFilter === 'retro' ? '' : agentFilter
+  const blockerFilter = agentFilter.startsWith('blockers:') ? agentFilter.slice('blockers:'.length) : ''
+  const retroFilter = onScorecard || onBlockers || agentFilter === 'retro' ? '' : agentFilter
   const tab = (on: boolean, label: string, to: string) => (
     <a href={navHref('insights', to)} onClick={onNavClick(() => nav('insights', to))} className={'border-b-2 px-1 pb-1.5 text-sm ' + (on ? 'border-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground')}>{label}</a>
   )
   return (
     <div className="space-y-4">
-      <div className="flex gap-4 border-b">{tab(onScorecard, 'Scorecard', 'scorecard')}{tab(!onScorecard, 'Retro suggestions', 'retro')}</div>
-      {onScorecard
+      <div className="flex gap-4 border-b">{tab(onBlockers, 'Blockers', 'blockers')}{tab(onScorecard, 'Scorecard', 'scorecard')}{tab(!onScorecard && !onBlockers, 'Retro suggestions', 'retro')}</div>
+      {onBlockers
+        ? <BlockerList me={me} agentFilter={blockerFilter} onFilter={(a) => nav('insights', a ? `blockers:${a}` : 'blockers')} />
+        : onScorecard
         ? <ScorecardView me={me} focus={focus} onFocus={(a) => nav('insights', a ? `scorecard:${a}` : 'scorecard')} />
         : <RetroReviewList me={me} agentFilter={retroFilter} onFilter={(a) => nav('insights', a || 'retro')} />}
     </div>
@@ -18644,6 +18669,103 @@ function ScorecardView({ me, focus, onFocus }: { me: Member; focus: string; onFo
         </table>
       </div>
       {thin.length > 0 && <button className="text-xs text-muted-foreground underline" onClick={() => setShowThin((x) => !x)}>{showThin ? 'Hide' : 'Show'} {thin.length} agent{thin.length === 1 ? '' : 's'} with too few runs to judge</button>}
+    </div>
+  )
+}
+
+const BLOCKER_KIND: Record<RetroBlocker['kind'], string> = {
+  access: 'access', broken: 'broken', guardrail: 'guardrail', config: 'config', security: 'security', waiting: 'waiting on a decision', other: 'other',
+}
+
+/** Insights → Blockers (docs/insights-plan.md step 1): what holds the agents back that only a person can fix,
+ *  filed by their retros, security first, then by what the cited runs cost. Fixed / Dismiss close one; the
+ *  agent's next retro reopens a fixed one that comes back and is told not to re-file a dismissed one. */
+function BlockerList({ me, agentFilter, onFilter }: { me: Member; agentFilter: string; onFilter: (agent: string) => void }) {
+  const isAdmin = me.role === 'owner' || me.role === 'admin'
+  const [items, setItems] = useState<RetroBlocker[] | null>(null)
+  const [config, setConfig] = useState<RetroConfig | null>(null)
+  const [busy, setBusy] = useState('')
+  const [hint, setHint] = useState('')
+  const [showClosed, setShowClosed] = useState(false)
+  const load = () => api.retroBlockers('all').then((r) => { if (r.error) { setItems([]); return } setItems(r.blockers); setConfig(r.config) }).catch(() => setItems([]))
+  useEffect(() => { if (isAdmin) load() }, [isAdmin]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!isAdmin) return <p className="text-sm text-muted-foreground">Only owners and admins see blockers.</p>
+  if (!items) return <p className="text-sm text-muted-foreground">Loading blockers…</p>
+  const mine = agentFilter ? items.filter((b) => b.agent === agentFilter) : items
+  const open = mine.filter((b) => b.status === 'open')
+  const closed = mine.filter((b) => b.status !== 'open')
+  const agentIds = [...new Set(items.filter((b) => b.status === 'open').map((b) => b.agent))].sort()
+  const totalCost = open.reduce((n, b) => n + b.costUsd, 0)
+  const decide = async (b: RetroBlocker, decision: 'fixed' | 'dismiss') => {
+    let note: string | undefined
+    if (decision === 'dismiss') {
+      const n = window.prompt(`Dismiss "${b.title}"?\n\nOptional: why (the agent's next retro sees this and won't file it again).`, '')
+      if (n === null) return
+      note = n.trim() || undefined
+    }
+    setBusy(b.id); setHint('')
+    const r = await api.decideRetroBlocker(b.id, decision, note)
+    setBusy('')
+    setHint(r.error ? '⚠ ' + r.error : decision === 'fixed' ? `marked fixed: if ${b.agent} hits it again, its next retro reopens it` : 'dismissed')
+    load()
+  }
+  const row = (b: RetroBlocker) => (
+    <div key={b.id} className="space-y-1.5 p-3">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <a href={navHref('agent', b.agent)} className="font-medium text-foreground underline-offset-2 hover:underline">{b.agent}</a>
+            <Badge variant="outline" className={'px-1.5 py-0 text-[10px] font-normal ' + (b.kind === 'security' ? 'border-rose-400 text-rose-700' : '')}>{BLOCKER_KIND[b.kind]}</Badge>
+            <span>· {b.runs} run{b.runs === 1 ? '' : 's'}{b.costUsd > 0 ? `, $${b.costUsd.toFixed(2)}` : ''}</span>
+            <span>· last seen {agoLabel(b.lastSeen)}</span>
+            {b.reopened > 0 && b.status === 'open' && <Badge variant="outline" className="border-amber-300 px-1.5 py-0 text-[10px] font-normal text-amber-700" title={b.note ?? ''}>came back{b.reopened > 1 ? ` ${b.reopened}×` : ''}</Badge>}
+            {b.status !== 'open' && <span>· {b.status === 'withdrawn' ? `withdrawn by a later retro${b.note ? `: ${b.note}` : ''}` : `${b.status}${b.decidedBy ? ` by ${b.decidedBy}` : ''}${b.decidedAt ? ` ${agoLabel(b.decidedAt)}` : ''}${b.note ? `: ${b.note}` : ''}`}</span>}
+          </div>
+          <div className="text-sm font-medium">{b.title}</div>
+          <div className="text-sm text-muted-foreground">{b.what}</div>
+          <div className="text-sm"><span className="font-medium">What to do: </span>{b.ask}</div>
+          <div className="flex flex-wrap items-center gap-1 text-xs">
+            <span className="text-muted-foreground">Runs:</span>
+            {b.evidence.slice(-8).map((id) => <a key={id} href={navHref('sessions', 'aos-' + id)} className="font-mono text-[11px] text-rose-800 underline">{id}</a>)}
+            {b.evidence.length > 8 && <span className="text-[11px] text-muted-foreground">+{b.evidence.length - 8} earlier</span>}
+          </div>
+        </div>
+        {b.status === 'open' && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button size="sm" className="h-7 px-2 text-xs" disabled={!!busy} onClick={() => decide(b, 'fixed')}>{busy === b.id ? '…' : 'Fixed'}</Button>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={!!busy} onClick={() => decide(b, 'dismiss')}>Dismiss</Button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold"><AlertTriangle className="h-4 w-4 text-rose-600" /> Blockers{open.length ? ` (${open.length})` : ''}</h2>
+          <p className="mt-0.5 max-w-2xl text-xs text-muted-foreground">Things holding your agents back that only a person can fix, found by their nightly retros: missing access, broken tools, wrong automation instructions, exposed secrets. Security first, then by what the runs they cite cost{totalCost > 0 ? ` ($${totalCost.toFixed(2)} across the ${open.length} open)` : ''}. Mark one fixed and the agent's next retro reopens it if it comes back.</p>
+        </div>
+        {(agentIds.length > 1 || agentFilter) && (
+          <Select value={agentFilter || '__all'} onValueChange={(v) => onFilter(!v || v === '__all' ? '' : String(v))}>
+            <SelectTrigger className="h-8 w-48 text-xs"><SelectValue>{(v) => (v && v !== '__all' ? String(v) : 'All agents')}</SelectValue></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all">All agents</SelectItem>
+              {(agentFilter && !agentIds.includes(agentFilter) ? [...agentIds, agentFilter] : agentIds).map((a) => <SelectItem key={a} value={a}>{a} ({items.filter((b) => b.agent === a && b.status === 'open').length})</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      {hint && <div className="rounded border bg-muted/40 px-3 py-2 font-mono text-[11px] text-muted-foreground">{hint}</div>}
+      {config && !config.enabled && <div className="text-xs text-muted-foreground">Nightly retros are off for this workspace, so no new blockers are being found. Turn them on in <a className="underline" href={navHref('settings', 'runtime')}>Settings → Runtime defaults</a>.</div>}
+      {!open.length && <Card><CardContent className="p-6 text-center text-sm text-muted-foreground">Nothing is blocked{agentFilter ? ` for ${agentFilter}` : ''}.{agentFilter && <> <button className="underline" onClick={() => onFilter('')}>Show all agents</button></>}</CardContent></Card>}
+      {open.length > 0 && <div className="divide-y rounded-lg border">{open.map(row)}</div>}
+      {closed.length > 0 && (
+        <div className="space-y-2">
+          <button className="text-xs text-muted-foreground underline" onClick={() => setShowClosed((v) => !v)}>{showClosed ? 'Hide' : 'Show'} {closed.length} closed in the last 30 days</button>
+          {showClosed && <div className="divide-y rounded-lg border opacity-80">{closed.map(row)}</div>}
+        </div>
+      )}
     </div>
   )
 }

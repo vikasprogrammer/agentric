@@ -54,6 +54,7 @@ export const ID_PREFIX = {
   retro: 'rtr', // a nightly self-retro (edge/retro.ts)
   retroFinding: 'rfd', // one change a retro proposes
   retroNote: 'rnt', // a mid-run self-edit queued for the next retro
+  retroBlocker: 'rbk', // something only a person can fix, filed by a retro
 } as const;
 
 export type IdEntity = keyof typeof ID_PREFIX;

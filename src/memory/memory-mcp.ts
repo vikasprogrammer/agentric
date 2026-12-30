@@ -242,16 +242,52 @@ const RETRO_PROPOSE_TOOL = {
   },
 };
 
-const RETRO_WITHDRAW_TOOL = {
-  name: 'retro_withdraw',
+const RETRO_BLOCK_TOOL = {
+  name: 'retro_block',
   description:
-    'Withdraw one of your OPEN (not yet reviewed) retro suggestions, e.g. when today\'s evidence contradicts it ' +
-    'or your prompt changed so it no longer applies. It leaves the review card; your prompt is not touched.',
+    'File ONE blocker from your retro: something outside your own prompt and memory that cost you real runs and ' +
+    'that only a person can fix (missing access or a credential, a connector or service that keeps failing, a ' +
+    'policy refusal that keeps stopping legitimate work, an automation prompt / skill / page you cannot change that ' +
+    'is wrong, something exposed that should not be, a decision nobody gave). It changes NOTHING: it goes on the ' +
+    'Insights list for a person, priced by the server from the runs you cite. Not a blocker: anything you can fix ' +
+    'yourself, a one-off, a run the runtime killed. Seen again? Pass `updates` with its id and today\'s runs instead ' +
+    'of filing it twice (that also reopens one a person marked fixed). Never re-file one a person dismissed. At most 3 new per retro.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      id: { type: 'string', description: 'The suggestion\'s id (rfd_…), from the open suggestions in your retro evidence.' },
+      title: { type: 'string', description: 'What is blocked, in a few words (≤120 chars). E.g. "No Stripe access for refund checks".' },
+      kind: { type: 'string', enum: ['access', 'broken', 'guardrail', 'config', 'security', 'waiting', 'other'], description: 'access = missing login/permission/credential/connection; broken = a connector, tool, service or script keeps failing; guardrail = a policy refusal blocks legitimate work; config = an automation prompt, skill or page you cannot change is wrong; security = something exposed; waiting = stuck on a decision nobody gave.' },
+      what: { type: 'string', description: 'What keeps happening in the cited runs, and what it costs (work not done, retries, a customer waiting).' },
+      ask: { type: 'string', description: 'The ONE concrete thing a person should do, specific enough to act on without opening the runs.' },
+      evidence: { type: 'array', items: { type: 'string' }, description: 'Session ids (ses_…) from your retro evidence where this held you back.' },
+      updates: { type: 'string', description: 'The id (rbk_…) of one of your blockers that this is (seen again). Adds the runs; reopens it if a person marked it fixed.' },
+    },
+    required: ['title', 'kind', 'what', 'ask', 'evidence'],
+  },
+};
+
+async function retroBlock(args: Record<string, unknown>): Promise<string> {
+  const res = await fetch(AOS_URL + '/api/agent/retro/block', {
+    method: 'POST',
+    headers: H({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ session: SESSION, ...args }),
+  });
+  const d = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+  return d.ok ? (d.message ?? 'Filed.') : `Not filed: ${d.error ?? 'unknown error'}`;
+}
+
+const RETRO_WITHDRAW_TOOL = {
+  name: 'retro_withdraw',
+  description:
+    'Withdraw one of your OPEN (not yet reviewed) retro suggestions, e.g. when today\'s evidence contradicts it ' +
+    'or your prompt changed so it no longer applies, or one of your open blockers that is resolved now. It leaves ' +
+    'the review list; your prompt is not touched.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', description: 'The suggestion\'s id (rfd_…) or blocker\'s id (rbk_…), from your retro evidence.' },
       reason: { type: 'string', description: 'What makes it wrong or unnecessary now.' },
     },
     required: ['id', 'reason'],
@@ -4414,7 +4450,7 @@ async function handle(req: JsonRpc): Promise<void> {
       ...(TELEGRAM_REPLY ? [TELEGRAM_REPLY_TOOL] : []),
       ...(CLICKUP_REPLY ? [CLICKUP_REPLY_TOOL] : []),
       ...(ASK_ANSWER ? [ANSWER_TOOL] : []),
-      ...(RETRO ? [RETRO_PROPOSE_TOOL, RETRO_WITHDRAW_TOOL] : []),
+      ...(RETRO ? [RETRO_PROPOSE_TOOL, RETRO_BLOCK_TOOL, RETRO_WITHDRAW_TOOL] : []),
       ...(SLACK_EGRESS ? [SLACK_SEND_TOOL, SLACK_DM_TOOL] : []),
       ...(DISCORD_EGRESS ? [DISCORD_SEND_TOOL, DISCORD_DM_TOOL] : []),
       ...(IMAGE_GEN ? [IMAGE_GENERATE_TOOL, IMAGE_EDIT_TOOL] : []),
@@ -4453,6 +4489,7 @@ async function handle(req: JsonRpc): Promise<void> {
         : name === 'ask_agent' ? await askAgent(args)
         : name === 'answer' ? await answer(args)
         : name === 'retro_propose' ? await retroPropose(args)
+        : name === 'retro_block' ? await retroBlock(args)
         : name === 'retro_withdraw' ? await retroWithdraw(args)
         : name === 'report' ? await report(args)
         : name === 'update' ? await update(args)
