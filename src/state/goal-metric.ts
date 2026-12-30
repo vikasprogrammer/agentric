@@ -120,6 +120,13 @@ export function metricOf(m: Partial<GoalMetric> & { name: string }): GoalMetric 
   };
 }
 
+/** Can numbers in these two units be compared? A missing unit is never a mismatch, and neither is spelling:
+ *  "click / day" and "Clicks/day" are the same thing. Short units keep their "s", so ms is not m. */
+export function sameUnit(a?: string | null, b?: string | null): boolean {
+  const norm = (u: string) => u.toLowerCase().replace(/([a-z]{3,})s\b/g, '$1').replace(/\s+/g, '');
+  return !a?.trim() || !b?.trim() || norm(a) === norm(b);
+}
+
 /** How often a reading is expected when the metric doesn't say. */
 export const DEFAULT_EVERY_DAYS = 14;
 

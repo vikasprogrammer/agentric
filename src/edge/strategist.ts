@@ -122,8 +122,7 @@ export class Strategist {
   }
 
   private buildBetAsk(goal: Goal, gap: BetGap, max: number): string {
-    const unit = goal.metric?.unit ? ` ${goal.metric.unit}` : '';
-    const n = (v: number) => `${+v.toFixed(2)}${unit}`;
+    const n = (v: number, u = goal.metric?.unit) => `${+v.toFixed(2)}${u ? ` ${u}` : ''}`;
     const past = this.os.bets.list(this.os.tenant, { goalId: goal.id, limit: 30 });
     return [
       `This is a BET run, not a plan run. Your job is to propose new BETS for the goal below, not tasks. File no`,
@@ -141,7 +140,7 @@ export class Strategist {
       '',
       'BETS SO FAR, newest first',
       ...(past.length ? past.map((b) => `- [${b.state}] ${b.title}${b.lever ? ` (${b.lever})` : ''}`
-        + `${b.expectedLift !== undefined ? `, predicted ${n(b.expectedLift)}` : ''}${b.observedLift !== undefined ? `, measured ${n(b.observedLift)}` : ''}`
+        + `${b.expectedLift !== undefined ? `, predicted ${n(b.expectedLift, b.unit)}` : ''}${b.observedLift !== undefined ? `, measured ${n(b.observedLift, b.unit)}` : ''}`
         + `${b.verdict ? `, ${b.verdict}` : ''}${b.lesson ? `. Lesson: ${b.lesson}` : ''}`) : ['- none']),
       '',
       'HOW TO WORK',
@@ -347,8 +346,9 @@ export function metricBrief(os: AgentOS, goal: Goal): string[] {
     if (st.moved !== undefined) out.push(`Movement since the first reading: ${st.moved >= 0 ? '+' : ''}${st.moved}${unit} over ${st.readings} reading(s).`);
     if (st.recent && st.recent.days > 0) out.push(`Movement in the last ${st.recent.days} day(s), which the verdict is based on: ${st.recent.change >= 0 ? '+' : ''}${Number(st.recent.change.toFixed(2))}${unit}.`);
   } else {
-    out.push('No readings have ever been taken.');
+    out.push(st.setAside ? 'No readings in this unit yet.' : 'No readings have ever been taken.');
   }
+  if (st.setAside) out.push(`${st.setAside.count} older reading(s) in ${st.setAside.units.join(', ')} do not count: the unit changed since.`);
   const verdicts: Record<string, string> = {
     flat: 'VERDICT: FLAT — the number is not responding to the work already done. Do NOT simply file more of the same: say in your report what you think is not working, and plan a DIFFERENT approach (or propose that the goal or its target be changed).',
     regressing: 'VERDICT: REGRESSING — the number is moving the wrong way. Prioritise finding out why over filing new growth work.',

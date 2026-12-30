@@ -1235,6 +1235,8 @@ export interface Bet {
   lever?: string;
   state: BetState;
   expectedLift?: number;
+  /** The unit `expectedLift` was given in. The goal's can change later; the bet's own numbers do not. */
+  unit?: string;
   windowDays: number;
   baseline?: number;
   observedLift?: number;
@@ -1295,6 +1297,8 @@ export interface GoalMetricStatus {
   latest?: GoalReading;
   first?: GoalReading;
   readings: number;
+  /** Older readings in another unit: kept, but left out of everything here. */
+  setAside?: { count: number; units: string[] };
   /** Signed movement in metric units from the first reading (or baseline) to the latest. */
   moved?: number;
   /** Signed movement over the last 30 days (less when there is less history). This decides the verdict. */

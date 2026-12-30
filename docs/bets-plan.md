@@ -24,6 +24,10 @@ lift = Σ(asset.value) − bet.baseline
 and the goal's metric stays what it is — the outcome nobody owns alone. `value` is in the goal metric's
 own unit, so no mapping is needed: a bet on a clicks/day goal predicts clicks/day.
 
+A goal's unit can change later. Each reading and bet stores the unit it was given in (`unit`), and `sameUnit`
+decides what is comparable: readings in another unit are kept but not counted, and such a bet's prediction is left
+out of the gap (`betGap`). The bet itself is still judged, in its own unit.
+
 ## 2. Why a bet is not a task
 
 Folding bets into `tasks` breaks three things, and each was a real consideration rather than a

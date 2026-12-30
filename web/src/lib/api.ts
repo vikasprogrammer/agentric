@@ -961,6 +961,8 @@ export interface GoalMetricStatus {
   latest?: GoalReading
   first?: GoalReading
   readings: number
+  /** Older readings in another unit: kept, but not counted. */
+  setAside?: { count: number; units: string[] }
   moved?: number
   recent?: { days: number; change: number }
   percent?: number
@@ -1067,6 +1069,8 @@ export interface Bet {
   lever?: string
   state: BetState
   expectedLift?: number
+  /** The unit `expectedLift` was given in, which may no longer be the goal's. */
+  unit?: string
   windowDays: number
   baseline?: number
   /** Server-computed at judging time. Read-only. */

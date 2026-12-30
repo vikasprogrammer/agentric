@@ -10,6 +10,7 @@ import type { AgentOS } from '../kernel';
 import type { TerminalManager } from '../terminal';
 import type { Goal } from '../types';
 import { trend } from '../state/trend';
+import { sameUnit } from '../state/goal-metric';
 import { Strategist, type PlanResult } from './strategist';
 
 const DAY = 86_400_000;
@@ -37,8 +38,10 @@ export interface BetGap {
 export function betGap(os: AgentOS, goal: Goal, now = Date.now()): BetGap {
   const live = os.bets.list(os.tenant, { goalId: goal.id, state: 'live' });
   const running = live.filter((b) => b.state !== 'proposed');
+  // A prediction in the goal's old unit cannot be added to one in its new unit.
+  const comparable = running.filter((b) => sameUnit(b.unit, goal.metric?.unit));
   const out: BetGap = {
-    missing: 0, promised: running.reduce((n, b) => n + Math.abs(b.expectedLift ?? 0), 0),
+    missing: 0, promised: comparable.reduce((n, b) => n + Math.abs(b.expectedLift ?? 0), 0),
     running: running.length, proposed: live.length - running.length, slots: Math.max(0, os.bets.maxLiveBets() - live.length),
   };
   const st = os.goals.metricStatus(goal.id, now);
@@ -46,7 +49,7 @@ export function betGap(os: AgentOS, goal: Goal, now = Date.now()): BetGap {
   if (goal.status !== 'active' || !st?.latest || st.verdict === 'unmeasured' || st.verdict === 'achieved') return out;
   if (st.metric.target !== undefined) out.missing = Math.max(0, (st.metric.target - st.latest.value) * (st.metric.direction === 'down' ? -1 : 1));
   // A bet with no prediction promises an unknown amount, not zero, so it cannot be called too small.
-  if (running.length && out.promised > 0 && out.promised < out.missing) out.reason = 'short';
+  if (comparable.length === running.length && out.promised > 0 && out.promised < out.missing) out.reason = 'short';
   if (!running.length && !betsBelow(os, goal.id)) {
     const standing = trend(os.goals.readings(goal.id, 2000).filter((r) => r.at >= now - 400 * DAY), st.metric.direction)?.standing;
     if (standing === 'worse' || standing === 'slipping') out.reason = 'worse';
