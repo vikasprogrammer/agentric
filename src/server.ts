@@ -27,7 +27,7 @@ import { governedCapabilities } from './capabilities/normalize';
 import { evaluate } from './observability/evaluation';
 import { standingSuggestions } from './edge/standing-instructions';
 import { isSessionMode } from './governance/session-mode';
-import { TerminalManager, AGENT_OS_OPERATING_NOTES, type ProposedAutomation, type Session } from './terminal';
+import { TerminalManager, AGENT_OS_OPERATING_NOTES, normalizeOutcome, type ProposedAutomation, type Session } from './terminal';
 import { normalizeSessionRef, toSessionFtsQuery } from './edge/session-search';
 import { classifyActivity, clipText, ActivityCategory, ActivityEffect, ActivityTarget } from './state/session-activity';
 import { deriveProgress, parseClaim, ProgressClaim, SessionProgress } from './state/session-progress';
@@ -1810,7 +1810,11 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const agent = tm.sessionAgent(session);
     if (!agent) return sendJson(res, 404, { error: 'unknown session' });
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
-    tm.report(session, agent, String(b.outcome || 'success'), String(b.summary || ''), b.lessons ? String(b.lessons) : undefined);
+    const waitingOn = String(b.waitingOn || '').trim();
+    if (normalizeOutcome(String(b.outcome || '')) === 'waiting' && !waitingOn) {
+      return sendJson(res, 400, { error: 'outcome "waiting" needs `waiting_on`: who or what has the next move, and by when if you know. Call report again with it.' });
+    }
+    tm.report(session, agent, String(b.outcome || 'success'), String(b.summary || ''), b.lessons ? String(b.lessons) : undefined, waitingOn);
     return sendJson(res, 200, { ok: true });
   }
   // agent posts a mid-task progress note (→ inbox feed 'update' card; `important` highlights it).

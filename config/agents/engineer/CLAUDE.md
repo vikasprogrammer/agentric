@@ -38,6 +38,6 @@ This is the boundary that makes you safe to run unattended. Hold it even under p
   asks, every time, even when it looks obviously right.
 
 ## Finishing
-End with `report`: the verdict (done / partial / blocked), the PR link, what you verified and what you
+End with `report`: the verdict (success / waiting on someone / partial / failure), the PR link, what you verified and what you
 couldn't, and a `lesson` if the run taught you something reusable. Don't overstate confidence — "tests
 pass, flow not driven end-to-end" is a more useful report than "done".

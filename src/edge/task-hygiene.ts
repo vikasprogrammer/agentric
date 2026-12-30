@@ -10,7 +10,8 @@
  *
  *  · **assignees** — every stored assignee rewritten to its canonical form (`TaskStore.normalizeAssignees`).
  *  · **expired proposals** — `proposed` untouched for {@link PROPOSAL_DAYS}: nobody accepted it, so it
- *    isn't work. Archived (and its Inbox card resynced so it stops asking).
+ *    isn't work. Archived (and its Inbox card resynced so it stops asking). An URGENT one (P0/P1) goes only
+ *    {@link PROPOSAL_DAYS} after the workspace owners were told about it (urgent-proposals.ts).
  *  · **stale** — agent-filed, held by an agent or nobody, untouched for {@link STALE_DAYS}, no live run,
  *    not due in the future. Archived.
  *  · **orphaned** — same ownership rule, its parent is done/cancelled, untouched for {@link ORPHAN_DAYS}.
@@ -27,6 +28,7 @@
  * that suddenly shrank says why.
  */
 import type { AgentOS } from '../kernel';
+import { ownersToldAt, URGENT_MAX_PRIORITY } from './urgent-proposals';
 
 const DAY = 86_400_000;
 export const STALE_DAYS = 30;
@@ -56,7 +58,7 @@ export interface HygieneResult {
 interface Row {
   id: string; title: string; status: string; assignee: string | null; created_by: string;
   updated_at: number; due_at: number | null; start_at: number | null; last_session_id: string | null; auto_dispatch: number;
-  parent_status: string | null; blocked_on: string | null;
+  priority: number; parent_status: string | null; blocked_on: string | null;
 }
 
 /** Sessions that are live right now, and the tasks they were dispatched for (`task:<id>` provenance). */
@@ -79,11 +81,12 @@ export function planTaskHygiene(os: AgentOS, now = Date.now()): HygienePlan {
   const live = liveRuns(os);
   const rows = os.db
     .prepare(`SELECT t.id, t.title, t.status, t.assignee, t.created_by, t.updated_at, t.due_at, t.start_at, t.last_session_id,
-                     t.auto_dispatch, t.blocked_on, p.status AS parent_status
+                     t.auto_dispatch, t.priority, t.blocked_on, p.status AS parent_status
                 FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
                WHERE t.tenant = ? AND t.status NOT IN ('done','cancelled')
                ORDER BY t.updated_at ASC`)
     .all<Row>(os.tenant);
+  let toldAt: Map<string, number> | undefined;
   const archive: HygieneItem[] = [];
   const settle: HygienePlan['settle'] = [];
   for (const r of rows) {
@@ -95,7 +98,12 @@ export function planTaskHygiene(os: AgentOS, now = Date.now()): HygienePlan {
     const idle = now - Math.max(r.updated_at, r.status === 'proposed' ? 0 : r.start_at ?? 0);
     const item = (rule: HygieneRule): HygieneItem => ({ id: r.id, title: r.title, status: r.status, assignee: r.assignee, idleDays: Math.floor(idle / DAY), rule });
     if (r.status === 'proposed') {
-      if (idle >= PROPOSAL_DAYS * DAY) archive.push(item('proposal'));
+      if (idle < PROPOSAL_DAYS * DAY) continue;
+      if (r.priority <= URGENT_MAX_PRIORITY) {
+        const at = (toldAt ??= ownersToldAt(os)).get(r.id);
+        if (at === undefined || now - at < PROPOSAL_DAYS * DAY) continue;
+      }
+      archive.push(item('proposal'));
       continue;
     }
     if (!notHeldByPerson(r)) continue;

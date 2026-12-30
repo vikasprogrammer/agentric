@@ -68,6 +68,22 @@ console.log('\n\x1b[1mDerived outcome — rules over observed facts, not the age
   const reported = mkRun({ outcome: 'partial' });
   assert(verdictOf(reported).verdict === 'partial' && verdictOf(reported).basis === 'reported', 'the report is still used when it exists');
 
+  // Scorer v4: done its part, someone else has the next move. No result yet, so outside the rate.
+  const waiting = mkRun({ outcome: 'waiting' });
+  assert(verdictOf(waiting).verdict === 'waiting' && verdictOf(waiting).basis === 'reported', '`waiting` is its own verdict');
+  const said = (summary) => {
+    const id = mkRun({ outcome: 'partial' });
+    aos.audit.append({ ts: Date.now(), runId: id, tenant: aos.tenant, principal: 'agent:x', type: 'session.reported', data: { outcome: 'partial', summary } });
+    return verdictOf(id).verdict;
+  };
+  assert(said('PR #12 is open with CI green; the merge is waiting on a human.') === 'waiting', 'an older `partial` that says it waits on someone reads the same way');
+  assert(said('Fixed 3 of 5 pages, the other two are still to do.') === 'partial', 'half-done work is still partial');
+  assert(said('Deploy FAILED twice; waiting on the owner to look.') === 'partial', 'work that broke is not merely waiting');
+  const c1 = 'convo-waited';
+  mkRun({ convo: c1, at: NOW - 7200_000, outcome: 'waiting' });
+  mkRun({ convo: c1, at: NOW - 3600_000, outcome: 'success' });
+  assert(foldConversations(deriveRunOutcomes(aos, { since: 0, until: NOW + 1 })).find((c) => c.convoId === c1).verdict === 'success', 'waited, then finished: a success');
+
   const nothing = mkRun({});
   assert(verdictOf(nothing).verdict === 'unknown' && verdictOf(nothing).basis === 'no-evidence', 'no evidence stays honestly unknown');
 }

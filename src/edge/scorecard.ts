@@ -20,7 +20,7 @@
  *
  * `noop` (a run that called nothing) is reported beside the success rate, not inside it: an automation
  * that wakes, finds nothing to do and stops is not failing, and one that does nothing every time shows up
- * as a high noop share instead.
+ * as a high noop share instead. `waiting` is outside it for the same reason: a slow owner is not a bad agent.
  *
  * `reviewScorecard` is the hourly, spawn-free sweep that raises ONE owner/admin card when an agent turns
  * `degrading` and closes it when it recovers — guarded by the `scorecard.reviewed` audit event, like the
@@ -43,7 +43,7 @@ const Z = 1.96;
 
 export type ScoreVerdict = 'improving' | 'degrading' | 'steady' | 'too-few-runs';
 
-/** Outcome counts for one window. `rate` = success ÷ (n − noop), the work that was attempted. */
+/** Outcome counts for one window. `rate` = success ÷ (n − noop − waiting), the work that has a result. */
 export interface RateCell {
   from: number;
   to: number;
@@ -51,6 +51,8 @@ export interface RateCell {
   n: number;
   success: number;
   failure: number;
+  /** Its part is done and someone else has the next move: no result yet, so outside the rate. */
+  waiting: number;
   partial: number;
   incomplete: number;
   noop: number;
@@ -152,14 +154,18 @@ export function wilson(s: number, d: number): { lo: number; hi: number } | null 
   return { lo: Math.max(0, mid - half), hi: Math.min(1, mid + half) };
 }
 
+/** Conversations the success rate is a share of. */
+const hasResult = (v: ConversationOutcome['verdict']) => v !== 'abandoned' && v !== 'noop' && v !== 'waiting';
+const attemptedIn = (c: Pick<RateCell, 'n' | 'noop' | 'waiting'>) => c.n - c.noop - c.waiting;
+
 function cell(convos: ConversationOutcome[], from: number, to: number): RateCell {
-  const c: RateCell = { from, to, n: 0, success: 0, failure: 0, partial: 0, incomplete: 0, noop: 0, unknown: 0, rate: null, lo: null, hi: null };
+  const c: RateCell = { from, to, n: 0, success: 0, failure: 0, waiting: 0, partial: 0, incomplete: 0, noop: 0, unknown: 0, rate: null, lo: null, hi: null };
   for (const x of convos) {
     if (x.at < from || x.at >= to || x.verdict === 'abandoned') continue;
     c.n++;
     c[x.verdict]++;
   }
-  const d = c.n - c.noop;
+  const d = attemptedIn(c);
   if (d > 0) {
     c.rate = c.success / d;
     const ci = wilson(c.success, d)!;
@@ -261,7 +267,7 @@ function changesOf(os: AgentOS, agent: string, since: number): ChangeMark[] {
  * and `overlaps` says when later changes share the after-window.
  */
 export function changeEffects(list: ConversationOutcome[], changes: ChangeMark[], now = Date.now()): ChangePoint[] {
-  const attempted = list.filter((c) => c.verdict !== 'abandoned' && c.verdict !== 'noop').sort((a, b) => a.at - b.at);
+  const attempted = list.filter((c) => hasResult(c.verdict)).sort((a, b) => a.at - b.at);
   const days = new Map<string, ChangeMark[]>();
   for (const m of [...changes].sort((a, b) => a.at - b.at)) {
     const d = new Date(m.at).toISOString().slice(0, 10);
@@ -342,7 +348,7 @@ export function buildScorecard(os: AgentOS, opts: { now?: number; agents?: strin
     // Per kind of work: attempted (non-noop) conversations and successes in each window.
     const t = new Map<string, TriggerRow>();
     for (const c of list) {
-      if (c.verdict === 'abandoned' || c.verdict === 'noop' || c.at < baseFrom) continue;
+      if (!hasResult(c.verdict) || c.at < baseFrom) continue;
       const row = t.get(c.trigger) ?? { trigger: c.trigger, label: labelOf(c.trigger), recent: { d: 0, success: 0 }, baseline: { d: 0, success: 0 } };
       const side = c.at >= recentFrom ? row.recent : row.baseline;
       side.d++;
@@ -351,7 +357,7 @@ export function buildScorecard(os: AgentOS, opts: { now?: number; agents?: strin
     }
     const triggers = [...t.values()].sort((a, b) => b.recent.d + b.baseline.d - (a.recent.d + a.baseline.d));
     const sd = stratifiedDiff(triggers.map((r) => ({ s1: r.recent.success, d1: r.recent.d, s2: r.baseline.success, d2: r.baseline.d })));
-    const attempted = recent.n - recent.noop;
+    const attempted = attemptedIn(recent);
     const change = sd
       ? { diff: sd.diff, lo: sd.lo, hi: sd.hi, comparableRecent: sd.d1, comparableBaseline: sd.d2, coverage: attempted ? sd.d1 / attempted : 0 }
       : null;

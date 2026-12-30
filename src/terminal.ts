@@ -32,7 +32,8 @@ import { enrichArgs, autoClearsApproval, redactSecrets, commandText } from './go
 import { detectPastedCredential, credentialHoldMessage } from './governance/prompt-secrets';
 import { sessionModeDecision, sessionModeNotice, isSessionMode, type SessionMode } from './governance/session-mode';
 import { replaySandbox, replayRoots, replayRecordReason, replayRecordedMessage } from './governance/replay';
-import { readExecutedScripts, freshSince, type ScriptBody } from './governance/script-bodies';
+import { deleteReviewDecision, madeByThisRun, UNCLEAR_DELETE_HINT } from './governance/delete-scope';
+import { readExecutedScripts, freshSince, type ScriptBody, type Uploads } from './governance/script-bodies';
 import { protectedReadDecision } from './governance/protected-read';
 import { massKillDecision } from './governance/process-kill';
 import { isolateClaudeConfig } from './edge/config-isolation';
@@ -125,7 +126,7 @@ const PARKED_IDLE_MS = 30 * 60_000;
  *  path more often than it has to; the DB statement is a no-op mid-turn anyway. */
 const BUSY_STAMP_THROTTLE_MS = 30_000;
 
-/** The `report` tool's enum is `success | failure | partial`, but the loopback route stores whatever it
+/** The `report` tool's enum is `success | waiting | partial | failure`, but the loopback route stores whatever it
  *  is handed (`String(b.outcome || 'success')`), so agents have written `completed`, `progressed` and
  *  `blocked` into the column too — `src/edge/outcome.ts` already folds those in as synonyms when it
  *  derives a verdict, and the console now does the same. Normalising at the WRITE keeps one canonical
@@ -134,8 +135,9 @@ const BUSY_STAMP_THROTTLE_MS = 30_000;
  *  VERBATIM: the agent's own account beats a guess, and every reader has a pass-through for it. */
 const OUTCOME_SYNONYMS: Record<string, string> = {
   completed: 'success', progressed: 'partial', blocked: 'failure', error: 'failure',
+  awaiting: 'waiting', pending: 'waiting', on_hold: 'waiting',
 };
-const normalizeOutcome = (o: string): string => OUTCOME_SYNONYMS[o.trim().toLowerCase()] ?? o.trim().toLowerCase();
+export const normalizeOutcome = (o: string): string => OUTCOME_SYNONYMS[o.trim().toLowerCase()] ?? o.trim().toLowerCase();
 const VIDEO_MAX_DURATION_SEC = 60;         // clamp the requested clip length
 const VIDEO_MAX_REFERENCE_IMAGES = 20;     // the largest list any Atlas reference-to-video model takes (Wan 3.0)
 const VIDEO_MAX_PARAMS_BYTES = 8_192;      // model-specific knobs, not a media channel
@@ -978,12 +980,12 @@ export interface MemberNotice {
 /** The review kinds that are also a `messages.type` — i.e. everything an AGENT raises. `system.update`
  *  is deliberately excluded: it is an OS-raised notice delivered as a plain `notification` card, so it
  *  travels the DM path without inventing a message type nothing renders. */
-export type ReviewCardKind = Exclude<ReviewNotice['kind'], 'system.update'>;
+export type ReviewCardKind = Exclude<ReviewNotice['kind'], 'system.update' | 'task.proposal.urgent'>;
 
 export interface ReviewNotice {
   sessionId: string;
   agent: string;
-  kind: 'secret.request' | 'skill.proposed' | 'skill.request' | 'host.proposed' | 'policy.proposal' | 'automation.proposed' | 'agent.update.proposed' | 'goal.update.proposed' | 'connection.request' | 'connection.expired' | 'system.update';
+  kind: 'secret.request' | 'skill.proposed' | 'skill.request' | 'host.proposed' | 'policy.proposal' | 'automation.proposed' | 'agent.update.proposed' | 'goal.update.proposed' | 'connection.request' | 'connection.expired' | 'task.proposal.urgent' | 'system.update';
   title: string;
   summary: string;
   /** Whom to DM. Defaults (in the registry's `notifyReview`) to the `admins` tier — the audience nearly
@@ -7372,6 +7374,30 @@ export class TerminalManager {
     return { ok: true };
   }
 
+  /** The policy's verdict, with one engine-level refinement (delete-scope.ts): when the only destructive thing
+   *  in a call is a delete of named, bounded folders, the owner decides instead of a flat refusal. Everything
+   *  else in the policy still applies to the call, and the never tier still holds for every other delete. */
+  private classifyEffect(sessionId: string, agent: string, attempt: ActionAttempt): Decision {
+    const args = attempt.args;
+    const ctx = this.ctx(sessionId, agent);
+    if (Array.isArray(args.deleteReview) && args.deleteReview.length) {
+      const rest = this.os.policy.classify({ ...attempt, args: { ...args, destructive: false } }, ctx);
+      return stricterDecision(rest, deleteReviewDecision(args.deleteReview as string[], this.os.paths?.home));
+    }
+    const decision = this.os.policy.classify(attempt, ctx);
+    if (args.deleteUnclear === true && decision.effect === 'deny') return { ...decision, reason: `${decision.reason}. ${UNCLEAR_DELETE_HINT}` };
+    return decision;
+  }
+
+  /** Did this run create a given local path (delete-scope.ts)? */
+  private madeHere(sessionId: string, command: string): (abs: string) => boolean {
+    let started: number | undefined | null = null;
+    return (abs) => {
+      if (started === null) started = this.db.prepare('SELECT created_at FROM term_sessions WHERE id = ?').get<{ created_at: number }>(sessionId)?.created_at;
+      return madeByThisRun(abs, started ?? undefined, command, this.os.paths?.home);
+    };
+  }
+
   /** The script files a shell call EXECUTES (`bash x.sh`, `./x.sh`), read so the enricher classifies
    *  their bodies too — an action written to a file and then run is otherwise invisible to the gate
    *  (script-bodies.ts). Resolved from the agent's folder, where every session starts; only scripts
@@ -7382,8 +7408,16 @@ export class TerminalManager {
     const command = commandText(args.command) || commandText(input.command);
     if (!command) return [];
     const started = this.db.prepare('SELECT created_at FROM term_sessions WHERE id = ?').get<{ created_at: number }>(sessionId)?.created_at;
-    return readExecutedScripts(command, agentDir, freshSince(started));
+    // The shell's own directory (the hook reports it) beats the agent's folder: a script in a worktree the
+    // agent `cd`'d into two calls ago is still the script it runs.
+    const cwd = typeof args.cwd === 'string' && args.cwd.startsWith('/') ? args.cwd : agentDir;
+    let uploads = this.sessionUploads.get(sessionId);
+    this.sessionUploads.delete(sessionId); // re-inserted below: the map stays in least-recently-used order
+    this.sessionUploads.set(sessionId, (uploads ??= new Map()));
+    if (this.sessionUploads.size > 300) this.sessionUploads.delete(this.sessionUploads.keys().next().value!);
+    return readExecutedScripts(command, cwd, freshSince(started), uploads);
   }
+  private sessionUploads = new Map<string, Uploads>();
 
   private connectorAuthAlertAt = new Map<string, number>();
   private static readonly CONNECTOR_AUTH_ALERT_COOLDOWN_MS = 6 * 60 * 60_000;
@@ -7483,7 +7517,7 @@ export class TerminalManager {
     const scriptBodies = this.scriptsRun(sessionId, capability, rawArgs, agentDir);
     const rawInput = (rawArgs.input && typeof rawArgs.input === 'object' ? rawArgs.input : rawArgs) as Record<string, unknown>;
     const rawCommand = commandText(rawArgs.command) || commandText(rawInput.command);
-    const args = enrichArgs(capability, rawArgs, this.emailOrgDomains(), agentDir, this.os.settings.enrichPatterns(), hostGrants, scriptBodies);
+    const args = enrichArgs(capability, rawArgs, this.emailOrgDomains(), agentDir, this.os.settings.enrichPatterns(), hostGrants, scriptBodies, this.madeHere(sessionId, rawCommand));
     // An outbound email is its own governed capability: reclassify so the policy gates it by recipient
     // (internal → green, external → yellow) instead of the generic connector-mutation tier.
     if (args.emailSend === true) {
@@ -7525,7 +7559,7 @@ export class TerminalManager {
       capability = normalizedCap;
     }
     const attempt: ActionAttempt = { capabilityId: capability, args, reasoning };
-    let decision: Decision = this.os.policy.classify(attempt, this.ctx(sessionId, agent));
+    let decision: Decision = this.classifyEffect(sessionId, agent, attempt);
     // Host governance is applied by the ENGINE (not the editable policy), so enabling it works on any
     // tenant even if its persisted policy predates the host rules. Combine with the policy verdict, most
     // restrictive wins — so the never-tier (`ssh box 'rm -rf /'`) still denies, while an ungranted reach
@@ -7555,10 +7589,11 @@ export class TerminalManager {
     // Read/Glob/Grep, so a Bash read of the tenant DB, the vault key or ~/.claude went through. Raw command
     // (heredoc bodies included) + the bodies of scripts it runs. Unconditional, deny-only, ssh.exec exempt.
     if (rawCommand) {
-      decision = stricterDecision(decision, protectedReadDecision(capability, rawCommand, agentDir, scriptBodies, this.os.paths?.home));
+      const localScripts = scriptBodies.filter((b) => !b.remote); // guards about THIS machine's files
+      decision = stricterDecision(decision, protectedReadDecision(capability, rawCommand, agentDir, localScripts, this.os.paths?.home));
       // Mass-kill guard (governance/process-kill.ts): a loose `pkill` reaches this server and every session,
       // since they all run as one OS user. Unconditional, deny-only, ssh.exec exempt.
-      decision = stricterDecision(decision, massKillDecision(capability, rawCommand, scriptBodies, this.os.paths?.home));
+      decision = stricterDecision(decision, massKillDecision(capability, rawCommand, localScripts, this.os.paths?.home));
     }
     // Session mode (governance/session-mode.ts): a person set this run to draft-only or read-only. Engine-
     // level like the guards above, so it holds whatever the tenant's policy says.
@@ -7667,7 +7702,9 @@ export class TerminalManager {
     // Context-aware `ask` (governance P5): if an attended human who can approve this level started the
     // run, clear it without a self-addressed card — audited as auto-approved. The never tier (deny)
     // already returned above, so this can never auto-clear an irreversible action.
-    const approver = this.attendedApprover(sessionId, decision.level);
+    // A delete is the exception: it was refused outright until it became reviewable, and starting a run is not
+    // the same as having seen these paths.
+    const approver = args.deleteReview ? null : this.attendedApprover(sessionId, decision.level);
     if (approver) {
       this.audit(sessionId, agent, 'approval.auto_approved', { capability, level: decision.level, by: approver.email, reason: decision.reason });
       return { decision: 'allow' };
@@ -7919,14 +7956,15 @@ export class TerminalManager {
     const scriptBodies = this.scriptsRun(sessionId, capability, args, agentDir);
     const input = (args.input && typeof args.input === 'object' ? args.input : args) as Record<string, unknown>;
     const command = commandText(args.command) || commandText(input.command);
-    const enriched = enrichArgs(capability, args, this.emailOrgDomains(), agentDir, this.os.settings.enrichPatterns(), undefined, scriptBodies);
+    const enriched = enrichArgs(capability, args, this.emailOrgDomains(), agentDir, this.os.settings.enrichPatterns(), undefined, scriptBodies, this.madeHere(sessionId, command));
     const cap = enriched.emailSend === true
       ? 'email.send'
       : resolveCapability(capability, typeof enriched.tool === 'string' ? enriched.tool : undefined);
-    const decision = this.os.policy.classify({ capabilityId: cap, args: enriched, reasoning: '' }, this.ctx(sessionId, agent));
+    const decision = this.classifyEffect(sessionId, agent, { capabilityId: cap, args: enriched, reasoning: '' });
     if (!command) return decision;
-    const guarded = stricterDecision(decision, protectedReadDecision(cap, command, agentDir, scriptBodies, this.os.paths?.home));
-    return stricterDecision(guarded, massKillDecision(cap, command, scriptBodies, this.os.paths?.home));
+    const localScripts = scriptBodies.filter((b) => !b.remote);
+    const guarded = stricterDecision(decision, protectedReadDecision(cap, command, agentDir, localScripts, this.os.paths?.home));
+    return stricterDecision(guarded, massKillDecision(cap, command, localScripts, this.os.paths?.home));
   }
 
   /**
@@ -8461,6 +8499,28 @@ export class TerminalManager {
       catch { /* out-of-band push is advisory */ }
     }
     return id;
+  }
+
+  /** The open card on a system topic, if any. */
+  openSystemCard(topic: string): { id: string; args?: unknown } | undefined {
+    const r = this.db.prepare(`SELECT id, args FROM messages WHERE session_id = ? AND status = 'open' ORDER BY created_at DESC LIMIT 1`).get<{ id: string; args: string | null }>(`system:${topic}`);
+    if (!r) return undefined;
+    try { return { id: r.id, args: r.args ? JSON.parse(r.args) : undefined }; } catch { return { id: r.id }; }
+  }
+
+  /** Rewrite a standing system card in place: no DM, and its read state stands. */
+  updateSystemCard(id: string, card: { title: string; body: string; args: Record<string, unknown> }): void {
+    this.db.prepare('UPDATE messages SET title = ?, body = ?, args = ? WHERE id = ?').run(card.title, card.body, JSON.stringify(card.args), id);
+  }
+
+  /** DM someone about urgent proposed tasks; the Inbox card already exists. */
+  pushUrgentProposals(input: { title: string; summary: string; audience: Audience; link: { page: string; detail?: string; label?: string } }): void {
+    try { this.reviewNotifier?.({ sessionId: 'system:urgent-proposals', agent: 'system', kind: 'task.proposal.urgent', ...input }); } catch { /* advisory */ }
+  }
+
+  /** Mark the open review card holding this proposed task unread again. */
+  resurfaceTaskProposal(taskId: string): void {
+    this.db.prepare(`UPDATE message_state SET read_at = NULL WHERE message_id IN (SELECT id FROM messages WHERE type = 'task.proposed' AND status = 'open' AND args LIKE ?)`).run(`%"${taskId}"%`);
   }
 
   /** Close an OS-raised card (the watcher superseding its own earlier notice when origin moves on, or
@@ -9719,9 +9779,13 @@ export class TerminalManager {
    *  `lessons` note is the agent's deliberate "encode this for my future self" at the reflective moment
    *  of finishing — stored as a durable semantic memory (distinct from the mechanical end-of-session
    *  episode), so the next run recalls the lesson, not just that a session happened. */
-  report(sessionId: string, agent: string, outcome: string, summary: string, lessons?: string): void {
+  report(sessionId: string, agent: string, outcome: string, summary: string, lessons?: string, waitingOn?: string): void {
     if (this.hasCompleted(sessionId)) return;
     outcome = normalizeOutcome(outcome);
+    const on = outcome === 'waiting' ? (waitingOn ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+    // On the summary itself, so every place that shows a run's result also says who has the next move.
+    const did = summary;
+    if (on) summary = `${summary.trim()}\n\nWaiting on: ${on}`.trim();
     this.clearNotifications(sessionId);
     this.addMessage({ type: 'completed', sessionId, agent, title: `Completed — ${agent}`, body: summary || '(no summary)', status: 'open', outcome, audienceKind: 'sessionOwner', audienceId: sessionId });
     // A task-dispatched run signs off IN its task's Discussion too (§3.2), so the delegate's closing note
@@ -9732,19 +9796,19 @@ export class TerminalManager {
     // Close the chat loop: a chat-triggered run's completion goes back to the thread the human pinged
     // from, not just the console. No-op for non-chat runs. The agent's own `slack_reply`/`discord_reply`
     // still work for finer-grained replies; this guarantees the outcome lands even if it never called them.
-    const mark = outcome === 'success' ? '✅' : outcome === 'failure' ? '❌' : '☑️';
+    const mark = outcome === 'success' ? '✅' : outcome === 'failure' ? '❌' : outcome === 'waiting' ? '⏳' : '☑️';
     const inboxLink = consolePage(this.publicOrigin, 'inbox');
-    try { this.chatMirror?.(sessionId, (p) => `${mark} ${agent} finished (${outcome}).\n${summary || '(no summary)'}\n${chatLink(p, inboxLink, 'Open in Agentric')}`); } catch { /* advisory */ }
+    try { this.chatMirror?.(sessionId, (p) => `${mark} ${agent} ${outcome === 'waiting' ? 'did its part and is waiting' : `finished (${outcome})`}.\n${summary || '(no summary)'}\n${chatLink(p, inboxLink, 'Open in Agentric')}`); } catch { /* advisory */ }
     try { this.runResultSink?.(sessionId, agent, 'report', outcome, summary); } catch { /* advisory */ }
     // Rename the session from the agent's own summary — an AI-written label that reflects what the run
     // actually did, replacing the provisional title (the task text / automation name set at spawn).
     // Claude Code's internal /resume summaries aren't available for governed sessions (headless `-p`
     // never persists one), so the agent's report is the reliable source. Skip when empty so a good
     // title isn't blanked.
-    const aiTitle = titleFromSummary(summary);
+    const aiTitle = titleFromSummary(did);
     if (aiTitle) this.db.prepare("UPDATE term_sessions SET title = ?, status = 'done', busy_since = NULL, updated_at = ? WHERE id = ?").run(aiTitle, Date.now(), sessionId);
     else this.db.prepare("UPDATE term_sessions SET status = 'done', busy_since = NULL, updated_at = ? WHERE id = ?").run(Date.now(), sessionId);
-    this.audit(sessionId, agent, 'session.reported', { outcome, summary });
+    this.audit(sessionId, agent, 'session.reported', { outcome, summary, ...(on ? { waitingOn: on } : {}) });
     // Deliberate semantic memory — the agent's note to its future self. Higher importance than an
     // auto-episode (0.7 vs 0.5), private to this agent (broadly-useful facts go via `remember` shared).
     const lesson = (lessons ?? '').trim();
@@ -12693,7 +12757,7 @@ const ACTION_KEY_IGNORED = new Set(['description', 'timeout', 'run_in_background
  *  calls share a key only if they would do the same thing (same command / same connector input). */
 export function approvalActionKey(capability: string, args: Record<string, unknown>): string {
   const input = (args.input && typeof args.input === 'object' ? args.input : args) as Record<string, unknown>;
-  const facts = new Set(['destructive', 'risky', 'brief', 'scriptsInspected', 'cwd']);
+  const facts = new Set(['destructive', 'risky', 'brief', 'scriptsInspected', 'cwd', 'deleteReview', 'deleteUnclear']);
   const clean: Record<string, unknown> = {};
   for (const k of Object.keys(input).sort()) {
     if (ACTION_KEY_IGNORED.has(k) || (input === args && facts.has(k))) continue;

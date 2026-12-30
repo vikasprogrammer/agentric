@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* The OUTCOME vocabulary — what a finished run says came of it.
  *
- * The `report` tool's enum is success|failure|partial, but the loopback route stores whatever it is
+ * The `report` tool's enum is success|waiting|partial|failure, but the loopback route stores whatever it is
  * handed (`String(b.outcome || 'success')`), so `completed`, `progressed` and `blocked` are all in the
  * live data. `src/edge/outcome.ts` folds them in as synonyms; the console mapped NONE of them, so a chain
  * node that had reported `completed` rendered `done` — identical to a run that never reported at all —
@@ -57,6 +57,16 @@ for (const v of ['success', 'partial', 'failure']) {
   const id = mk();
   tm.report(id, 'agent-demo', v, 'did the thing');
   assert(row(id).outcome === v, `\`${v}\` is unchanged`);
+}
+
+console.log('\n\x1b[1m2b) `waiting` says who has the next move\x1b[0m');
+{
+  const id = mk();
+  tm.report(id, 'agent-demo', 'waiting', 'PR #12 is open with CI green.', undefined, 'Priya to merge PR #12');
+  const card = aos.db.prepare("SELECT body, outcome FROM messages WHERE session_id = ? AND type = 'completed'").get(id);
+  assert(row(id).outcome === 'waiting' && card.outcome === 'waiting', 'stored as its own outcome', row(id).outcome);
+  assert(card.body.includes('PR #12 is open') && card.body.includes('Waiting on: Priya to merge PR #12'), 'the card names who', card.body);
+  assert(!/Waiting on/.test(row(id).title), 'the run title is what it did', row(id).title);
 }
 
 console.log('\n\x1b[1m3) casing/whitespace normalise; an UNKNOWN word is kept verbatim\x1b[0m');

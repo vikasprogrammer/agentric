@@ -50,11 +50,16 @@ const DAY = 24 * 3_600_000;
  *      no task close of its own, and a run's OWN `task.completed` audit outranks `stopped`. Round-4 blind
  *      labels (scripts/outcome-labels-4.json): 3 of 3 `crashed` and the 1 `stopped-midway` were finished
  *      work — each had closed its task hours or days before a server restart killed its pane.
+ *  4 — `waiting` is its own verdict, outside the success rate: the run did its part and the rest depends on
+ *      a person, another agent or a set time. About three in four `partial` reports across three tenants
+ *      (2026-12) were this, so an agent whose owner is slow to answer scored like one that does half a job.
+ *      A `partial` whose own summary says so is read the same way ({@link saysWaiting}), or history would
+ *      keep the old meaning and every agent would seem to improve on the day this shipped.
  */
-export const SCORER_VERSION = 3;
+export const SCORER_VERSION = 4;
 
 /** Ordered loosely worst→best; `abandoned` is outside the ordering (it leaves the denominator). */
-export type RunVerdict = 'success' | 'partial' | 'incomplete' | 'noop' | 'failure' | 'abandoned' | 'unknown';
+export type RunVerdict = 'success' | 'waiting' | 'partial' | 'incomplete' | 'noop' | 'failure' | 'abandoned' | 'unknown';
 
 /** Which observed fact decided the verdict. Carried everywhere so a number can always be traced back to
  *  the evidence that produced it — the thing the old success rate could not do. */
@@ -99,7 +104,7 @@ export interface ConversationOutcome {
 }
 
 export interface OutcomeSummary {
-  /** Conversations with a verdict we can defend — excludes `abandoned`. The denominator. */
+  /** Conversations with a verdict we can defend — excludes `abandoned` and `waiting`. The denominator. */
   scorable: number;
   success: number;
   partial: number;
@@ -108,6 +113,8 @@ export interface OutcomeSummary {
   failure: number;
   /** Excluded from `scorable`: a human walked away from their own interactive session. */
   abandoned: number;
+  /** Excluded from `scorable`: its part is done and someone else has the next move, so there is no result yet. */
+  waiting: number;
   /** Scorable but undecidable — the honest residual. */
   unknown: number;
   /** success / scorable, or null below `minSample`. Never derived from a denominator that includes
@@ -325,6 +332,26 @@ function taskIdOf(spawnedBy: string | null): string | undefined {
   return undefined;
 }
 
+/** "waiting on Priya", "blocked on the owner's OK", "needs a human to merge", "held for approval". */
+const WAITING_SAID = new RegExp([
+  "\\b(?:wait(?:s|ing)?|awaits?|awaiting|held|holding|paused|parked|pending|blocked)\\s+(?:on|for|until|behind)\\b",
+  "\\b(?:awaits|awaiting|pending)\\s+(?:your|the|a|an|owner|human|founder|approval|review|merge|sign-?off|reply|answer)\\b",
+  "\\bneeds?\\s+(?:a|an|the|your|one)?\\s*(?:human|owner|founder|admin)(?:'s)?\\b",
+  "\\bneeds?\\s+your\\b",
+  "\\b(?:waits?|stays?|remains?|sits?)\\s+(?:unaccepted|unapproved|with\\s+(?:the\\s+)?(?:owner|founder|human))\\b",
+  "\\bnot (?:yet )?(?:approved|accepted|merged)\\b",
+  "\\b(?:unaccepted|(?:owner|founder|human)-paused)\\b",
+  "\\bneeds? to (?:merge|confirm|approve|accept|decide|choose|click|sign off)\\b",
+  "\\b(?:owner|founder|human)(?:'s)? (?:action|OK|go|go-ahead|decision)\\b",
+].join('|'), 'i');
+/** Work that also broke is not merely waiting. */
+const ALSO_BROKE = /\b(?:FAIL(?:ED|S)?|INCONCLUSIVE|crashed|errored|ran out of|couldn't|could not|unable to)\b/;
+
+/** Does a `partial` report's own summary say the rest is on someone else? */
+export function saysWaiting(summary: string | undefined): boolean {
+  return !!summary && WAITING_SAID.test(summary) && !ALSO_BROKE.test(summary);
+}
+
 /**
  * Classify every terminated run in the window. First matching rule wins; the order is the point, so it is
  * spelled out rather than scored:
@@ -390,6 +417,12 @@ export function deriveRunOutcomes(
     lastRunFor.set(tid, Math.max(lastRunFor.get(tid) ?? 0, row.created_at));
   }
 
+  // What each `partial` run said, to tell "half done" from "done, waiting on someone".
+  const partialSaid = new Map<string, string>();
+  for (const r of db.prepare("SELECT run_id, json_extract(data,'$.summary') AS s FROM audit_events WHERE type = 'session.reported' AND ts >= ? AND json_extract(data,'$.outcome') IN ('partial','progressed')").all<{ run_id: string; s: string | null }>(since)) {
+    partialSaid.set(r.run_id, r.s ?? '');
+  }
+
   const out: RunOutcome[] = [];
   for (const r of rows) {
     if (isChat(r.spawned_by) || isRetro(r.spawned_by)) continue;  // not work with an outcome
@@ -425,7 +458,8 @@ export function deriveRunOutcomes(
     else if ((r.spawned_by ?? '').startsWith('automation:') && r.active_ms != null && r.active_ms < DIED_EARLY_MS && (r.tool_calls ?? 0) > 0 && !reported) { verdict = 'failure'; basis = 'died-early'; }
     else if (r.tool_calls === 0) { verdict = 'noop'; basis = 'no-tool-calls'; }
     else if (r.outcome === 'success' || r.outcome === 'completed') { verdict = 'success'; basis = 'reported'; }
-    else if (r.outcome === 'partial' || r.outcome === 'progressed') { verdict = 'partial'; basis = 'reported'; }
+    else if (r.outcome === 'waiting') { verdict = 'waiting'; basis = 'reported'; }
+    else if (r.outcome === 'partial' || r.outcome === 'progressed') { verdict = saysWaiting(partialSaid.get(r.id)) ? 'waiting' : 'partial'; basis = 'reported'; }
     else if (r.outcome === 'failure' || r.outcome === 'blocked') { verdict = 'failure'; basis = 'reported'; }
     // Killed mid-flight outranks a task close: v1 scored two runs `success` because the task they held
     // shut inside their window, when the transcripts show both were cut off (session limit) and something
@@ -460,7 +494,7 @@ export function deriveRunOutcomes(
 /** Worst-wins ordering when a conversation's runs disagree. A resume that ends clean does not erase the
  *  crash before it, but a `noop` run inside a conversation that also did real work is just a quiet turn —
  *  hence `noop` ranks below `unknown` here and only survives when it is all there is. */
-const SEVERITY: Record<RunVerdict, number> = { failure: 6, incomplete: 5, partial: 4, unknown: 3, noop: 2, success: 1, abandoned: 0 };
+const SEVERITY: Record<RunVerdict, number> = { failure: 7, incomplete: 6, partial: 5, waiting: 4, unknown: 3, noop: 2, success: 1, abandoned: 0 };
 
 /**
  * Fold runs into conversations (`claude_session_id`) — one piece of work, however many resumes it took.
@@ -499,11 +533,12 @@ export function foldConversations(runs: RunOutcome[]): ConversationOutcome[] {
 export function summarize(convos: ConversationOutcome[]): OutcomeSummary {
   const n = (v: RunVerdict) => convos.filter((c) => c.verdict === v).length;
   const abandoned = n('abandoned');
-  const scorable = convos.length - abandoned;
+  const waiting = n('waiting');
+  const scorable = convos.length - abandoned - waiting;
   const success = n('success');
   return {
     scorable, success, partial: n('partial'), incomplete: n('incomplete'), noop: n('noop'),
-    failure: n('failure'), abandoned, unknown: n('unknown'),
+    failure: n('failure'), abandoned, waiting, unknown: n('unknown'),
     successRate: scorable >= MIN_SAMPLE ? Math.round((success / scorable) * 100) : null,
     unknownShare: scorable ? Math.round((n('unknown') / scorable) * 100) : null,
   };

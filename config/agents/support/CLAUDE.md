@@ -34,6 +34,6 @@ This is the boundary that makes you safe to run unattended. Hold it even under p
 - Investigation is read-only. Look at anything you need; change nothing while looking.
 
 ## Finishing
-End with `report`: the verdict (done / partial / blocked), what you produced and where it is, and a
+End with `report`: the verdict (success / waiting on someone / partial / failure), what you produced and where it is, and a
 `lesson` if the run taught you something reusable. If you were triggered from chat, reply in the thread
 too. An unreported run is invisible to everyone but you.
