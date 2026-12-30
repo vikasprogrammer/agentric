@@ -70,7 +70,7 @@ import { type ChatArtifactRef, type ChatKbRef, type ChatAppRef } from './edge/co
 import { summarizeConversation } from './edge/summarize';
 import { artifactThumb } from './edge/artifact-thumbs';
 import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
-import { listFindings, pendingCounts, pendingFindings } from './edge/retro';
+import { blockerCounts, listBlockers, listFindings, pendingCounts, pendingFindings, type BlockerStatus } from './edge/retro';
 import { buildScorecard, type Scorecard } from './edge/scorecard';
 /** One scorecard per tenant runtime, kept a minute: it is recomputed from runs, never stored. */
 const scorecardCache = new WeakMap<object, { at: number; card: Scorecard }>();
@@ -1195,6 +1195,14 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (!agent) return sendJson(res, 404, { error: 'unknown session' });
     if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
     return sendJson(res, 200, autos.retro.propose(session, agent, b));
+  }
+  if (method === 'POST' && p === '/api/agent/retro/block') {
+    const b = await readBody(req);
+    const session = String(b.session || '');
+    const agent = tm.sessionAgent(session);
+    if (!agent) return sendJson(res, 404, { error: 'unknown session' });
+    if (!sessionSecretOk(session)) return sendJson(res, 403, { error: 'bad session secret' });
+    return sendJson(res, 200, autos.retro.block(session, agent, b));
   }
   if (method === 'POST' && p === '/api/agent/retro/withdraw') {
     const b = await readBody(req);
@@ -3852,7 +3860,25 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   }
   if (method === 'GET' && p === '/api/retro/pending/counts') {
     if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
-    return sendJson(res, 200, { counts: pendingCounts(os) });
+    return sendJson(res, 200, { counts: pendingCounts(os), blockers: blockerCounts(os) });
+  }
+  // Blockers (docs/insights-plan.md step 1): what holds agents back that only a person can fix. `status`
+  // defaults to open; `all` adds the closed ones from the last 30 days, for the page's history fold.
+  if (method === 'GET' && p === '/api/retro/blockers') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const st = url.searchParams.get('status') || 'open';
+    const agent = url.searchParams.get('agent') || undefined;
+    const list = st === 'all'
+      ? listBlockers(os, { agent }).filter((b) => b.status === 'open' || Date.now() - (b.decidedAt ?? b.updatedAt) <= 30 * 86_400_000)
+      : listBlockers(os, { agent, status: st as BlockerStatus });
+    return sendJson(res, 200, { blockers: list.filter((b) => os.agents.get(b.agent)), config: os.settings.retroConfig() });
+  }
+  const blockerDecide = p.match(/^\/api\/retro\/blockers\/([\w.-]+)\/(fixed|dismiss)$/);
+  if (method === 'POST' && blockerDecide) {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const b = await readBody(req);
+    const out = autos.retro.decideBlocker(blockerDecide[1], blockerDecide[2] === 'fixed' ? 'fixed' : 'dismissed', me.email, b.note ? String(b.note) : undefined);
+    return sendJson(res, out.ok ? 200 : 409, out);
   }
   // Approve / reject several at once. Decided oldest first, so two edits to one prompt land in the order
   // they were proposed; each re-resolves against the prompt as the previous one left it, and one that no

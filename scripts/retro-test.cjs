@@ -351,6 +351,97 @@ const PROMPT = [
   assert(p2.denials.length === 2 && p2.denials.every((d) => d.capability === 'shell.exec' && d.reason), 'the pack lists denials per rule, with the reason', p2.denials);
   assert(/protected path/.test(buildTask(p2, 'today')) && !/\/Users\/x/.test(buildTask(p2, 'today')), 'reasons are shown with paths blanked', '');
 
+  console.log('\n\x1b[1m9) blockers: what only a person can fix\x1b[0m');
+  const BLOCKED = mk('blocked-bot', '# Blocked\n\nRefund customers through Stripe.\n');
+  const t9 = Date.now();
+  const costRun = (title, at, cost, convo) => {
+    const id = run(BLOCKED, 'down', at, title);
+    db.prepare('UPDATE term_sessions SET cost_usd = ?, claude_session_id = COALESCE(?, claude_session_id) WHERE id = ?').run(cost, convo ?? null, id);
+    return id;
+  };
+  const s1 = costRun('Refund #1', t9 - 5 * H, 1.5, 'convo-shared');
+  const s2 = costRun('Refund #1 (resumed)', t9 - 4 * H, 2.5, 'convo-shared');
+  const s3 = costRun('Refund #2', t9 - 3 * H, 1.0);
+  const bStart = autos.retro.runFor(BLOCKED, { now: t9, since: t9 - 24 * H });
+  assert(bStart.spawned, 'a blocked agent gets its retro', bStart.reason);
+  assert(/retro_block/.test(buildTask(bStart.pack, 'today')) && /only a person can fix/.test(buildTask(bStart.pack, 'today')), 'the brief asks for blockers');
+  const bSecret = db.prepare('SELECT secret FROM term_sessions WHERE id = ?').get(bStart.sessionId).secret;
+  const block = (body, session = bStart.sessionId, sec = bSecret) => fetch(base + '/api/agent/retro/block', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-aos-secret': sec }, body: JSON.stringify({ session, ...body }),
+  }).then((x) => x.json());
+  const stripe = { title: 'No Stripe access for refunds', kind: 'access', what: 'Every refund run stops at the Stripe call: the connection is missing.', ask: 'Connect Stripe for the support account in Connections.', evidence: [s1, s2, s3] };
+  r = await block({ ...stripe, evidence: [bad1] });
+  assert(!r.ok && /not runs from this retro/.test(r.error), 'a blocker must cite its own retro\'s runs', r);
+  r = await block({ ...stripe, kind: 'vibes' });
+  assert(!r.ok && /kind must be one of/.test(r.error), 'an unknown kind is refused', r);
+  r = await block({ ...stripe, ask: '' });
+  assert(!r.ok && /ask is required/.test(r.error), 'the concrete ask is required', r);
+  r = await block(stripe, started.sessionId, secret);
+  assert(!r.ok && /another agent|not runs/.test(r.error), "another agent's retro cannot file it", r);
+  const b1 = await block(stripe);
+  assert(b1.ok && b1.id.startsWith('rbk_') && /3 runs, \$3\.50/.test(b1.message), 'filed and priced by the server: a resumed conversation counts once, at its highest cost', b1);
+  assert(diskOf(BLOCKED).includes('Refund customers'), 'filing a blocker changes nothing about the agent');
+  r = await block({ ...stripe, title: 'no stripe access, for refunds!' });
+  assert(!r.ok && r.error.includes(`updates: "${b1.id}"`), 'the same blocker again is refused with the updates hint', r);
+  const others = [];
+  for (const t of ['Slack bot not in #support', 'Refund policy page is out of date']) others.push(await block({ ...stripe, title: t, kind: 'config' }));
+  assert(others.every((x) => x.ok), 'up to 3 new blockers per retro', others);
+  r = await block({ ...stripe, title: 'A fourth one', kind: 'other' });
+  assert(!r.ok && /at most 3/.test(r.error), 'a fourth new blocker is refused', r);
+  r = await block({ updates: b1.id, evidence: [s3], what: 'Still no Stripe: two more refunds stalled.' });
+  assert(r.ok && /Updated/.test(r.message), 'updates adds runs to an open blocker (not counted as new)', r);
+  const bCard = db.prepare("SELECT title, status, args FROM messages WHERE type = 'retro.findings' AND title LIKE 'blocked-bot%'").get();
+  assert(bCard && /blocked on 3 things only a person can fix/.test(bCard.title) && bCard.status === 'open' && JSON.parse(bCard.args).blockers === 3, "the retro's card counts its blockers", bCard);
+  let bp = buildPack(aos, BLOCKED, t9 - 24 * H, t9 + 1);
+  assert(bp.blockers.filter((b) => b.status === 'open').length === 3 && buildTask(bp, 'today').includes(b1.id), 'the next pack lists open blockers by id');
+  assert(skipReason(bp) === null || !/await review/.test(skipReason(bp) || ''), 'open blockers do not count toward the review backpressure');
+  const { listBlockers, rankBlockers } = require(path.join(ROOT, 'dist/edge/retro.js'));
+  const lb = listBlockers(aos, { agent: BLOCKED, status: 'open' });
+  const stripeRow = lb.find((b) => b.id === b1.id);
+  assert(stripeRow.runs === 3 && stripeRow.costUsd === 3.5, 'cost: one conversation resumed twice counts once at its max ($2.50) + $1.00', stripeRow);
+  const ranked = rankBlockers([{ ...stripeRow, kind: 'access', costUsd: 9 }, { ...stripeRow, id: 'sec', kind: 'security', costUsd: 0 }]);
+  assert(ranked[0].id === 'sec', 'security ranks first whatever it cost', ranked.map((b) => b.id));
+
+  // A person closes them.
+  const sec = (k) => db.prepare('SELECT * FROM retro_blockers WHERE id = ?').get(k);
+  const listed = await fetch(base + '/api/retro/blockers?status=open', { headers: { cookie } }).then((x) => x.json());
+  assert(listed.blockers?.length === 3 && listed.blockers.every((b) => b.agent === BLOCKED && b.status === 'open'), 'GET /api/retro/blockers lists the open ones', listed);
+  const fx = await fetch(base + `/api/retro/blockers/${b1.id}/fixed`, { method: 'POST', headers: { cookie } }).then((x) => x.json());
+  assert(fx.ok && sec(b1.id).status === 'fixed' && sec(b1.id).decided_by === owner.email, 'a person marks it fixed', fx);
+  const cnt = await fetch(base + '/api/retro/pending/counts', { headers: { cookie } }).then((x) => x.json());
+  assert(cnt.blockers?.[BLOCKED] === 2, 'the agents-list counts carry open blockers', cnt);
+  let d;
+  d = autos.retro.decideBlocker(others[0].id, 'dismissed', 'owner@example.com', 'the bot is in #support-team on purpose');
+  assert(d.ok && sec(others[0].id).note.includes('on purpose'), 'or dismisses it, with a note', d);
+  d = autos.retro.decideBlocker(b1.id, 'dismissed', owner.email);
+  assert(!d.ok && /already fixed/.test(d.error), 'only an open blocker is decided', d);
+  const bw = await fetch(base + '/api/agent/retro/withdraw', { method: 'POST', headers: { 'content-type': 'application/json', 'x-aos-secret': bSecret }, body: JSON.stringify({ session: bStart.sessionId, id: others[1].id, reason: 'The page was updated this morning.' }) }).then((x) => x.json());
+  assert(bw.ok && sec(others[1].id).status === 'withdrawn', 'retro_withdraw withdraws an open blocker', bw);
+
+  // The next retro: a dismissed one cannot be re-filed; a fixed one that is back reopens as "came back".
+  db.prepare("UPDATE term_sessions SET status = 'done' WHERE id = ?").run(bStart.sessionId);
+  const t10 = t9 + 2 * H;
+  const s4 = costRun('Refund #3', t10 - 30 * 60_000, 0.8);
+  const bStart2 = autos.retro.runFor(BLOCKED, { now: t10, force: true });
+  assert(bStart2.spawned, 'the next retro runs', bStart2.reason);
+  bp = bStart2.pack;
+  const brief2 = buildTask(bp, 'tomorrow');
+  assert(brief2.includes('Blockers a person closed recently') && brief2.includes('on purpose'), 'and is shown what a person closed, with their note');
+  const bSecret2 = db.prepare('SELECT secret FROM term_sessions WHERE id = ?').get(bStart2.sessionId).secret;
+  const block2 = (body) => block(body, bStart2.sessionId, bSecret2);
+  r = await block2({ ...stripe, title: 'Slack bot not in #support', kind: 'config', evidence: [s4] });
+  assert(!r.ok && /dismissed/.test(r.error) && /on purpose/.test(r.error), 're-filing a dismissed blocker is refused, quoting the person', r);
+  r = await block2({ updates: others[0].id, evidence: [s4] });
+  assert(!r.ok && /dismissed/.test(r.error), 'and so is updating it', r);
+  r = await block2({ updates: b1.id, evidence: [s1] });
+  assert(!r.ok && /cite the runs from this window/.test(r.error), 'reopening a fixed blocker needs NEW runs', r);
+  r = await block2({ updates: b1.id, evidence: [s4] });
+  const back = sec(b1.id);
+  assert(r.ok && back.status === 'open' && back.reopened === 1 && back.note.includes(`came back after ${owner.email} marked it fixed`), 'a fixed blocker that is back reopens as "came back"', { r, back });
+  const card2 = db.prepare("SELECT title FROM messages WHERE type = 'retro.findings' AND title LIKE 'blocked-bot%' ORDER BY created_at DESC LIMIT 1").get();
+  assert(/blocked on 1 thing/.test(card2.title), "the reopened blocker is on today's card", card2);
+  assert(db.prepare("SELECT COUNT(*) n FROM audit_events WHERE type IN ('retro.blocker.filed','retro.blocker.updated','retro.blocker.fixed','retro.blocker.dismissed','retro.blocker.withdrawn','retro.blocker.reopened')").get().n === 8, 'every step is audited');
+
   server.close();
   try { registry.stopAll?.(); } catch { /* best effort */ }
   console.log(`\n${fail ? '\x1b[31m' : '\x1b[32m'}${pass} passed, ${fail} failed\x1b[0m`);

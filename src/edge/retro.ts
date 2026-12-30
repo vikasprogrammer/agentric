@@ -18,6 +18,10 @@
  *
  * While retros are enabled, a mid-run `agent_update` of the agent's own CLAUDE.md is queued as a NOTE
  * ({@link Retro.queueNote}) for the next retro rather than applied: the retro is the prompt's one writer.
+ *
+ * A retro also files BLOCKERS ({@link Retro.block}, docs/insights-plan.md step 1): things holding the agent
+ * back that only a person can fix (missing access, a broken connector, a wrong automation prompt, an exposed
+ * secret). They are the Insights page's first list. The server prices each from the runs it cites.
  */
 import type { AgentOS } from '../kernel';
 import type { TerminalManager } from '../terminal';
@@ -77,7 +81,7 @@ const SYSTEM_AGENTS = new Set(['consolidator', 'improver', 'diagnosis', 'strateg
 
 /** Tools a retro run is offered: reads + `retro_propose`. Context shaping only; the gate governs effects. */
 export const RETRO_TOOLS = [
-  'retro_propose', 'retro_withdraw', 'agent_get', 'agent_history', 'session_history', 'session_open',
+  'retro_propose', 'retro_block', 'retro_withdraw', 'agent_get', 'agent_history', 'session_history', 'session_open',
   'kb_search', 'kb_read', 'skill_find', 'skill_get', 'report', 'recall', 'remember',
 ];
 
@@ -140,6 +144,40 @@ export interface OpenFinding {
 /** Another agent's pending `agent_propose_update` that changes this agent's CLAUDE.md. Read-only here. */
 export interface OpenProposal { id: string; from: string; rationale: string | null; createdAt: number }
 
+/** What kind of thing a person has to fix (docs/insights-plan.md step 1). */
+export type BlockerKind = 'access' | 'broken' | 'guardrail' | 'config' | 'security' | 'waiting' | 'other';
+export const BLOCKER_KINDS: readonly BlockerKind[] = ['access', 'broken', 'guardrail', 'config', 'security', 'waiting', 'other'];
+/** `withdrawn` = a later retro dropped it (resolved, or wrong). */
+export type BlockerStatus = 'open' | 'fixed' | 'dismissed' | 'withdrawn';
+/** At most this many NEW blockers per retro: a list a person reads, not a log. Updates don't count. */
+export const MAX_NEW_BLOCKERS = 3;
+/** A retro is shown the blockers a person closed within this long, so it doesn't re-file them. */
+const BLOCKER_MEMORY_MS = 30 * DAY;
+
+export interface Blocker {
+  id: string;
+  retroId: string;
+  agent: string;
+  kind: BlockerKind;
+  title: string;
+  what: string;
+  ask: string;
+  evidence: string[];
+  status: BlockerStatus;
+  /** Times it came back after a person marked it fixed. */
+  reopened: number;
+  firstSeen: number;
+  lastSeen: number;
+  decidedBy: string | null;
+  decidedAt: number | null;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+  /** Server-computed from `evidence`: runs cited, and what those conversations cost. */
+  runs: number;
+  costUsd: number;
+}
+
 export interface RetroPack {
   agent: string;
   since: number;
@@ -162,6 +200,8 @@ export interface RetroPack {
   open: OpenFinding[];
   /** Other agents' pending proposals to change this agent's CLAUDE.md. */
   proposals: OpenProposal[];
+  /** This agent's open blockers, plus those a person fixed or dismissed recently (absent on old packs). */
+  blockers?: Blocker[];
   /** The only session ids a finding from this retro may cite. */
   sessionIds: string[];
   triggers: string[];
@@ -419,6 +459,7 @@ export function buildPack(os: AgentOS, agent: string, since: number, until: numb
     prior, open,
     effects: recentEffects(os, agent, until),
     proposals: openProposalsFor(os, agent),
+    blockers: listBlockers(os, { agent }).filter((b) => b.status === 'open' || ((b.status === 'fixed' || b.status === 'dismissed') && until - (b.decidedAt ?? 0) <= BLOCKER_MEMORY_MS)),
     // Every run in the window is citable, not just the shown ones: a finding about a success pattern
     // (or a prune) may legitimately point at a run that didn't fail.
     sessionIds: runIds,
@@ -582,6 +623,58 @@ export function pendingCounts(os: AgentOS): Record<string, number> {
   return out;
 }
 
+// ── blockers: read side ─────────────────────────────────────────────────────────────────────────
+
+interface BlockerRow {
+  id: string; retro_id: string; agent: string; kind: string; title: string; what: string; ask: string; evidence: string;
+  status: string; reopened: number; first_seen: number; last_seen: number; decided_by: string | null;
+  decided_at: number | null; note: string | null; last_retro: string | null; created_at: number; updated_at: number;
+}
+
+/** What the cited runs cost. Cost is cumulative per transcript, so a resumed conversation counts once, at its
+ *  highest figure (the same rule as the session chain). */
+function costOf(os: AgentOS, ids: string[]): { runs: number; costUsd: number; first: number; last: number } {
+  const rows = inChunks(ids, (c, ph) => os.db.prepare(`SELECT id, claude_session_id, cost_usd, created_at FROM term_sessions WHERE id IN (${ph})`)
+    .all<{ id: string; claude_session_id: string | null; cost_usd: number | null; created_at: number }>(...c));
+  const byConvo = new Map<string, number>();
+  for (const r of rows) { const k = r.claude_session_id || r.id; byConvo.set(k, Math.max(byConvo.get(k) ?? 0, r.cost_usd ?? 0)); }
+  const at = rows.map((r) => r.created_at);
+  return { runs: rows.length, costUsd: [...byConvo.values()].reduce((a, b) => a + b, 0), first: at.length ? Math.min(...at) : 0, last: at.length ? Math.max(...at) : 0 };
+}
+
+function toBlocker(os: AgentOS, r: BlockerRow): Blocker {
+  const evidence = json<string[]>(r.evidence, []);
+  const c = costOf(os, evidence);
+  return {
+    id: r.id, retroId: r.retro_id, agent: r.agent, kind: (BLOCKER_KINDS.includes(r.kind as BlockerKind) ? r.kind : 'other') as BlockerKind,
+    title: r.title, what: r.what, ask: r.ask, evidence, status: r.status as BlockerStatus, reopened: r.reopened,
+    firstSeen: r.first_seen, lastSeen: r.last_seen, decidedBy: r.decided_by, decidedAt: r.decided_at, note: r.note,
+    createdAt: r.created_at, updatedAt: r.updated_at, runs: c.runs, costUsd: Math.round(c.costUsd * 100) / 100,
+  };
+}
+
+/** Security first (it costs whatever leaks, not the runs), then by what the cited runs cost, then newest. */
+export function rankBlockers(list: Blocker[]): Blocker[] {
+  return [...list].sort((a, b) => Number(b.kind === 'security') - Number(a.kind === 'security') || b.costUsd - a.costUsd || b.lastSeen - a.lastSeen);
+}
+
+export function listBlockers(os: AgentOS, opts: { agent?: string; status?: BlockerStatus; limit?: number } = {}): Blocker[] {
+  const where: string[] = []; const args: string[] = [];
+  if (opts.agent) { where.push('agent = ?'); args.push(opts.agent); }
+  if (opts.status) { where.push('status = ?'); args.push(opts.status); }
+  const rows = os.db
+    .prepare(`SELECT * FROM retro_blockers${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT ?`)
+    .all<BlockerRow>(...args, opts.limit ?? 500);
+  return rankBlockers(rows.map((r) => toBlocker(os, r)));
+}
+
+/** Open-blocker count per agent: the marker on the agents list. */
+export function blockerCounts(os: AgentOS): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of os.db.prepare("SELECT agent, COUNT(*) AS n FROM retro_blockers WHERE status = 'open' GROUP BY agent").all<{ agent: string; n: number }>()) out[r.agent] = r.n;
+  return out;
+}
+
 // ── the brief ──────────────────────────────────────────────────────────────────────────────────────
 
 const fmtTs = (ts: number): string => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
@@ -590,9 +683,10 @@ export function buildTask(p: RetroPack, day: string): string {
   const L: string[] = [];
   L.push(`# Your retro for ${day}`);
   L.push('');
-  L.push(`This is not a work session: you are reviewing your OWN recent work (${fmtTs(p.since)} → ${fmtTs(p.until)} UTC) to find what`);
-  L.push('should change in your own system prompt (CLAUDE.md) so the next runs go better. Nothing you propose changes');
-  L.push('anything until a human approves it. Do not do any of the work itself, and do not contact anyone.');
+  L.push(`This is not a work session: you are reviewing your OWN recent work (${fmtTs(p.since)} → ${fmtTs(p.until)} UTC) to find`);
+  L.push('two things: what should change in your own system prompt (CLAUDE.md) so the next runs go better, and what is');
+  L.push('holding you back that only a person can fix (a BLOCKER). Nothing you propose changes anything until a human');
+  L.push('acts on it. Do not do any of the work itself, and do not contact anyone.');
   L.push('');
   L.push(`Why this retro is running: ${p.triggers.join('; ')}.`);
   L.push('');
@@ -603,22 +697,32 @@ export function buildTask(p: RetroPack, day: string): string {
   L.push('   was missing, wrong, misleading or ignored, and the run(s) that show it.');
   L.push('3. **Placement rule.** CLAUDE.md is re-read on EVERY run, so it is only for what fires on every run. A procedure');
   L.push('   you need only sometimes belongs in a skill or a KB page; a fact belongs in `remember`. Only CLAUDE.md changes');
-  L.push('   are findings in this version; name the others in your `report` instead.');
+  L.push('   are findings in this version. Store a fact with `remember` now; a skill or KB page that is WRONG and cost you runs is a');
+  L.push('   blocker (`config`); any other improvement to one, name in your `report`.');
   L.push('4. **Consider at least one deletion.** Look for a rule your own evidence contradicts, a stale number, a duplicated');
   L.push('   section, or a dated incident story where a one-line rule would do. A smaller, sharper prompt is a good outcome.');
+  let step = 5;
   if (p.open.length) {
-    L.push('5. **Settle your open suggestions first** (listed under Evidence; a human has not reviewed them yet). For each: keep it');
+    L.push(`${step++}. **Settle your open suggestions first** (listed under Evidence; a human has not reviewed them yet). For each: keep it`);
     L.push('   (do nothing), revise it (`retro_propose` with `replaces: <its id>`, which takes its place on the review card), or');
     L.push('   withdraw it (`retro_withdraw`) when today\'s evidence contradicts it or it no longer applies. Never file the same');
     L.push('   change again as a new finding: a new finding that touches the same text as an open one is refused.');
   }
-  L.push(`${p.open.length ? 6 : 5}. **File each change with \`retro_propose\`** (at most ${MAX_FINDINGS}). Read your prompt first with \`agent_get\`, and express the`);
+  L.push(`${step++}. **File each change with \`retro_propose\`** (at most ${MAX_FINDINGS}). Read your prompt first with \`agent_get\`, and express the`);
   L.push('   change as an anchored patch (`claudeMdEdits` with an exact, unique `oldString`, or `claudeMdAppend`). Cite the');
   L.push('   session ids that show the problem in `evidence`, and in `fixes` only those whose FAILURE or gate DENIAL this');
   L.push('   change prevents: if that comes back after approval, your next retro is told the fix did not hold. A prune or a');
   L.push('   clarification fixes no failure, so it has no `fixes`. Zero findings is a fine answer when nothing needs to change.');
-  L.push(`${p.open.length ? 7 : 6}. **Finish with \`report\`**: what you looked at, what you proposed, and any memory/skill/KB/automation change you`);
-  L.push('   think is warranted but could not file.');
+  L.push(`${step++}. **File each blocker with \`retro_block\`** (at most ${MAX_NEW_BLOCKERS} new). A blocker is something outside your prompt and memory`);
+  L.push('   that cost you real runs and that only a person can fix: missing access or a credential (`access`), a connector,');
+  L.push('   tool or service that keeps failing (`broken`), a policy refusal that keeps stopping legitimate work (`guardrail`),');
+  L.push('   an automation\'s instructions, a skill or a page you cannot change that is wrong or contradicts your prompt');
+  L.push('   (`config`), something exposed that should not be, like a secret in a transcript (`security`), or a decision');
+  L.push('   nobody gave that your work is stuck on (`waiting`). Say what keeps happening (`what`) and the ONE concrete thing');
+  L.push('   a person should do (`ask`), citing the runs. Not a blocker: anything you can fix yourself, a one-off, and runs');
+  L.push('   the runtime killed. Seen again? Pass `updates: <its id>` with today\'s runs rather than filing it twice; never');
+  L.push('   re-file one a person dismissed. Withdraw (`retro_withdraw`) an open one that is resolved now.');
+  L.push(`${step++}. **Finish with \`report\`**: what you looked at, what you proposed, and which blockers you filed or updated.`);
   L.push('');
   L.push('## Evidence');
   const c = p.counts;
@@ -662,6 +766,20 @@ export function buildTask(p: RetroPack, day: string): string {
       L.push(`  evidence: ${f.evidence.join(', ')}`);
       for (const e of f.patch.claudeMdEdits ?? []) L.push(`  replace: ${JSON.stringify(clip(e.oldString, 300))} → ${JSON.stringify(clip(e.newString, 400))}`);
       if (f.patch.claudeMdAppend) L.push(`  append: ${JSON.stringify(clip(f.patch.claudeMdAppend, 400))}`);
+    }
+    L.push('');
+  }
+  const blockers = p.blockers ?? [];
+  if (blockers.length) {
+    const openB = blockers.filter((b) => b.status === 'open');
+    const closedB = blockers.filter((b) => b.status !== 'open');
+    if (openB.length) {
+      L.push(`**Your open blockers** (${openB.length}, waiting on a person; update one with \`updates\` if you saw it again, withdraw it if it is resolved):`);
+      for (const b of openB) L.push(`- \`${b.id}\` [${b.kind}] "${b.title}": ${b.runs} run${b.runs === 1 ? '' : 's'}, last ${fmtTs(b.lastSeen)}${b.reopened ? `, came back ${b.reopened}× after being fixed` : ''}. Ask: ${clip(b.ask, 300).replace(/\n+/g, ' ')}`);
+    }
+    if (closedB.length) {
+      L.push('**Blockers a person closed recently** (a fixed one that is back: `updates` it with the new runs; a dismissed one: do not file it again):');
+      for (const b of closedB) L.push(`- \`${b.id}\` "${b.title}": ${b.status} by ${b.decidedBy ?? 'a person'} ${b.decidedAt ? fmtTs(b.decidedAt) : ''}${b.note ? ` ("${clip(b.note, 200)}")` : ''}`);
     }
     L.push('');
   }
@@ -884,8 +1002,18 @@ export class Retro {
     const id = String(body.id ?? '').trim();
     const reason = String(body.reason ?? '').trim();
     if (!reason) return { ok: false, error: 'reason is required: what makes this finding wrong or unnecessary now' };
+    const blk = this.os.db.prepare('SELECT * FROM retro_blockers WHERE id = ? AND agent = ?').get<BlockerRow>(id, agent);
+    if (blk) {
+      if (blk.status !== 'open') return { ok: false, error: `blocker ${id} is already ${blk.status}; only an open blocker can be withdrawn` };
+      const now = Date.now();
+      this.os.db.prepare("UPDATE retro_blockers SET status = 'withdrawn', decided_by = ?, decided_at = ?, note = ?, last_retro = ?, updated_at = ? WHERE id = ? AND status = 'open'").run(`retro:${run.id}`, now, clip(reason, 1000), run.id, now, id);
+      this.os.audit.append({ ts: now, runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.blocker.withdrawn', data: { agent, retroId: run.id, blockerId: id, reason: clip(reason, 300) } });
+      this.refreshCard(blk.retro_id);
+      if (run.id !== blk.retro_id) this.refreshCard(run.id);
+      return { ok: true, message: `Withdrew blocker "${blk.title}". It leaves the Insights list.` };
+    }
     const f = this.os.db.prepare('SELECT * FROM retro_findings WHERE id = ? AND agent = ?').get<FindingRow>(id, agent);
-    if (!f) return { ok: false, error: `no finding ${id} of yours` };
+    if (!f) return { ok: false, error: `no finding or blocker ${id} of yours` };
     if (f.status !== 'proposed') return { ok: false, error: `finding ${id} is already ${f.status}; only an open finding can be withdrawn` };
     this.os.db.prepare("UPDATE retro_findings SET status = 'withdrawn', decided_by = ?, decided_at = ?, note = ? WHERE id = ? AND status = 'proposed'").run(`retro:${run.id}`, Date.now(), clip(reason, 1000), id);
     this.os.audit.append({ ts: Date.now(), runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.finding.withdrawn', data: { agent, retroId: run.id, findingId: id, reason: clip(reason, 300) } });
@@ -893,26 +1021,122 @@ export class Retro {
     return { ok: true, message: `Withdrew "${f.title}". It leaves the review card; nothing about your prompt changed.` };
   }
 
+  /**
+   * `retro_block`: file (or update) one thing holding this agent back that only a person can fix. Like a
+   * finding it must cite runs from its own pack; unlike one it changes nothing about the agent, so there is
+   * no patch to check, only the evidence. The cost a person sees is computed here from those runs.
+   */
+  block(sessionId: string, agent: string, body: Record<string, unknown>): ProposeResult {
+    const refuse = (error: string): ProposeResult => ({ ok: false, outcome: 'refused', error });
+    const run = this.retroOfSession(sessionId);
+    if (!run) return refuse('retro_block only works inside a retro run');
+    if (run.agent !== agent) return refuse('this retro belongs to another agent');
+    const updatesId = body.updates ? String(body.updates).trim() : '';
+    const target = updatesId ? this.os.db.prepare('SELECT * FROM retro_blockers WHERE id = ? AND agent = ?').get<BlockerRow>(updatesId, agent) : undefined;
+    if (updatesId && !target) return refuse(`no blocker ${updatesId} of yours to update`);
+    if (target?.status === 'dismissed') return refuse(`${target.decided_by ?? 'a person'} dismissed "${target.title}"${target.note ? ` ("${clip(target.note, 200)}")` : ''}. Don't file it again; if you disagree, say so in your report.`);
+    const title = String(body.title ?? target?.title ?? '').trim();
+    const what = String(body.what ?? target?.what ?? '').trim();
+    const ask = String(body.ask ?? target?.ask ?? '').trim();
+    const kind = String(body.kind ?? target?.kind ?? '').trim() as BlockerKind;
+    if (!title || title.length > 120) return refuse('title is required (1–120 chars): what is blocked, in a few words');
+    if (!BLOCKER_KINDS.includes(kind)) return refuse(`kind must be one of ${BLOCKER_KINDS.join(', ')}`);
+    if (!what) return refuse('what is required: what keeps happening in the cited runs, and what it costs');
+    if (!ask) return refuse('ask is required: the ONE concrete thing a person should do (e.g. "connect the Stripe account for support@" or "raise the shell.exec rule for git push to allow")');
+    const evidence = Array.isArray(body.evidence) ? [...new Set(body.evidence.map((x) => String(x).trim()).filter(Boolean))] : [];
+    if (!evidence.length) return refuse('evidence is required: the session ids (from your retro evidence) where this held you back');
+    const pack = json<RetroPack>(run.pack, { sessionIds: [] } as unknown as RetroPack);
+    const had = target ? json<string[]>(target.evidence, []) : [];
+    const citable = new Set([...pack.sessionIds, ...had]);
+    const bad = evidence.filter((id) => !citable.has(id));
+    if (bad.length) return refuse(`these ids are not runs from this retro's window: ${bad.slice(0, 5).join(', ')}. Cite session ids listed in your evidence (or other runs of yours from the same window).`);
+    const fresh = evidence.filter((id) => !had.includes(id));
+    const now = Date.now();
+
+    if (target) {
+      // Seen again. A fixed (or withdrawn) blocker that is back needs runs from THIS window: that is the claim.
+      const reopen = target.status !== 'open';
+      if (reopen && !fresh.length) return refuse(`"${target.title}" is ${target.status}; to reopen it, cite the runs from this window where it held you back again`);
+      const merged = [...had, ...fresh];
+      const c = costOf(this.os, merged);
+      const note = reopen && target.status === 'fixed' ? `came back after ${target.decided_by ?? 'a person'} marked it fixed${target.decided_at ? ` on ${fmtTs(target.decided_at)}` : ''}` : target.note;
+      this.os.db.prepare(`UPDATE retro_blockers SET kind = ?, title = ?, what = ?, ask = ?, evidence = ?, status = 'open', reopened = reopened + ?, first_seen = ?, last_seen = ?,
+        decided_by = ${reopen ? 'NULL' : 'decided_by'}, decided_at = ${reopen ? 'NULL' : 'decided_at'}, note = ?, last_retro = ?, updated_at = ? WHERE id = ?`)
+        .run(kind, title, clip(what, 2000), clip(ask, 1000), JSON.stringify(merged), reopen && target.status === 'fixed' ? 1 : 0, Math.min(target.first_seen, c.first || target.first_seen), Math.max(target.last_seen, c.last), note, run.id, now, target.id);
+      const type = reopen ? 'retro.blocker.reopened' : 'retro.blocker.updated';
+      this.os.audit.append({ ts: now, runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type, data: { agent, retroId: run.id, blockerId: target.id, kind, title, was: target.status, newRuns: fresh.length } });
+      this.refreshCard(run.id);
+      if (target.last_retro && target.last_retro !== run.id) this.refreshCard(target.last_retro);
+      return { ok: true, id: target.id, outcome: 'proposed', message: reopen
+        ? `Reopened "${title}"${target.status === 'fixed' ? ' as came back after being fixed' : ''}, with ${fresh.length} new run${fresh.length === 1 ? '' : 's'}. It is back on the Insights list.`
+        : `Updated "${title}" (${fresh.length} new run${fresh.length === 1 ? '' : 's'}, ${merged.length} in all). It stays on the Insights list.` };
+    }
+
+    const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const same = this.os.db.prepare("SELECT id, title, status, decided_by, note FROM retro_blockers WHERE agent = ? AND status IN ('open', 'dismissed', 'fixed')")
+      .all<{ id: string; title: string; status: string; decided_by: string | null; note: string | null }>(agent)
+      .find((b) => norm(b.title) === norm(title));
+    if (same?.status === 'dismissed') return refuse(`${same.decided_by ?? 'a person'} dismissed "${same.title}"${same.note ? ` ("${clip(same.note, 200)}")` : ''}. Don't file it again.`);
+    if (same) return refuse(`you already have "${same.title}" (${same.id}, ${same.status}). Pass updates: "${same.id}" with today's runs instead.`);
+    const filedHere = this.os.db.prepare('SELECT COUNT(*) AS n FROM retro_blockers WHERE retro_id = ?').get<{ n: number }>(run.id)?.n ?? 0;
+    if (filedHere >= MAX_NEW_BLOCKERS) return refuse(`a retro files at most ${MAX_NEW_BLOCKERS} new blockers; keep the ones that cost the most`);
+    const c = costOf(this.os, evidence);
+    const id = newId('retroBlocker');
+    this.os.db.prepare('INSERT INTO retro_blockers (id, retro_id, agent, kind, title, what, ask, evidence, status, reopened, first_seen, last_seen, last_retro, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)')
+      .run(id, run.id, agent, kind, title, clip(what, 2000), clip(ask, 1000), JSON.stringify(evidence), 'open', c.first || now, c.last || now, run.id, now, now);
+    this.os.audit.append({ ts: now, runId: sessionId, tenant: this.os.tenant, principal: `agent:${agent}`, type: 'retro.blocker.filed', data: { agent, retroId: run.id, blockerId: id, kind, title, runs: c.runs, costUsd: Math.round(c.costUsd * 100) / 100 } });
+    this.refreshCard(run.id);
+    return { ok: true, id, outcome: 'proposed', message: `Filed blocker "${title}" (${c.runs} run${c.runs === 1 ? '' : 's'}, $${c.costUsd.toFixed(2)}). A person sees it on Insights → Blockers; nothing about you changed.` };
+  }
+
+  /** A person closes a blocker: `fixed` (the next retro reopens it if it comes back) or `dismissed` (not real,
+   *  or won't fix; the next retro is told not to file it again). Caller has checked the role. */
+  decideBlocker(id: string, decision: 'fixed' | 'dismissed', by: string, note?: string): { ok: boolean; status?: BlockerStatus; error?: string } {
+    const row = this.os.db.prepare('SELECT * FROM retro_blockers WHERE id = ?').get<BlockerRow>(id);
+    if (!row) return { ok: false, error: 'no such blocker' };
+    if (row.status !== 'open') return { ok: false, error: `this blocker is already ${row.status}` };
+    const now = Date.now();
+    this.os.db.prepare('UPDATE retro_blockers SET status = ?, decided_by = ?, decided_at = ?, note = ?, updated_at = ? WHERE id = ?').run(decision, by, now, note ? clip(note, 1000) : null, now, id);
+    this.os.audit.append({ ts: now, runId: '-', tenant: this.os.tenant, principal: by, type: decision === 'fixed' ? 'retro.blocker.fixed' : 'retro.blocker.dismissed', data: { agent: row.agent, blockerId: id, kind: row.kind, title: row.title, reopened: row.reopened, openForMs: now - row.created_at, ...(note ? { note: clip(note, 300) } : {}) } });
+    this.refreshCard(row.retro_id);
+    if (row.last_retro && row.last_retro !== row.retro_id) this.refreshCard(row.last_retro);
+    return { ok: true, status: decision };
+  }
+
   /** Post the retro's Inbox card on its first finding; afterwards keep it in step (count, titles, resolved). */
   refreshCard(retroId: string): void {
     const run = this.os.db.prepare('SELECT * FROM retro_runs WHERE id = ?').get<RunRow>(retroId);
     if (!run) return;
     const findings = this.os.db.prepare('SELECT title, status FROM retro_findings WHERE retro_id = ? ORDER BY created_at ASC').all<{ title: string; status: string }>(retroId);
-    if (!findings.length) return;
+    // Blockers this retro filed, or last updated (a reopened one belongs on today's card).
+    const blockers = this.os.db.prepare('SELECT title, kind, status FROM retro_blockers WHERE retro_id = ? OR last_retro = ? ORDER BY created_at ASC').all<{ title: string; kind: string; status: string }>(retroId, retroId);
+    if (!findings.length && !blockers.length) return;
     const pending = findings.filter((f) => f.status === 'proposed').length;
     const reviewed = findings.filter((f) => f.status !== 'superseded' && f.status !== 'withdrawn').length;
-    const title = pending
-      ? `${run.agent} proposes ${pending} change${pending === 1 ? '' : 's'} to itself`
-      : reviewed
+    const openBlockers = blockers.filter((b) => b.status === 'open').length;
+    const parts = [
+      pending ? `proposes ${pending} change${pending === 1 ? '' : 's'} to itself` : '',
+      openBlockers ? `is blocked on ${openBlockers} thing${openBlockers === 1 ? '' : 's'} only a person can fix` : '',
+    ].filter(Boolean);
+    const title = parts.length
+      ? `${run.agent} ${parts.join(' and ')}`
+      : reviewed && !blockers.length
         ? `${run.agent}'s retro: all ${reviewed} finding${reviewed === 1 ? '' : 's'} reviewed`
+        : reviewed || blockers.length
+        ? `${run.agent}'s retro: everything reviewed`
         : `${run.agent}'s retro: its findings were revised or withdrawn by a later retro`;
     const mark: Record<string, string> = { proposed: '•', applied: '✓', rejected: '✗', conflict: '⚠', superseded: '↻', withdrawn: '–' };
-    const body = `From its retro for ${run.day} (${run.reason ?? ''}).\n\n${findings.map((f) => `${mark[f.status] ?? '•'} ${f.title}`).join('\n')}\n\nReview each on the agent's page: nothing changes until someone approves it.`;
-    const args = { retroId, agent: run.agent, day: run.day, pending, total: findings.length };
-    const status = pending ? 'open'
-      : findings.some((f) => f.status === 'applied') ? 'approved'
-      : findings.some((f) => f.status === 'rejected' || f.status === 'conflict') ? 'rejected'
-      : 'superseded'; // every finding was revised or withdrawn by a later retro: nothing left to review here
+    const bmark: Record<string, string> = { open: '■', fixed: '✓', dismissed: '✗', withdrawn: '–' };
+    const sections = [
+      findings.length ? `Changes to its prompt:\n${findings.map((f) => `${mark[f.status] ?? '•'} ${f.title}`).join('\n')}` : '',
+      blockers.length ? `Blockers:\n${blockers.map((b) => `${bmark[b.status] ?? '■'} [${b.kind}] ${b.title}`).join('\n')}` : '',
+    ].filter(Boolean);
+    const body = `From its retro for ${run.day} (${run.reason ?? ''}).\n\n${sections.join('\n\n')}\n\nReview them on Insights: nothing changes until someone acts.`;
+    const args = { retroId, agent: run.agent, day: run.day, pending, total: findings.length, blockers: openBlockers };
+    const status = pending || openBlockers ? 'open'
+      : findings.some((f) => f.status === 'applied') || blockers.some((b) => b.status === 'fixed') ? 'approved'
+      : findings.some((f) => f.status === 'rejected' || f.status === 'conflict') || blockers.some((b) => b.status === 'dismissed') ? 'rejected'
+      : 'superseded'; // everything was revised or withdrawn by a later retro: nothing left to review here
     if (!run.card_id) {
       const cardId = this.tm.postRetroCard({ sessionId: run.session_id ?? `retro:${retroId}`, agent: run.agent, title, body, args });
       this.os.db.prepare('UPDATE retro_runs SET card_id = ? WHERE id = ?').run(cardId, retroId);

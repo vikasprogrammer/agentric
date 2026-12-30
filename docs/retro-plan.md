@@ -238,6 +238,10 @@ recommendations v1 only after retros have earned it (`insights-revisit.md` Step 
 
 ## 6. v2: auto-apply, earned per agent
 
+> **Superseded (2026-12-30) by `docs/insights-plan.md` step 2.** 217 of 217 findings were approved, mostly
+> unread, so an approve rate is not evidence. Edits will apply within shape limits and be reverted
+> automatically when the scorecard reads a change day as worse. Retros also file **blockers** now (step 1).
+
 v1 sends every finding to a human because there is no record to trust yet. v2 lets an agent's own
 findings apply without review **once that agent's record earns it**, and takes the privilege back
 automatically. It is not built until v1 has produced that record on a live tenant.

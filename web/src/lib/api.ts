@@ -1290,6 +1290,30 @@ export interface ChangePoint {
 }
 export interface ScorecardResp { scorer: number; at: number; windows: { recentDays: number; baselineDays: number; weeks: number }; agents: AgentScorecard[]; error?: string }
 export interface RetroRecurrence { verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked'; after: number; recurrences: number }
+/** Something holding an agent back that only a person can fix, filed by its retro (docs/insights-plan.md). */
+export interface RetroBlocker {
+  id: string
+  retroId: string
+  agent: string
+  kind: 'access' | 'broken' | 'guardrail' | 'config' | 'security' | 'waiting' | 'other'
+  title: string
+  what: string
+  ask: string
+  evidence: string[]
+  status: 'open' | 'fixed' | 'dismissed' | 'withdrawn'
+  /** Times it came back after a person marked it fixed. */
+  reopened: number
+  firstSeen: number
+  lastSeen: number
+  decidedBy: string | null
+  decidedAt: number | null
+  note: string | null
+  createdAt: number
+  updatedAt: number
+  runs: number
+  costUsd: number
+}
+
 export interface RetroFinding {
   id: string
   retroId: string
@@ -2599,7 +2623,9 @@ export const api = {
   decideRetroFinding: (id: string, approve: boolean) => call<{ ok?: boolean; status?: string; rev?: number | null; conflict?: boolean; error?: string }>('POST', `/api/retro/findings/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, {}),
   retroPending: () => call<{ findings: Array<RetroFinding & { applies: boolean; canApprove: boolean }>; config: RetroConfig; error?: string }>('GET', '/api/retro/pending'),
   scorecard: () => call<ScorecardResp>('GET', '/api/scorecard'),
-  retroPendingCounts: () => call<{ counts: Record<string, number>; error?: string }>('GET', '/api/retro/pending/counts'),
+  retroPendingCounts: () => call<{ counts: Record<string, number>; blockers?: Record<string, number>; error?: string }>('GET', '/api/retro/pending/counts'),
+  retroBlockers: (status: 'open' | 'all' = 'all') => call<{ blockers: RetroBlocker[]; config: RetroConfig; error?: string }>('GET', '/api/retro/blockers?status=' + status),
+  decideRetroBlocker: (id: string, decision: 'fixed' | 'dismiss', note?: string) => call<{ ok?: boolean; status?: string; error?: string }>('POST', `/api/retro/blockers/${encodeURIComponent(id)}/${decision}`, note ? { note } : {}),
   decideRetroFindings: (ids: string[], approve: boolean) => call<{ results?: Array<{ id: string; agent: string; ok: boolean; status?: string; conflict?: boolean; error?: string }>; error?: string }>('POST', '/api/retro/findings/bulk', { ids, approve }),
   runRetro: (agent: string, force: boolean) => call<{ spawned?: boolean; retroId?: string; sessionId?: string; reason?: string; triggers?: string[]; error?: string }>('POST', '/api/retro/run', { agent, force }),
   retroConfig: () => call<{ config: RetroConfig; error?: string }>('GET', '/api/settings/retro'),
