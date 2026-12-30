@@ -220,6 +220,50 @@ const DAY = 86_400_000;
   assert(evs.filter((d) => d.goalId === dated.id && !d.backfilled).length === 1, 'the undated "now" reading is NOT flagged as a backfill');
   assert(evs.every((d) => typeof d.at === 'number'), 'and every goal.measured event records the date it was filed under');
 
+  console.log('\n\x1b[1mU) A new unit starts the record over\x1b[0m');
+  // Live: a churn goal went from dollars to a percentage, so 469 dollars read as 469% and an agent was sent to
+  // close a "459%" gap.
+  const { betGap } = require(path.join(ROOT, 'dist/edge/bet-asks.js'));
+  const { sameUnit } = require(path.join(ROOT, 'dist/state/goal-metric.js'));
+  const st = (g) => aos.goals.metricStatus(g.id, NOW);
+  const setMetric = (g, patch) => aos.goals.update(g.id, { metric: { ...aos.goals.get(g.id).metric, ...patch }, by: owner.id });
+  const churn = mkGoal('Lose less', { name: 'lost', unit: 'USD/month', direction: 'down', everyDays: 30 });
+  feed(churn, [[90, 303], [60, 400], [30, 469]]);
+  aos.bets.create({ tenant: aos.tenant, goalId: churn.id, title: 'dollar bet', expectedLift: 15, createdBy: owner.id });
+  assert(st(churn).readings === 3 && !st(churn).setAside, 'before the change every reading counts');
+  setMetric(churn, { name: 'churn rate', unit: '%', target: 10, baseline: 19.1, baselineAt: NOW - 30 * DAY });
+  assert(st(churn).readings === 1 && st(churn).latest.value === 19.1, 'the baseline given with the new unit opens the new record', st(churn));
+  assert(st(churn).setAside.count === 3 && st(churn).setAside.units[0] === 'USD/month', 'and the old readings are named, not hidden', st(churn).setAside);
+  assert(aos.db.prepare('SELECT COUNT(*) AS n FROM goal_readings WHERE goal_id = ?').get(churn.id).n === 4, 'nothing is deleted');
+  assert((await get(`/api/goals/${churn.id}`)).readings.length === 1, 'the chart gets only readings in the new unit');
+  const g1 = betGap(aos, aos.goals.get(churn.id), NOW);
+  assert(!g1.reason && g1.promised === 0 && Math.round(g1.missing * 10) === 91, 'a bet predicted in dollars is not added to a percentage gap', g1);
+  assert(aos.bets.list(aos.tenant, { goalId: churn.id })[0].unit === 'USD/month', 'the bet keeps the unit it was given in');
+  assert(metricBrief(aos, aos.goals.get(churn.id)).some((l) => l.includes('3 older reading(s) in USD/month')), 'the planning agent is told');
+  setMetric(churn, { unit: 'USD/month' });
+  assert(st(churn).readings === 3 && st(churn).latest.value === 469, 'changing the unit back brings the old readings back', st(churn));
+  const only = mkGoal('Unit only', { name: 'x', unit: 'USD', baseline: 50, baselineAt: NOW - 9 * DAY, everyDays: 7 });
+  setMetric(only, { unit: '%' });
+  assert(!st(only).latest && st(only).verdict === 'new', 'a baseline left as it was is an old number, so it opens nothing; the clock restarts', st(only));
+  setMetric(only, { target: 80 });
+  assert(!st(only).latest, 'and a later edit does not file it either');
+  assert(sameUnit('clicks / day', 'Click/day') && sameUnit(undefined, '%') && !sameUnit('ms', 'm') && !sameUnit('USD', '%'), 'spelling is not a new unit');
+  // The upgrade: rows written before units were stored get the one that applied when they were recorded.
+  const { openDb } = require(path.join(ROOT, 'dist/state/db.js'));
+  const old = path.join(HOME, 'old.db');
+  aos.db.exec(`VACUUM INTO '${old}'`);
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(old);
+  const want = raw.prepare('SELECT id, unit FROM goal_readings WHERE goal_id = ? ORDER BY id').all(churn.id);
+  // Whole-second gaps, so before and after a change are never the same millisecond.
+  raw.prepare("UPDATE goal_events SET created_at = CASE WHEN body LIKE '%unit USD/month →%' THEN 2000 ELSE 4000 END WHERE goal_id = ? AND kind = 'metric'").run(churn.id);
+  raw.prepare("UPDATE goal_readings SET created_at = CASE WHEN unit = '%' THEN 3000 ELSE 1000 END WHERE goal_id = ?").run(churn.id);
+  raw.exec('ALTER TABLE goal_readings DROP COLUMN unit; ALTER TABLE bets DROP COLUMN unit;');
+  raw.close();
+  const up2 = openDb(old);
+  assert(JSON.stringify(up2.prepare('SELECT id, unit FROM goal_readings WHERE goal_id = ? ORDER BY id').all(churn.id)) === JSON.stringify(want), 'the upgrade works out each older reading\'s unit from the logged changes');
+  up2.close();
+
   server.close();
   console.log('\n\x1b[1mX) "Ready to close" asks the NUMBER, not the task list\x1b[0m');
   // Live (instapods clicks goal): every filed task was done, so the room offered "Ready to close" and the

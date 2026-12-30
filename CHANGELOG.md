@@ -8,6 +8,19 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.536.0] - 2026-12-30
+
+### Fixed
+- **Changing a goal's unit no longer mixes old and new numbers.** A goal moved from dollars to a percentage kept its
+  dollar readings, so 469 dollars read as 469% and an agent was asked for bets to close a "459%" gap. Readings and
+  bets now store the unit they were given in (older rows get theirs from the goal's logged changes). Only readings in
+  the current unit count toward the status, trend, chart and forecast, and a bet predicted in another unit is not
+  added to the gap. Nothing is deleted: old readings stay in Activity, the goal says how many are left out, and
+  changing the unit back counts them again. A new baseline given with the unit opens the new record. Spelling
+  ("click" to "clicks") is not a new unit.
+  **For users:** when you change what a goal is measured in, its status and chart now start fresh in the new unit
+  instead of mixing old and new numbers. [Open Goals](#/goals)
+
 ## [0.535.0] - 2026-12-29
 
 ### Added

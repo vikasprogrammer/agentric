@@ -1236,6 +1236,10 @@ function migrate(db: Db): void {
   addColumn(db, 'goals', 'metric_source', 'TEXT');        // where the number is read from
   addColumn(db, 'goals', 'metric_baseline_at', 'INTEGER'); // when the baseline was true; dated → becomes the first reading
   addColumn(db, 'goals', 'metric_baseline_by', 'TEXT');   // who reported the baseline (member id | 'agent:<id>')
+  // The unit a number was given in. A goal whose unit changes keeps its old readings and bets, but they no
+  // longer count toward it. NULL = the metric had no unit, which counts.
+  const unstamped = (['goal_readings', 'bets'] as const).filter((t) => addColumn(db, t, 'unit', 'TEXT'));
+  for (const t of unstamped) stampUnits(db, t);
 
   // Idempotent column additions for the inbox feed (older DBs won't have these).
   addColumn(db, 'messages', 'source', 'TEXT');        // provenance: member id | automation:<id>
@@ -1834,7 +1838,21 @@ export function tokenAtRest(raw: string): string {
 }
 
 /** Add a column only if it isn't already present (SQLite has no ADD COLUMN IF NOT EXISTS). */
-function addColumn(db: Db, table: string, col: string, decl: string): void {
+function addColumn(db: Db, table: string, col: string, decl: string): boolean {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
+  if (cols.some((c) => c.name === col)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
+  return true;
+}
+
+/** Work out the unit each older row was given in, once: the goal's unit today, then back through its logged
+ *  unit changes ("changed: …, unit USD/month → %, …"), newest first. */
+function stampUnits(db: Db, table: 'goal_readings' | 'bets'): void {
+  db.exec(`UPDATE ${table} SET unit = (SELECT metric_unit FROM goals WHERE goals.id = ${table}.goal_id)`);
+  const changes = db.prepare("SELECT goal_id, body, created_at FROM goal_events WHERE kind = 'metric' AND body LIKE 'changed: %' ORDER BY created_at DESC")
+    .all<{ goal_id: string; body: string; created_at: number }>();
+  for (const c of changes) {
+    const from = /^changed: (?:name .*?, )?unit (.*?) → /.exec(c.body)?.[1];
+    if (from) db.prepare(`UPDATE ${table} SET unit = ? WHERE goal_id = ? AND created_at < ?`).run(from === 'not set' ? null : from, c.goal_id, c.created_at);
+  }
 }

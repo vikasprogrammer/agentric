@@ -3526,6 +3526,7 @@ async function goalGet(args: Record<string, unknown>): Promise<string> {
     metricStatus?: {
       metric: { name: string; unit?: string; target?: number; baseline?: number; direction: string; everyDays: number; source?: string };
       latest?: { value: number; at: number }; readings: number; verdict: string;
+      setAside?: { count: number; units: string[] };
     } | null;
   };
   if (!d.goal) return 'Goal not found.';
@@ -3543,7 +3544,7 @@ async function goalGet(args: Record<string, unknown>): Promise<string> {
       `${m.target !== undefined ? `${st.latest ? ' of ' : ', target '}${m.target}` : ''}${m.unit ? ` ${m.unit}` : ''}` +
       `${st.latest ? ` (${new Date(st.latest.at).toISOString().slice(0, 10)})` : ''} — ${m.name}; ` +
       `${m.direction === 'down' ? 'lower' : 'higher'} is better, measured every ${m.everyDays} days` +
-      `${m.source ? `, from: ${m.source}` : ''}${g.status === 'draft' ? '' : `; ${st.readings} reading(s), verdict: ${st.verdict}`}`;
+      `${m.source ? `, from: ${m.source}` : ''}${g.status === 'draft' ? '' : `; ${st.readings} reading(s), verdict: ${st.verdict}${st.setAside ? ` (not counting ${st.setAside.count} older one(s) in ${st.setAside.units.join(', ')}, from before the unit changed)` : ''}`}`;
   // Proposed and cancelled tasks are left out of BOTH numbers, then named, so the count adds up.
   const left = [['proposed', 'proposed, not accepted yet'], ['cancelled', 'cancelled']]
     .filter(([k]) => p?.byStatus?.[k]).map(([k, label]) => `${p!.byStatus![k]} ${label}`).join(', ');

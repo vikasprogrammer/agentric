@@ -17,14 +17,14 @@ const NEEDS_SHOWN = 3
 const fmt = (v: number, m: GoalMetric, digits = v % 1 ? 2 : 0) => {
   const unit = m.unit ?? ''
   const n = v.toLocaleString('en-US', { minimumFractionDigits: unit.startsWith('USD') ? digits : 0, maximumFractionDigits: digits })
-  return unit.startsWith('USD') ? `$${n}` : unit === '%' ? `${n}%` : n
+  return unit.startsWith('USD') ? `$${n}` : unit.startsWith('%') ? `${n}%` : n
 }
 /** Whole numbers for big values, decimals for small ones: a 4.5-star rating must not read as 5. */
 const round = (v: number, m: GoalMetric) => { const a = Math.abs(v), money = m.unit?.startsWith('USD'); return fmt(v, m, a === 0 || a >= (money ? 10 : 100) ? 0 : money ? 2 : a >= 10 ? 1 : 2) }
 /** A difference. Between two percentages that is points, not percent. */
-const diff = (v: number, m: GoalMetric) => (m.unit === '%' ? `${round(Math.abs(v), { ...m, unit: '' })} points` : round(Math.abs(v), m))
+const diff = (v: number, m: GoalMetric) => (m.unit?.startsWith('%') ? `${round(Math.abs(v), { ...m, unit: '' })} points` : round(Math.abs(v), m))
 /** The unit in words, for a number that stands alone in a sentence. */
-const said = (v: number, m: GoalMetric) => { const u = m.unit ?? ''; return u && u !== '%' && !u.startsWith('USD') ? `${round(v, m)} ${u}` : round(v, m) }
+const said = (v: number, m: GoalMetric) => { const u = m.unit ?? ''; return u && !u.startsWith('%') && !u.startsWith('USD') ? `${round(v, m)} ${u}` : round(v, m) }
 const range = (a: number, b: number, m: GoalMetric) => (round(a, m) === round(b, m) ? `about ${round(a, m)}` : `between ${round(a, m)} and ${round(b, m)}`)
 const date = (ms: number, year = false) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}) })
 
@@ -144,7 +144,7 @@ function BetRows({ bets, metric: m }: { bets: BoardBet[]; metric?: GoalMetric })
         <li key={b.id} className="flex flex-col gap-0.5 px-4 py-2 text-sm sm:flex-row sm:items-baseline sm:gap-4">
           <span className="min-w-0 flex-1">{b.title}</span>
           <span className="shrink-0 text-xs text-muted-foreground">{[
-            m && b.expectedLift !== undefined && `about ${diff(b.expectedLift, m)}`,
+            m && b.expectedLift !== undefined && `about ${diff(b.expectedLift, { ...m, unit: b.unit ?? m.unit })}`,
             b.tasks?.total ? `${b.tasks.done} of ${plural(b.tasks.total, 'task')} done` : 'no tasks',
             b.state === 'judging' ? 'result in, being decided' : b.state === 'waiting' ? 'not started' : b.judgeAt ? `judged ${date(b.judgeAt)}` : 'running',
           ].filter(Boolean).join(' · ')}</span>

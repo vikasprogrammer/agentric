@@ -11459,7 +11459,7 @@ function BetsBoard({ goalId, metric, readings, redefined, onBets, onChanged, tas
         <div className="flex flex-wrap items-baseline gap-x-1.5 text-[11px] tabular-nums">
           <Gauge className="h-3 w-3 shrink-0 self-center text-muted-foreground" />
           {lift != null ? <span className="font-medium">{signed(lift)}</span> : <span className="text-muted-foreground">lift unmeasured</span>}
-          {b.expectedLift != null && <span className="text-[10px] text-muted-foreground">of {signed(b.expectedLift)} predicted</span>}
+          {b.expectedLift != null && <span className="text-[10px] text-muted-foreground">of {signed(b.expectedLift)}{b.unit ? ` ${b.unit}` : ''} predicted</span>}
           {b.observedLift != null && <span className="text-[10px] text-muted-foreground">· judged at {signed(b.observedLift)}</span>}
         </div>
 
@@ -11764,6 +11764,11 @@ function GoalMetricPanel({ goal, status, readings, isAdmin, nameOf, editing, set
           Last measured {status.staleDays === 0 ? 'today' : `${status.staleDays}d ago`} by {status.latest.source.startsWith('agent:') ? status.latest.source : 'a person'} · {status.readings} reading{status.readings === 1 ? '' : 's'} · expected every {goal.metric.everyDays}d
         </div>
       )}
+      {status?.setAside && (
+        <div className="mt-1 text-[11px] text-muted-foreground">
+          {status.setAside.count} older reading{status.setAside.count === 1 ? '' : 's'} in {status.setAside.units.join(', ')} {status.setAside.count === 1 ? "isn't" : "aren't"} counted, because the unit changed. {status.setAside.count === 1 ? 'It stays' : 'They stay'} in Activity.
+        </div>
+      )}
       {goal.metric.source && <div className="mt-1 break-words text-[11px] text-muted-foreground">Source: {goal.metric.source}</div>}
 
       {isAdmin && !editing && (
@@ -11774,7 +11779,7 @@ function GoalMetricPanel({ goal, status, readings, isAdmin, nameOf, editing, set
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setEditing(true)}>Edit</Button>
         </div>
       )}
-      {editing && <MetricForm {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, baselineOn, setBaselineOn, source, setSource, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: true }} />}
+      {editing && <MetricForm savedUnit={goal.metric.unit} readings={status?.readings} {...{ name, setName, unit, setUnit, target, setTarget, baseline, setBaseline, baselineOn, setBaselineOn, source, setSource, direction, setDirection, everyDays, setEveryDays, busy, save, clear, cancel: () => setEditing(false), hint, existing: true }} />}
       {hint && !editing && <div className="mt-2 text-[11px] text-destructive">{hint}</div>}
     </div>
   )
@@ -11791,6 +11796,8 @@ function MetricForm(p: {
   direction: 'up' | 'down'; setDirection: (v: 'up' | 'down') => void
   everyDays: string; setEveryDays: (v: string) => void
   busy: boolean; save: () => void; clear: () => void; cancel: () => void; hint: string; existing: boolean
+  /** The unit as saved, and how many readings count in it: changing it starts the record over. */
+  savedUnit?: string; readings?: number
 }) {
   return (
     <div className="mt-2 flex flex-col gap-1.5">
@@ -11800,6 +11807,9 @@ function MetricForm(p: {
         <Input value={p.target} onChange={(e) => p.setTarget(e.target.value)} placeholder="target" title="Target" inputMode="decimal" className="h-7 text-xs" />
       </div>
       <Input value={p.unit} onChange={(e) => p.setUnit(e.target.value)} placeholder="unit, e.g. clicks per day" className="h-7 text-xs" />
+      {!!p.readings && !!p.savedUnit && !!p.unit.trim() && p.unit.trim() !== p.savedUnit && (
+        <div className="text-[11px] text-amber-600">If this is a different unit, readings in {p.savedUnit} stop counting, so update the baseline and target too. A spelling fix like “click” to “clicks” changes nothing.</div>
+      )}
       <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground" title="A dated baseline is recorded as the metric's first reading once the goal is active.">
         <span className="shrink-0">Baseline measured on</span>
         <Input type="date" value={p.baselineOn} max={toDateInput(Date.now())} disabled={!p.baseline.trim()} onChange={(e) => p.setBaselineOn(e.target.value)} className="h-7 text-xs" />
@@ -12060,13 +12070,15 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     && detail.metricStatus?.verdict !== 'achieved' && (
     <div className="rounded-md border bg-muted/30 p-3 text-[13px] text-muted-foreground">
       All {detail.progress?.counted} filed task{detail.progress?.counted === 1 ? '' : 's'} are done, but{' '}
-      {detail.goal.metric.name} is at{' '}
-      <span className="font-medium text-foreground tabular-nums">
-        {detail.metricStatus?.latest ? detail.metricStatus.latest.value : '—'}
-        {detail.goal.metric.target != null ? ` of ${detail.goal.metric.target}` : ''}
-      </span>
-      {detail.goal.metric.unit ? ` ${detail.goal.metric.unit}` : ''}. The plan ran out before the number did —
-      close it only if you have decided the outcome is good enough, or plan the gap.
+      {detail.metricStatus?.latest ? <>
+        {detail.goal.metric.name} is at{' '}
+        <span className="font-medium text-foreground tabular-nums">
+          {detail.metricStatus.latest.value}
+          {detail.goal.metric.target != null ? ` of ${detail.goal.metric.target}` : ''}
+        </span>
+        {detail.goal.metric.unit ? ` ${detail.goal.metric.unit}` : ''}. The plan ran out before the number did —
+        close it only if you have decided the outcome is good enough, or plan the gap.
+      </> : <>{detail.goal.metric.name} has not been measured yet, so nobody can say whether it worked.</>}
     </div>
   )
 

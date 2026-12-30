@@ -15,7 +15,7 @@
 import { recentChange } from './trend';
 import { newId } from '../id';
 import { Db } from './db';
-import { DEFAULT_EVERY_DAYS, describeMetric, metricChanges, metricOf } from './goal-metric';
+import { DEFAULT_EVERY_DAYS, describeMetric, metricChanges, metricOf, sameUnit } from './goal-metric';
 import { Goal, GoalCreateInput, GoalEvent, GoalEventTask, GoalMetric, GoalMetricStatus, GoalProgress, GoalQuery, GoalReading, GoalStatus, GoalUpdateInput, TaskStatus } from '../types';
 
 /** How close a task NOTE has to sit to a status transition to be read as that transition's reason.
@@ -66,7 +66,7 @@ interface GoalRow {
   rank?: number;
 }
 interface ReadingRow {
-  id: string; goal_id: string; value: number; at: number; source: string; note: string | null; created_at: number;
+  id: string; goal_id: string; value: number; at: number; source: string; note: string | null; created_at: number; unit: string | null;
 }
 interface EventRow {
   id: string; goal_id: string; kind: string; body: string | null; author: string; created_at: number;
@@ -343,7 +343,7 @@ export class GoalStore {
     const now = Date.now();
     const sets: string[] = [];
     const vals: unknown[] = [];
-    let edited = false;
+    let edited = false, restated = false;
 
     if (input.title !== undefined && input.title.trim() && input.title.trim() !== g.title) {
       sets.push('title = ?'); vals.push(input.title.trim()); edited = true;
@@ -371,6 +371,9 @@ export class GoalStore {
       if (changes.length || (!next && g.metric)) {
         sets.push(...METRIC_COLUMNS.map((c) => `${c} = ?`));
         vals.push(...metricColumns(next));
+        // In a new unit the record starts over, so a baseline restated with it may open it. One left as it
+        // was is still a number in the old unit.
+        restated = !!next && !sameUnit(g.metric?.unit, next.unit) && next.baseline !== g.metric?.baseline;
         // Its own event, not a bare "edited": readings on either side of a redefinition may not be
         // comparable, and this is the only record of where the line falls.
         this.addEvent(id, 'metric', !next ? 'removed' : g.metric ? `changed: ${changes.join(', ')}` : `set: ${describeMetric(next)}`, input.by);
@@ -394,7 +397,7 @@ export class GoalStore {
     sets.push('updated_at = ?'); vals.push(now);
     sets.push('updated_by = ?'); vals.push(input.by);
     this.db.prepare(`UPDATE goals SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
-    this.recordBaseline(id, input.by);
+    this.recordBaseline(id, input.by, restated);
     const goal = this.get(id)!;
     if (statusChange) this.notify({ goal, kind: 'status', by: input.by, detail: statusChange });
     return goal;
@@ -469,8 +472,8 @@ export class GoalStore {
     const now = Date.now();
     const id = newId('goalReading');
     this.db
-      .prepare('INSERT INTO goal_readings (id, goal_id, value, at, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, goalId, value, opts.at ?? now, source, opts.note?.trim() || null, now);
+      .prepare('INSERT INTO goal_readings (id, goal_id, value, at, source, note, created_at, unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, goalId, value, opts.at ?? now, source, opts.note?.trim() || null, now, g.metric?.unit ?? null);
     // A reading IS goal activity — without this a goal whose number is being tracked diligently but whose
     // task list is quiet would still be reported "stuck" by the activity sweep.
     const unit = g.metric?.unit ? ` ${g.metric.unit}` : '';
@@ -484,22 +487,42 @@ export class GoalStore {
    * actually stood instead of from whenever somebody next looked. Runs after every create/update, which is
    * what makes it cover each way a goal becomes active (console, approved proposal) without any of them
    * knowing about it. Only on an ACTIVE goal, because a draft's metric is still a suggestion, and only into
-   * an empty record: once readings exist, a changed baseline must not insert itself into the history.
+   * an empty record: once readings exist, a changed baseline must not insert itself into the history. The one
+   * exception is `restated`, a baseline given along with a new unit.
    */
-  private recordBaseline(goalId: string, by: string): void {
+  private recordBaseline(goalId: string, by: string, restated = false): void {
     const g = this.get(goalId);
     const m = g?.metric;
     if (g?.status !== 'active' || m?.baseline === undefined || m.baselineAt === undefined) return;
-    if (this.readings(goalId, 1).length) return;
+    if (this.readings(goalId, 1).length || (!restated && this.setAside(goalId))) return;
     this.addReading(goalId, m.baseline, m.baselineBy ?? by, { at: m.baselineAt, note: `baseline${m.source ? ` (${m.source})` : ''}` });
   }
 
-  /** Readings for a goal, newest first. */
+  /** The readings that count, newest first: those in the metric's current unit. Dollars and percentages on
+   *  one line are not a trend. The rest stay in the table and on the timeline, and count again if the unit
+   *  is changed back. */
   readings(goalId: string, limit = 60): GoalReading[] {
+    const other = this.otherUnits(goalId).map((u) => u.unit);
     return this.db
-      .prepare('SELECT * FROM goal_readings WHERE goal_id = ? ORDER BY at DESC, created_at DESC LIMIT ?')
-      .all<ReadingRow>(goalId, limit)
+      .prepare(`SELECT * FROM goal_readings WHERE goal_id = ?${other.length ? ` AND (unit IS NULL OR unit NOT IN (${other.map(() => '?').join(', ')}))` : ''}
+                ORDER BY at DESC, created_at DESC LIMIT ?`)
+      .all<ReadingRow>(goalId, ...other, limit)
       .map(toReading);
+  }
+
+  private otherUnits(goalId: string): Array<{ unit: string; count: number; last: number }> {
+    const unit = this.get(goalId)?.metric?.unit;
+    if (!unit) return [];
+    return this.db
+      .prepare('SELECT unit, COUNT(*) AS count, MAX(created_at) AS last FROM goal_readings WHERE goal_id = ? AND unit IS NOT NULL GROUP BY unit')
+      .all<{ unit: string; count: number; last: number }>(goalId)
+      .filter((r) => !sameUnit(r.unit, unit));
+  }
+
+  /** What a unit change left out of the record. Undefined when nothing was. */
+  private setAside(goalId: string): { count: number; units: string[]; last: number } | undefined {
+    const rows = this.otherUnits(goalId);
+    return rows.length ? { count: rows.reduce((n, r) => n + r.count, 0), units: rows.map((r) => r.unit), last: Math.max(...rows.map((r) => r.last)) } : undefined;
   }
 
   /**
@@ -525,10 +548,11 @@ export class GoalStore {
     const rows = this.readings(goalId, 200);
     const latest = rows[0];
     const first = rows[rows.length - 1];
-    const base = { metric, latest, first, readings: rows.length };
+    const aside = this.setAside(goalId);
+    const base = { metric, latest, first, readings: rows.length, ...(aside ? { setAside: { count: aside.count, units: aside.units } } : {}) };
     if (!latest) {
       // A metric defined but never measured is only a finding once a reading was actually due.
-      const dueAfter = g.createdAt + metric.everyDays * 86_400_000;
+      const dueAfter = Math.max(g.createdAt, aside?.last ?? 0) + metric.everyDays * 86_400_000;
       return { ...base, verdict: now > dueAfter ? 'unmeasured' : 'new' };
     }
     const staleDays = Math.floor((now - latest.at) / 86_400_000);

@@ -75,7 +75,7 @@ const DAY = 86_400_000;
 
 interface BetRow {
   id: string; tenant: string; goal_id: string; title: string; hypothesis: string; lever: string | null;
-  state: string; expected_lift: number | null; window_days: number; baseline: number | null;
+  state: string; unit: string | null; expected_lift: number | null; window_days: number; baseline: number | null;
   observed_lift: number | null; verdict: string | null; verdict_note: string | null; lesson: string | null;
   started_at: number | null; judge_at: number | null; judged_at: number | null; parent_id: string | null; runner: string | null;
   created_by: string; created_at: number; updated_at: number;
@@ -94,6 +94,7 @@ function toBet(r: BetRow): Bet {
     createdAt: r.created_at, updatedAt: r.updated_at,
     ...(r.lever ? { lever: r.lever } : {}),
     ...(r.expected_lift !== null ? { expectedLift: r.expected_lift } : {}),
+    ...(r.unit ? { unit: r.unit } : {}),
     ...(r.baseline !== null ? { baseline: r.baseline } : {}),
     ...(r.observed_lift !== null ? { observedLift: r.observed_lift } : {}),
     ...(r.verdict ? { verdict: r.verdict as BetVerdict } : {}),
@@ -200,8 +201,8 @@ export class BetStore {
     const start = input.start !== false;
     const id = newId('bet');
     this.db
-      .prepare(`INSERT INTO bets (id, tenant, goal_id, title, hypothesis, lever, state, expected_lift, window_days, baseline, parent_id, runner, started_at, judge_at, created_by, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .prepare(`INSERT INTO bets (id, tenant, goal_id, title, hypothesis, lever, state, expected_lift, window_days, baseline, parent_id, runner, started_at, judge_at, created_by, created_at, updated_at, unit)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT metric_unit FROM goals WHERE id = ?))`)
       .run(id, input.tenant, input.goalId, title, (input.hypothesis ?? '').trim(), input.lever?.trim() || null,
         start ? 'running' : 'proposed',
         Number.isFinite(input.expectedLift as number) ? input.expectedLift! : null,
@@ -209,7 +210,7 @@ export class BetStore {
         Number.isFinite(input.baseline as number) ? input.baseline! : null,
         input.parentId ?? null, input.runner ?? null,
         start ? now : null, start ? now + windowDays * DAY : null,
-        input.createdBy, now, now);
+        input.createdBy, now, now, input.goalId);
     return this.get(id)!;
   }
 
@@ -260,7 +261,7 @@ export class BetStore {
     }
     if (input.lesson !== undefined) { sets.push('lesson = ?'); args.push(input.lesson.trim() || null); }
     if (input.hypothesis !== undefined) { sets.push('hypothesis = ?'); args.push(input.hypothesis.trim()); }
-    if (input.expectedLift !== undefined && Number.isFinite(input.expectedLift)) { sets.push('expected_lift = ?'); args.push(input.expectedLift); }
+    if (input.expectedLift !== undefined && Number.isFinite(input.expectedLift)) { sets.push('expected_lift = ?', 'unit = (SELECT metric_unit FROM goals WHERE id = bets.goal_id)'); args.push(input.expectedLift); }
     if (input.baseline !== undefined && Number.isFinite(input.baseline)) { sets.push('baseline = ?'); args.push(input.baseline); }
     if (input.windowDays !== undefined && Number.isFinite(input.windowDays)) {
       const windowDays = Math.min(Math.max(Math.round(input.windowDays), MIN_WINDOW_DAYS), MAX_WINDOW_DAYS);
