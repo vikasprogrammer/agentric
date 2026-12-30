@@ -28,6 +28,7 @@ import { Retro } from './retro';
 import { autoArchiveSessions } from './session-tidy';
 import { reviewBets } from './bet-review';
 import { DirectMessages, type PostTo } from './direct-messages';
+import { lookupChannelByName } from '../connectors/slack';
 import { reviewLoginExpiry } from './login-expiry';
 import { recordCapabilityGap } from './capability-gap';
 import { SOCIAL_REPLY } from './intent';
@@ -193,6 +194,44 @@ function chatScope(filter: string | undefined): string {
 function matchesChatScope(scope: string, eventType: string, channel: string): boolean {
   if (!scope || scope === '*') return true;
   return scope === eventType.trim().toLowerCase() || scope === channel.trim().toLowerCase();
+}
+
+/** A Slack channel id looks like this (`digest.ts`'s own check before it trusts a configured channel
+ *  ref without a lookup) — anything else in scope position is a human-typed name. Case-SENSITIVE,
+ *  matching `digest.ts`: real Slack ids are always upper-case, and a case-insensitive version of this
+ *  regex also matches plenty of lower-case channel names that start with c/g/d — "general" included. */
+const SLACK_CHANNEL_ID_RE = /^[CGD][A-Z0-9]{6,}$/;
+/** Event-type scopes a Slack filter may name instead of a channel — never worth a channel lookup. */
+const SLACK_EVENT_SCOPES = new Set(['message', 'app_mention', 'slash_command']);
+/** Where a chat filter's scope half ends — the same cut `parseFilter` makes, kept local so callers here
+ *  don't need webhook-ingress's internals just to isolate the scope token. */
+const CHAT_FILTER_KEYWORD_RE = /(^|[\s,])(when|unless)(\s|$)/i;
+
+/**
+ * Resolve a Slack automation filter's scope half from a channel NAME to its id, so an operator can type
+ * `general` the same way they already can for `slack_send` / "post results to" — both resolve a name via
+ * `lookupChannelByName`. Without this, a channel-scoped `slack` filter saves the name VERBATIM, and
+ * {@link Automations.watchesSlackChannel} / {@link matchesChatScope} only ever compare it against the
+ * real Slack channel id an inbound event carries — so a name never matches and the automation silently
+ * never fires on the channel it was meant to watch (see the KB writeup this bug produced).
+ *
+ * Leaves '', `*`, an event type, or anything already shaped like a channel id untouched. Throws on a name
+ * that doesn't resolve — the same save-time-only failure mode as {@link validateFilter}, so a typo is
+ * caught when the automation is saved rather than read as a working filter that quietly never fires.
+ */
+export async function resolveSlackFilterScope(token: string, filter: string | undefined): Promise<string | undefined> {
+  if (filter === undefined) return filter;
+  const raw = filter.trim();
+  if (!raw) return filter;
+  const m = raw.match(CHAT_FILTER_KEYWORD_RE);
+  const cut = m ? m.index! : raw.length;
+  const scope = raw.slice(0, cut).trim();
+  const tail = raw.slice(cut);
+  if (!scope || scope === '*' || SLACK_EVENT_SCOPES.has(scope.toLowerCase()) || SLACK_CHANNEL_ID_RE.test(scope)) return filter;
+  if (!token) return filter; // no bot token configured — leave the name; save still succeeds, just won't match live traffic
+  const found = await lookupChannelByName(token, scope);
+  if ('error' in found) throw new Error(`slack filter: channel "${scope}": ${found.error}`);
+  return found.channel + tail;
 }
 
 export interface Automation {

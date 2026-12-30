@@ -69,7 +69,7 @@ const ASK_DEADLINE_MAX_H = 168;
 import { type ChatArtifactRef, type ChatKbRef, type ChatAppRef } from './edge/conversation';
 import { summarizeConversation } from './edge/summarize';
 import { artifactThumb } from './edge/artifact-thumbs';
-import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
+import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX, resolveSlackFilterScope } from './edge/automations';
 import { blockerCounts, listBlockers, listFindings, pendingCounts, pendingFindings, type BlockerStatus } from './edge/retro';
 import { buildScorecard, type Scorecard } from './edge/scorecard';
 /** One scorecard per tenant runtime, kept a minute: it is recomputed from runs, never stored. */
@@ -3685,6 +3685,9 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       if (!dest.ok) return sendJson(res, dest.status, { error: dest.error });
       const goalId = b.goalId ? String(b.goalId) : '';
       if (goalId && !os.goals.get(goalId)) return sendJson(res, 400, { error: `no goal "${goalId}"` });
+      // A `slack` filter may scope to a channel NAME ("general") the way `postTo`/`slack_send` already
+      // accept — resolve it to the id events actually carry before it's saved, or it would never match.
+      const filter = type === 'slack' ? await resolveSlackFilterScope(os.settings.slackBotToken(), b.filter !== undefined ? String(b.filter) : undefined) : b.filter;
       const created = autos.add({
         postTo: dest.postTo ?? undefined,
         goalId: goalId || undefined,
@@ -3693,7 +3696,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         type,
         mode: b.mode === 'headless' ? 'headless' : b.mode === 'interactive' ? 'interactive' : undefined,
         schedule: b.schedule ? String(b.schedule) : undefined,
-        filter: b.filter !== undefined ? String(b.filter) : undefined,
+        filter: filter !== undefined ? String(filter) : undefined,
         signingSecret: b.signingSecret !== undefined ? String(b.signingSecret) : undefined,
         threadPath: b.threadPath !== undefined ? String(b.threadPath) : undefined,
         precheck: b.precheck ? String(b.precheck) : undefined,
@@ -3774,9 +3777,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
       }
       const after = (card.after ?? {}) as { name?: string; mode?: 'headless' | 'interactive'; schedule?: string; filter?: string; task?: string; precheck?: string };
       try {
+        // Same channel-name → id resolution as a console edit — an agent proposing `general` as a slack
+        // filter would otherwise have it saved verbatim and never match a real event.
+        const afterFilter = target.type === 'slack' ? await resolveSlackFilterScope(os.settings.slackBotToken(), after.filter ?? '') : after.filter;
         const updated = autos.update(target.id, {
           name: after.name, mode: after.mode, task: after.task,
-          ...(target.type === 'cron' ? { schedule: after.schedule, precheck: after.precheck ?? null } : { filter: after.filter ?? '' }),
+          ...(target.type === 'cron' ? { schedule: after.schedule, precheck: after.precheck ?? null } : { filter: afterFilter ?? '' }),
           runAs: runAs ?? null,
         });
         if (!updated) return sendJson(res, 409, { error: 'the automation this edit targets no longer exists' });
@@ -3794,9 +3800,12 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     const created: Automation[] = [];
     try {
       for (const spec of card.specs) {
+        // Same channel-name → id resolution as a single create/edit — a workflow proposal naming a slack
+        // channel by its name would otherwise have it saved verbatim and never match a real event.
+        const filter = spec.type === 'slack' ? await resolveSlackFilterScope(os.settings.slackBotToken(), spec.filter) : spec.filter;
         created.push(autos.add({
           agentId: spec.agentId, name: spec.name, type: spec.type,
-          mode: spec.mode, schedule: spec.schedule, filter: spec.filter,
+          mode: spec.mode, schedule: spec.schedule, filter,
           precheck: spec.precheck,
           task: spec.task, createdBy: me.id, runAs,
         }));
@@ -4149,13 +4158,18 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
         if (!dest.ok) return sendJson(res, dest.status, { error: dest.error });
         postTo = dest.postTo;
       }
+      // Same channel-name → id resolution as creation (see `resolveSlackFilterScope`), so editing a
+      // `slack` automation's filter to a bare channel name doesn't save a name the runtime never matches.
+      const filter = b.filter !== undefined && existing?.type === 'slack'
+        ? await resolveSlackFilterScope(os.settings.slackBotToken(), String(b.filter))
+        : b.filter;
       const updated = autos.update(autoMatch[1], {
         postTo,
         goalId: goalLink,
         name: b.name !== undefined ? String(b.name) : undefined,
         mode: b.mode === 'headless' ? 'headless' : b.mode === 'interactive' ? 'interactive' : undefined,
         schedule: b.schedule !== undefined ? String(b.schedule) : undefined,
-        filter: b.filter !== undefined ? String(b.filter) : undefined,
+        filter: filter !== undefined ? String(filter) : undefined,
         task: b.task !== undefined ? String(b.task) : undefined,
         enabled: b.enabled !== undefined ? !!b.enabled : undefined,
         runAs,
