@@ -74,6 +74,8 @@ export function buildInsights(os: AgentOS, now = Date.now()): Insights {
     // them separately and keep them OUT of the rate denominator.
     if ((r.spawned_by ?? '').startsWith('chat:')) { t.chats++; tally.set(r.agent, t); continue; }
     const outcome = r.outcome ?? 'unknown';
+    // Its part is done and someone else has the next move: no result yet, so not in the rate either.
+    if (outcome === 'waiting' && r.status !== 'crashed') { tally.set(r.agent, t); continue; }
     t.runs++;
     if (r.status === 'crashed') {                     // crash = infra died, surfaced distinctly from a `failure`
       t.crashed++;

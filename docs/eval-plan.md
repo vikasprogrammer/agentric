@@ -28,11 +28,12 @@ the agent's line. `SCORER_VERSION` in `outcome.ts` names the rules a scorecard w
 
 Per agent:
 
-- **Success rate** = success ÷ (scorable − noop), with a Wilson 95% interval, for each of the last six
+- **Success rate** = success ÷ (scorable − noop − waiting), with a Wilson 95% interval, for each of the last six
   weeks and for two comparison windows: the **last 14 days** against the **28 days before**. `noop`
   (a run that called nothing) is shown beside it, not inside it: an automation that wakes, finds nothing
   and stops should not read as a failure, and a broken one that does nothing every time shows up as a
-  noop share instead.
+  noop share instead. `waiting` (its part is done, someone else has the next move) has no result yet, so it is
+  left out too; before scorer v4 it was `partial` and made a slow owner look like a weak agent.
 - **Cost per successful conversation** (a conversation's cost is the max of its runs: cost is cumulative
   per transcript), **approvals asked per run** and **gate denials per run** for the same two windows.
 - **Unknown share**, so a rate sitting on a large residual of undecided runs is visibly weak.

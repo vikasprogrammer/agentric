@@ -975,6 +975,7 @@ const REVIEW_PRESENTATION: Record<ReviewNotice['kind'], { icon: string; page: st
   // Not a request either — the OS reporting that a connection it depends on has lapsed.
   'connection.expired': { icon: '🔌', page: 'connectors' },
   // Not an agent's request at all — the OS itself reporting on its own version (see edge/update-watch.ts).
+  'task.proposal.urgent': { icon: '⏰', page: 'tasks' },
   'system.update': { icon: '⬆️', page: 'settings/updates' },
 };
 

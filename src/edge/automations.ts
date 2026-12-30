@@ -35,6 +35,7 @@ import { answerAsk } from './ask';
 import { ensureConcierge, ensureOperator, CONCIERGE_ID, OPERATOR_ID } from './concierge';
 import { sweepStrandedTasks } from './task-reconcile';
 import { applyTaskHygiene, archivedTotal } from './task-hygiene';
+import { sweepUrgentProposals } from './urgent-proposals';
 import { refreshStaleUsage, BACKGROUND_USAGE_STALE_MS } from './runtime-account-usage';
 import { WakeupQueue } from './wakeups';
 import { AgentWaits } from './waits';
@@ -3062,6 +3063,8 @@ export class Automations {
   private sweepTaskHygiene(now: Date): void {
     if (now.getTime() - this.hygieneAt < 60 * 60_000) return;
     this.hygieneAt = now.getTime();
+    // Before the cleanup, which archives an urgent proposal only once the owners have been told of it.
+    try { sweepUrgentProposals(this.os, this.tm, now.getTime()); } catch { /* a push must not stop the cleanup */ }
     try {
       const r = applyTaskHygiene(this.os, { syncProposalCard: (id) => this.tm.syncTaskProposalCards(id) }, now.getTime(), 'scheduler');
       const d = this.hygieneDrain;

@@ -935,6 +935,13 @@ drift and prints the one-line fix.
   `$cmd`) is matched whole. It LOOSENS a guardrail, so extend the read-only list with care. Related trap in
   `sanitizeForIntent`: an `echo` INSIDE a quoted remote command must never blank that command
   (`ssh h "rm -rf /data; echo done"` read as harmless until v0.534.0). Pinned by `scripts/test-enrich-patterns.cjs`.
+- **A command rule is only as good as the text it sees.** `ssh host 'bash -s' < wrap.sh` shows the gate nothing but
+  `bash -s`; `src/governance/script-bodies.ts` reads the script (stdin, pipes, `"$(cat f)"`, scp/docker cp then run,
+  heredoc then run) so every rule judges its body. And a recursive delete has three answers, not two
+  (`delete-scope.ts`): the run's own folder or a scratch dir it made → allow; a real, fully spelled path → owner
+  approval (`args.deleteReview`); an unresolvable target, a system folder or this tenant's own data → never.
+  `destructive` stays true beside `deleteReview`, so a caller that only knows that word (`gateway.ts`) still refuses.
+  Pinned by `scripts/script-body-gate-test.cjs` + `scripts/delete-review-test.cjs`.
 - **A hosted tool router can hide every real action behind one tool name.** Composio's Tool Router
   exposes exactly SIX meta-tools no matter how many apps are connected, and the real action rides at
   `input.tools[].tool_slug` — so `args.tool` said `COMPOSIO_MULTI_EXECUTE_TOOL` and every plane keyed on

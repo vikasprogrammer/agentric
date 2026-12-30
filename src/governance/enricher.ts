@@ -33,6 +33,7 @@ import { computeHostFacts, type HostGrant } from './host-match';
 import { screenInjection } from './semantic-guard';
 import { shellEffectText } from './effect-text';
 import type { ScriptBody } from './script-bodies';
+import { isReviewableDelete } from './delete-scope';
 
 // A force push that can clobber someone else's commits. `--force-with-lease` / `--force-if-includes`
 // are the SAFE forms (they refuse when the remote moved) and are what an agent rebasing its own PR
@@ -334,7 +335,7 @@ function isSafeDeletePath(target: string, workdir?: string): boolean {
   if (!t || t.includes('\0') || t.includes('$(') || t.includes('`')) return false; // unknown target
   if (t === '/' || t === '~' || t === '.' || t === '..' || t === '*') return false;
   if (/(^|\/)\.\.(\/|$)/.test(t)) return false; // escapes upward
-  if (/^(\/tmp|\/private\/tmp|\/var\/folders)\//.test(t)) return true; // scratch roots
+  if (/^(\/tmp|\/private\/tmp|\/var\/folders|\/var\/tmp|\/dev\/shm)\/+[^/]/.test(t)) return true; // scratch roots
   // A strict SUBPATH of the agent's own workdir is its sandbox — deleting there is its own work (like an
   // in-folder file write; mirrors `outsideWorkdir`). Covers an absolute path into the agent's home, e.g.
   // `rm -rf /home/<u>/.../agents/<a>/work/x`. The workdir ROOT itself stays gated (wiping the whole home).
@@ -383,7 +384,7 @@ function shellFacts(text: string): ShellFacts {
     loops.push({ name: m[1], words: m[2].split(/\s+/).filter(Boolean), pos: m.index ?? 0 });
   }
   const cds: ShellFacts['cds'] = [];
-  for (const m of text.matchAll(/(?:^|[\n;&|(]|\b(?:then|do)\s)\s*cd\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|)]+)/g)) {
+  for (const m of text.matchAll(/(?:^|[\n;&|('"]|\b(?:then|do)\s)\s*cd\s+("[^"\n]*"|'[^'\n]*'|[^\s;&|)]+)/g)) {
     cds.push({ raw: m[1], pos: (m.index ?? 0) + m[0].length });
   }
   return { assigns, loops, cds };
@@ -408,6 +409,7 @@ function resolveWord(word: string, pos: number, f: ShellFacts, depth = 0): strin
     if (a) return resolveWord(a.raw, a.pos, f, depth + 1);
     if (op && /^:?-/.test(op)) return resolveWord(op.replace(/^:?-/, ''), pos, f, depth + 1);
     if (SCRATCH_ENV.test(name)) return '/tmp/aos-session-tmp';
+    if (name === 'HOME') return '~'; // never safe on its own, but nameable: see delete-scope.ts
     if (name === 'PWD') return '.'; // `$PWD/x` is `./x` — the same cwd trust a bare relative path gets
     // A loop variable over plain names (`for m in a b c; do rm -rf "$S/$m"`) stands for one path
     // SEGMENT: every value is a bare name, so it can't climb (`..`), go absolute, or glob.
@@ -452,6 +454,20 @@ function rmCalls(text: string): { pos: number; args: string }[] {
  *  `../sibling` is judged by where it really lands). Returns false (→ stays destructive) on any unknown or unsafe target.
  *  Best-effort + conservative: it only DOWNGRADES an `rm -rf` whose every target is provably safe. */
 export function rmTargetsAllSafe(fullCommand: string, workdir?: string, shellCwd?: string): boolean {
+  return judgeRmTargets(fullCommand, workdir, shellCwd).verdict === 'safe';
+}
+
+/** A command whose `rm` may land on another machine or container, so nothing on OUR disk says who made the
+ *  target. Includes a program held in a variable (`$SSH 'rm …'`), which could be any of these. */
+const ELSEWHERE = /\b(?:ssh|sshpass|docker|podman|nerdctl|incus|lxc|kubectl|nsenter|chroot|sudo|su)\b|(?:^|[;&|\n(])\s*["']?\$\{?\w+/;
+
+/** `safe` (scratch, the agent's own tree, or something this run made), `review` (every other target is named
+ *  and bounded: a human can judge it, delete-scope.ts), or `never`. `targets` = what a reviewer must look at. */
+export function judgeRmTargets(
+  fullCommand: string, workdir?: string, shellCwd?: string, madeHere?: (abs: string) => boolean,
+): { verdict: 'safe' | 'review' | 'never'; targets: string[] } {
+  const never = { verdict: 'never' as const, targets: [] };
+  const review: string[] = [];
   // A Python/Node/PHP/SQL heredoc body is not shell: its `new = ''` is not an assignment and its
   // strings are not `rm` calls. Drop those bodies first. An `rm` that only exists inside one (a
   // `os.system("rm -rf …")`) then leaves no shell call to vouch for, so the command stays destructive.
@@ -467,7 +483,8 @@ export function rmTargetsAllSafe(fullCommand: string, workdir?: string, shellCwd
   );
   const f = shellFacts(command);
   const calls = rmCalls(command);
-  if (!calls.length) return false;
+  if (!calls.length) return never;
+  const local = !ELSEWHERE.test(command);
   let n = 0;
   for (const c of calls) {
     // Only RECURSIVE deletes are judged. A lone `rm -f file` was never destructive, so one sitting
@@ -477,7 +494,10 @@ export function rmTargetsAllSafe(fullCommand: string, workdir?: string, shellCwd
     // The cwd a `../x` is relative to: a `cd` earlier in this command, else the runtime-reported shell
     // cwd (the hook's `cwd`, from the agent's previous `cd`s).
     const cwd = cd ? resolveWord(cd.raw, cd.pos, f) : shellCwd;
-    const knownCwd = cwd && cwd.startsWith('/') && !cwd.includes(UNKNOWN) ? cwd : undefined;
+    const knownCwd = cwd && /^(\/|~\/|~$)/.test(cwd) && !cwd.includes(UNKNOWN) ? cwd : undefined;
+    // A `cd` in this command to somewhere that isn't scratch or the agent's tree takes a relative target
+    // with it: `ssh h 'cd /var/www && rm -rf html'` deletes /var/www/html, not something in the sandbox.
+    const cdElsewhere = !local && cd && knownCwd && !isSafeDeletePath(`${knownCwd}/x`, workdir);
     const toks = c.args.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
     for (let i = 0; i < toks.length; i++) {
       let tok = toks[i];
@@ -485,7 +505,7 @@ export function rmTargetsAllSafe(fullCommand: string, workdir?: string, shellCwd
       if (/^(\d|&)?>/.test(tok)) continue;                                       // `2>/dev/null`, `>log`
       if (tok === '--' || tok.startsWith('-')) continue;
       tok = tok.replace(/^(['"])(.*)\1$/, '$2').replace(/['"]+$/, ''); // `sh -c 'rm -f x'` → x
-      if (!tok) return false;
+      if (!tok) return never;
       let t = resolveWord(tok, c.pos, f);
       // An unknown TRAILING part under a known-safe folder (`d="$S/mut/$name"` from a `read` loop,
       // `"$OUT/$1"` in a function) names something inside that folder; the folder itself must be a
@@ -495,17 +515,21 @@ export function rmTargetsAllSafe(fullCommand: string, workdir?: string, shellCwd
       if (t.includes(UNKNOWN)) {
         const head = t.slice(0, t.indexOf(UNKNOWN));
         const dir = head.endsWith('/') ? head.slice(0, -1) : '';
-        if (!dir || !isSafeDeletePath(dir, workdir)) return false;
+        if (!dir || !isSafeDeletePath(dir, workdir)) return never;
         t = `${dir}/item`;
       }
       // `../sibling` is judged by where it lands, when a preceding `cd` names a known directory
       // (`cd "$WT" && rm -rf ../wt-old`). A plain relative target keeps the cwd trust it always had.
-      if (knownCwd && /(^|\/)\.\.(\/|$)/.test(t) && !t.startsWith('/')) t = path.posix.resolve(knownCwd, t);
+      if (knownCwd && !/^[/~]/.test(t) && (cdElsewhere || /(^|\/)\.\.(\/|$)/.test(t))) t = path.posix.join(knownCwd, t);
       n++;
-      if (!isSafeDeletePath(t, workdir)) return false;
+      if (isSafeDeletePath(t, workdir)) continue;
+      if (local && madeHere?.(t)) continue;
+      if (!isReviewableDelete(t)) return never;
+      review.push(t);
     }
   }
-  return n > 0;
+  if (!n) return never;
+  return review.length ? { verdict: 'review', targets: [...new Set(review)] } : { verdict: 'safe', targets: [] };
 }
 
 const SECRET_RE = /\b(gh[posru]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,})\b/g;
@@ -575,6 +599,8 @@ export function enrichArgs(
   patterns: EnrichPattern[] = [],
   hostGrants?: HostGrant[] | null,
   scripts: ScriptBody[] = [],
+  /** Did this run create this local path (delete-scope.ts)? Injected so this function does no I/O. */
+  madeHere?: (abs: string) => boolean,
 ): Record<string, unknown> {
   const tool = typeof args.tool === 'string' ? args.tool : '';
   const input = (args.input && typeof args.input === 'object' ? args.input : args) as Record<string, unknown>;
@@ -606,6 +632,8 @@ export function enrichArgs(
   // `cwd`). Absolute only; anything else is ignored.
   const shellCwd = typeof args.cwd === 'string' && args.cwd.startsWith('/') ? path.posix.normalize(args.cwd) : undefined;
   let destructive = args.destructive === true;
+  let deleteReview: string[] | undefined;
+  let deleteUnclear = false;
   if (!destructive && !isFileWrite) {
     // A connector's prose fields (a task description, a doc body) are text, not a query: the SQL
     // patterns read only its other values. Shell commands and non-SQL patterns see everything.
@@ -616,11 +644,15 @@ export function enrichArgs(
     // `rm -rf` is destructive only when a target is a real system/absolute path (or unresolvable) — a
     // scratch/tmp/relative delete is routine agent work, not an irreversible world effect. Targets are
     // read from the command WITHOUT the data-line blanking, which would turn `"$x"` into `""`.
-    const dangerousRm =
-      hasFileRmRf(destructiveText) &&
-      !rmTargetsAllSafe(isShell ? sanitizeForIntent(command, { keepDataLines: true }) : classifyText, workdir, shellCwd);
+    const rm = hasFileRmRf(destructiveText)
+      ? judgeRmTargets(isShell ? sanitizeForIntent(command, { keepDataLines: true }) : classifyText, workdir, shellCwd, isShell ? madeHere : undefined)
+      : undefined;
     const scriptDestructive = !!scriptText && SCRIPT_DESTRUCTIVE.some((re) => re.test(scriptText));
-    destructive = otherDestructive || dangerousRm || scriptDestructive;
+    destructive = otherDestructive || (!!rm && rm.verdict !== 'safe') || scriptDestructive;
+    // Still `destructive` (so any reader that only knows that word refuses it); the gate looks here to turn
+    // the refusal into an owner approval when a bounded delete is the ONLY destructive thing in the call.
+    if (isShell && rm?.verdict === 'review' && !otherDestructive && !scriptDestructive) deleteReview = rm.targets;
+    else if (isShell && rm?.verdict === 'never' && !otherDestructive && !scriptDestructive) deleteUnclear = true;
   }
 
   let risky = args.risky === true || destructive;
@@ -736,6 +768,9 @@ export function enrichArgs(
   if (outsideWorkdir !== undefined) facts.outsideWorkdir = outsideWorkdir;
   if (isShell && scripts.length) facts.scriptsInspected = scripts.map((sc) => sc.path);
   if (writeTargets) facts.writeTargets = writeTargets;
+  if (deleteUnclear) facts.deleteUnclear = true;
+  if (deleteReview) facts.deleteReview = deleteReview;
+  else delete facts.deleteReview; // ours to compute, never a caller's to assert
   if (amountUsd !== undefined) facts.amountUsd = amountUsd;
   if (deleteCount !== undefined) facts.deleteCount = deleteCount;
   if (emailSend) {

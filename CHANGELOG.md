@@ -8,6 +8,34 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.537.0] - 2026-12-30
+
+### Added
+- **Urgent proposed tasks reach someone.** A proposal waited on one quiet card whatever its priority: on one live
+  tenant 51 urgent or high ones in 30 days were never decided. The responsible person now gets a DM after 2 hours
+  (urgent) or a day (high), and the workspace owners one standing card and DM after a day or three. Board cleanup
+  no longer archives one until 14 days after the owners were told.
+  **For users:** urgent tasks an agent proposes no longer sit unseen. You get a message if one is waiting on you, and
+  the owners hear about it if it stays undecided. [Open Tasks](#/tasks)
+- **A "waiting" result.** An agent that did its part and needs a merge, an answer or a date now reports `waiting` and
+  says who has the next move, instead of `partial`. It is left out of the success rate. Older `partial` runs whose
+  summary says the same are read that way too, so scores change once, for the whole history (scorer v4).
+  **For users:** a run that is done but needs someone now says "waiting" and names who. [Open Sessions](#/sessions)
+
+### Changed
+- **A real delete goes to an owner instead of being refused.** Deleting a named folder on a server was blocked
+  outright, and people ran it by hand. An owner now sees which paths on which machine and can approve; "Always
+  approve" covers exactly those paths. Still refused: a path the check cannot read, a system folder, Agentric's own
+  data. A folder the run itself created can be deleted without asking.
+  **For admins:** agents can now ask an owner to approve deleting files on a server, instead of being refused.
+  [Open Inbox](#/inbox)
+
+### Fixed
+- **Command rules see inside scripts sent to another machine.** `ssh host 'bash -s' < file.sh`, a script piped or
+  copied over and then run, and one written and run in the same command were judged by the outer line only, so an
+  approval pattern or a block on what the script does never matched.
+  **For admins:** your command rules and approval patterns now also apply to scripts agents run on your servers.
+
 ## [0.536.0] - 2026-12-30
 
 ### Fixed

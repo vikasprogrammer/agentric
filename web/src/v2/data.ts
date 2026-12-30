@@ -97,6 +97,7 @@ export function sessionRow(s: Session, now = Date.now()): SessionRow {
   if (s.status === 'paused') return { ...base, verdict: 'warn', verText: '⏸ paused' }
   if (s.status === 'stopped') return { ...base, verdict: 'warn', verText: '■ stopped' }
   if (outcome === 'failure') return { ...base, verdict: 'bad', verText: '✗ failed' }
+  if (outcome === 'waiting') return { ...base, verdict: 'warn', verText: '⏳ waiting' }
   if (outcome === 'partial') return { ...base, verdict: 'warn', verText: '~ partial' }
   return { ...base, verdict: 'ok', verText: '✓ done' }
 }

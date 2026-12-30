@@ -145,7 +145,7 @@ export interface RetroPack {
   since: number;
   until: number;
   /** `nonSuccess` excludes `infra` (runtime/box deaths, not the agent's doing). */
-  counts: { scorable: number; success: number; nonSuccess: number; unknown: number; abandoned: number; infra: number };
+  counts: { scorable: number; success: number; nonSuccess: number; unknown: number; waiting: number; abandoned: number; infra: number };
   /** When this agent last had a retro that actually ran (null = never). */
   lastRetroAt: number | null;
   conversations: PackConversation[];
@@ -367,13 +367,16 @@ export function buildPack(os: AgentOS, agent: string, since: number, until: numb
   const infra = all.filter(isInfra).length;
   const convos = all.filter((c) => !isInfra(c));
   const runIds = convos.flatMap((c) => c.runs);
-  const scorable = convos.filter((c) => c.verdict !== 'abandoned');
+  // `waiting` has no result yet: it is listed for the agent to read, and counted neither way.
+  const waiting = convos.filter((c) => c.verdict === 'waiting').length;
+  const scorable = convos.filter((c) => c.verdict !== 'abandoned' && c.verdict !== 'waiting');
   const counts = {
     scorable: scorable.length,
     success: scorable.filter((c) => c.verdict === 'success').length,
     nonSuccess: scorable.filter((c) => NON_SUCCESS.has(c.verdict)).length,
     unknown: scorable.filter((c) => c.verdict === 'unknown').length,
-    abandoned: convos.length - scorable.length,
+    waiting,
+    abandoned: convos.length - scorable.length - waiting,
     infra,
   };
   // Non-success first, so a truncated list still carries what the retro is for.
@@ -619,14 +622,14 @@ export function buildTask(p: RetroPack, day: string): string {
   L.push('');
   L.push('## Evidence');
   const c = p.counts;
-  L.push(`Conversations: ${c.scorable} scorable (${c.success} success, ${c.nonSuccess} not, ${c.unknown} undecidable), ${c.abandoned} left by a person (no verdict).`);
+  L.push(`Conversations: ${c.scorable} scorable (${c.success} success, ${c.nonSuccess} not, ${c.unknown} undecidable), ${c.waiting} waiting on someone else, ${c.abandoned} left by a person (no verdict).`);
   if (c.infra) L.push(`${c.infra} more were killed by the runtime or the box (quota/auth death, crash, never started). That is not something your prompt can fix: they are left out of this review.`);
   L.push('');
   if (p.conversations.length) {
     L.push('| when (UTC) | verdict | decided by | title | session ids |');
     L.push('|---|---|---|---|---|');
     for (const cv of p.conversations) L.push(`| ${fmtTs(cv.at)} | ${cv.verdict} | ${cv.basis} | ${cv.title.replace(/\|/g, '/')} | ${cv.runs.join(', ')} |`);
-    if (p.counts.scorable + p.counts.abandoned > p.conversations.length) L.push(`(${p.counts.scorable + p.counts.abandoned - p.conversations.length} more succeeded and are not listed; \`session_history\` finds them.)`);
+    if (p.counts.scorable + p.counts.waiting + p.counts.abandoned > p.conversations.length) L.push(`(${p.counts.scorable + p.counts.waiting + p.counts.abandoned - p.conversations.length} more did not fail and are not listed; \`session_history\` finds them.)`);
     L.push('');
   }
   if (p.denials.length) {

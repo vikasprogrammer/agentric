@@ -102,6 +102,70 @@ enrichArgs('shell.exec', { tool: 'Bash', input: { command: 'bash big.sh' } }, []
 const ms = Date.now() - t0;
 check(`a ${Math.round(bigBody.length / 1024)} KB script with a lookahead pattern classifies fast (${ms} ms)`, ms < 100);
 
+console.log('\n\x1b[1mScripts sent to another machine\x1b[0m');
+{
+  const W = path.join(HOME, 'agents', 'infra-ops');
+  fs.mkdirSync(path.join(W, 'w'), { recursive: true });
+  fs.writeFileSync(path.join(W, 'w', 'wrap.sh'), "set -e\nv-acme-suspend-user bob\n");
+  fs.writeFileSync(path.join(W, 'w', 'calm.sh'), "uptime\n");
+  const SUS = [{ pattern: String.raw`\bv-(?:[a-z]+-)*(?:un)?suspend(?:-[a-z]+)*\b`, fact: 'userSuspend', scope: 'shell' }];
+  const hit = (command, uploads, cwd = W) => enrichArgs('shell.exec', { tool: 'Bash', input: { command } }, [], W, SUS, undefined, readExecutedScripts(command, cwd, 0, uploads)).userSuspend === true;
+  const abs = path.join(W, 'w', 'wrap.sh');
+  for (const [name, command] of [
+    ["ssh h 'bash -s' < f", "ssh root@203.0.113.12 'bash -s' < w/wrap.sh"],
+    ['ssh h bash -s < f', 'ssh -o BatchMode=yes -i ~/.ssh/k root@203.0.113.12 bash -s < w/wrap.sh 2>&1 | tail -5'],
+    ['absolute path', `ssh root@203.0.113.12 'bash -s' < ${abs}`],
+    ['arguments after -s', "ssh root@h 'bash -s -- bob 1' < w/wrap.sh"],
+    ['login shell on stdin', 'ssh root@h < w/wrap.sh'],
+    ['remote cd first', "ssh root@h 'cd /x && sudo bash -s' < w/wrap.sh"],
+    ['timeout + stdin', "timeout 60 ssh root@h 'bash -s' < w/wrap.sh"],
+    ['ssh held in a variable', 'S="ssh -o BatchMode=yes root@h"; $S \'bash -s\' < w/wrap.sh'],
+    ['cat | ssh bash', 'cat w/wrap.sh | ssh root@h bash'],
+    ['cat | sed | ssh bash', "cat w/calm.sh w/wrap.sh | sed 's/a/b/' | ssh root@h 'bash -s'"],
+    ['cat | bash', 'cat w/wrap.sh | bash'],
+    ['bash < f', 'bash < w/wrap.sh'],
+    ['ssh h "$(cat f)"', 'ssh root@h "$(cat w/wrap.sh)"'],
+    ['nested ssh', "ssh jump \"ssh box 'bash -s'\" < w/wrap.sh"],
+    ['incus exec bash < f', 'incus exec c1 -- bash < w/wrap.sh'],
+    ['docker exec -i sh < f', 'docker exec -i -u root c1 sh < w/wrap.sh'],
+    ['cd $VAR; bash f', `E=${path.join(W, 'w')}; cd $E; bash wrap.sh`],
+    ['bash $VAR/f', `E=${path.join(W, 'w')}\nbash "$E/wrap.sh"`],
+    ['subshell', '(cd w && bash wrap.sh)'],
+    ['if … then bash f', 'if true; then bash w/wrap.sh; fi'],
+    ['written and run in one command', "cat > n1.sh <<'EOF'\n# don't stop\nv-acme-suspend-user bob\nEOF\nbash n1.sh"],
+    ['written to $VAR and sent', `D=${W}\ncat > $D/n2.sh <<'EOF'\nv-acme-unsuspend-user bob\nEOF\nssh root@h 'bash -s' < $D/n2.sh`],
+    ['copied then run', 'scp -q -i ~/.ssh/k w/wrap.sh root@h:/root/wrap.sh && ssh root@h bash /root/wrap.sh'],
+    ['copied under another name', "scp w/wrap.sh root@h:/root/z9.sh; ssh root@h 'cd /root && bash z9.sh bob'"],
+    ['copied into a container', 'docker cp w/wrap.sh c1:/tmp/ && docker exec c1 sh /tmp/wrap.sh'],
+  ]) check(name, hit(command));
+  const up = new Map();
+  check('an upload alone runs nothing', !hit('scp w/wrap.sh root@h:/root/', up));
+  check('…running it in a LATER command is seen', hit("ssh root@h 'bash /root/wrap.sh bob'", up));
+  const up2 = new Map();
+  hit("ssh root@h 'cat > /root/k7.sh' < w/wrap.sh", up2);
+  check('uploaded with cat >, run later', hit('ssh root@h bash /root/k7.sh', up2));
+  const up3 = new Map();
+  hit("ssh root@h 'cat > /root/k8.sh' <<'EOF'\nv-acme-suspend-user bob\nEOF", up3);
+  check('written there by heredoc, run later', hit('ssh root@h bash /root/k8.sh', up3));
+  check('another run does not see that upload', !hit('ssh root@h bash /root/k8.sh', new Map()));
+  check('relative to the shell\'s own cwd', hit('bash wrap.sh', undefined, path.join(W, 'w')));
+  for (const [name, command] of [
+    ['a harmless script over ssh', "ssh root@h 'bash -s' < w/calm.sh"],
+    ['uploading a script is not running it', "ssh root@h 'cat > /root/x.sh' < w/wrap.sh"],
+    ['a file as DATA for a remote program', "ssh root@h 'mysql app' < w/wrap.sh"],
+    ['a file as data for a remote script', "ssh root@h 'bash /root/import.sh' < w/wrap.sh"],
+    ['reading it', 'cat w/wrap.sh | grep suspend; wc -l < w/wrap.sh'],
+    ['a PR body from a file', 'gh pr create --title x --body "$(cat w/wrap.sh)"'],
+    ['writing it without running', "cat > n3.sh <<'EOF'\nv-acme-suspend-user bob\nEOF\nls -l n3.sh"],
+    ['an argument to a program on stdin', "python3 - w/wrap.sh <<'EOF'\nprint(1)\nEOF"],
+    ['syntax check', 'bash -n w/wrap.sh && ssh root@h uptime'],
+  ]) check(`not flagged: ${name}`, !hit(command));
+  check('a script run elsewhere is marked remote', readExecutedScripts("ssh root@h 'bash -s' < w/wrap.sh", W)[0].remote === true && !readExecutedScripts('bash w/wrap.sh', W)[0].remote);
+  const big = `ssh root@h '${'echo "a b"; '.repeat(4000)}' < w/calm.sh`;
+  const t1 = Date.now(); readExecutedScripts(big, W); readExecutedScripts(`cat <<EOF\n${"it's (a $( b\n".repeat(8000)}EOF`, W); readExecutedScripts('$('.repeat(20000), W);
+  check(`large and malformed commands stay fast (${Date.now() - t1} ms)`, Date.now() - t1 < 300);
+}
+
 console.log('\n\x1b[1mEnd to end — TerminalManager.gate\x1b[0m');
 const { loadAgentOS } = require(path.join(ROOT, 'dist/kernel.js'));
 const { TerminalManager } = require(path.join(ROOT, 'dist/terminal.js'));

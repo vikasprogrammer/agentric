@@ -37,7 +37,7 @@ export interface DigestModel {
   iso: string;                 // YYYY-MM-DD (server-local)
   label: string;               // e.g. "Wed Jul 13"
   total: number;
-  buckets: { success: number; partial: number; failure: number; stopped: number; running: number; other: number };
+  buckets: { success: number; waiting: number; partial: number; failure: number; stopped: number; running: number; other: number };
   blocked: number;             // runs whose own report describes a blocker (reclassified OUT of `buckets`)
   hidden: number;              // sessions with no reportable line — counted, never silently dropped
   needs: NeedLine[];           // the day's human action list, hoisted out of the agent blocks
@@ -88,7 +88,7 @@ export function buildDigest(os: AgentOS, now = new Date()): DigestModel {
       GROUP BY s.id`,
   ).all<SessionRow>(start, end);
 
-  const buckets = { success: 0, partial: 0, failure: 0, stopped: 0, running: 0, other: 0 };
+  const buckets = { success: 0, waiting: 0, partial: 0, failure: 0, stopped: 0, running: 0, other: 0 };
   const cands: Cand[] = [];
   const needs: NeedLine[] = [];
   let blocked = 0;
@@ -350,6 +350,7 @@ function tally(m: DigestModel): string {
   const parts: string[] = [`${m.total} session${m.total === 1 ? '' : 's'}`];
   if (b.success) parts.push(`${b.success} ✓`);
   if (m.blocked) parts.push(`${m.blocked} ⏳ blocked`);
+  if (b.waiting) parts.push(`${b.waiting} waiting`);
   if (b.partial) parts.push(`${b.partial} partial`);
   if (b.failure) parts.push(`${b.failure} ✗`);
   if (b.stopped) parts.push(`${b.stopped} stopped`);
@@ -358,7 +359,7 @@ function tally(m: DigestModel): string {
   return parts.join(' · ');
 }
 
-const MARK: Record<string, string> = { success: '✓', partial: '◐', failure: '✗', stopped: '·', running: '…', blocked: '⏳' };
+const MARK: Record<string, string> = { success: '✓', waiting: '⏳', partial: '◐', failure: '✗', stopped: '·', running: '…', blocked: '⏳' };
 
 function signalLine(m: DigestModel): string {
   const s = m.signals;

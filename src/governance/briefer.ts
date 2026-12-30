@@ -144,9 +144,24 @@ function prettyTool(tool: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : tool;
 }
 
+/** The paths a delete awaiting review would remove (delete-scope.ts). */
+function deleteTargetsOf(args: Record<string, unknown>): string[] {
+  return Array.isArray(args.deleteReview) ? (args.deleteReview as unknown[]).filter((t): t is string => typeof t === 'string') : [];
+}
+
+/** ` on <login>` when the command names exactly one ssh destination. */
+function remoteOf(args: Record<string, unknown>, input: Record<string, unknown>): string {
+  const cmd = commandText(args.command) || commandText(input.command);
+  const hosts = new Set([...cmd.matchAll(/(?:^|\s)([\w.-]+@[\w.-]+)(?=[\s'":]|$)/g)].map((m) => m[1]!));
+  return /\bssh\b/.test(cmd) && hosts.size === 1 ? ` on ${[...hosts][0]}` : '';
+}
+
 function headlineFor(capability: string, args: Record<string, unknown>, input: Record<string, unknown>, verb: ActionVerb, target: BriefTarget): string {
   // A Bash-origin call carries Claude's own one-line `description` — already a human summary; prefer it.
   const desc = str(input.description);
+  // Approving a delete means approving THESE paths; the agent's own label ("clean up") doesn't name them.
+  const deletes = deleteTargetsOf(args);
+  if (deletes.length) return truncate(`Delete ${deletes.join(', ')}${remoteOf(args, input)}`, 200);
   if (isShellish(capability) && desc) return truncate(desc, 120);
   if (capability === 'connector.call' || capability === 'connector.connect') {
     const tool = str(args.tool);
@@ -194,6 +209,9 @@ function rationaleFor(decision: Decision, args: Record<string, unknown>, target:
 
 function signatureFor(capability: string, verb: ActionVerb, target: BriefTarget, args: Record<string, unknown>, input: Record<string, unknown>): string {
   let key = '';
+  // "Always approve" on a delete covers those exact paths, never every command that starts with `ssh`.
+  const deletes = deleteTargetsOf(args);
+  if (deletes.length) return `${capability}|delete|paths|${[...deletes].sort().join(',')}${remoteOf(args, input)}`;
   if (target.host) key = target.host;
   else if (capability === 'file.write') key = pathFamily(str(input.file_path) || str(input.path) || '');
   else if (capability === 'shell.exec') key = `${args.composioRemote === true ? 'composio-remote:' : ''}${commandHead(commandText(args.command) || commandText(input.command))}`;
@@ -219,7 +237,7 @@ export function briefFor(capability: string, args: Record<string, unknown>, deci
   // one-off approve — only when the target host is actually known (else there's nothing to trust).
   const suggestedAction: DecisionBrief['suggestedAction'] =
     decision.effect === 'deny' ? 'deny'
-      : decision.effect === 'approve' ? (target.kind === 'host' && target.host ? 'trust-host' : 'approve')
+      : decision.effect === 'approve' ? (target.kind === 'host' && target.host && !deleteTargetsOf(args).length ? 'trust-host' : 'approve')
       : 'allow';
   const signature = signatureFor(capability, verb, target, args, input);
   return { headline, verb, target, rationale, riskClass: decision.riskClass, suggestedAction, signature };
@@ -230,6 +248,7 @@ export function briefFor(capability: string, args: Record<string, unknown>, deci
  *  varies per call), this reflects only the parts the signature keys on, so it reads the same every time. */
 export function describeBrief(brief: DecisionBrief): string {
   const t = brief.target;
+  if (brief.signature.includes('|delete|paths|')) return brief.headline;
   if (t.kind === 'host') return `Reach ${t.label}`;
   if (t.kind === 'command') return `Run \`${t.label}\` commands`;
   if (t.kind === 'file') return `Write files like ${t.label}`;

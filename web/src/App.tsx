@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ChangeEvent as ReactChangeEvent } from 'react'
 import { Inbox as InboxIcon, MessagesSquare, TerminalSquare, Play, Plus, Check, X, Square, Rocket, Plug, Trash2, Users, User, LogOut, Copy, Zap, Brain, Building2, ChevronDown, SlidersHorizontal, Pencil, FileText, HelpCircle, CheckCircle2, XCircle, Clock, Send, LayoutGrid, List, ArrowLeft, Bot, FolderTree, Folder, File as FileIcon, FileCode, Save, ChevronRight, Sparkles, Package, Image as ImageIcon, Film, Download, Search, BookText, BookOpen, History as HistoryIcon, ScrollText, Bell, AlertTriangle, Activity, Lightbulb, Moon, Upload, FolderPlus, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, RefreshCw, ThumbsUp, ThumbsDown, Target, ExternalLink, Paperclip, KeyRound, Blocks, FilePlus, Maximize2, Minimize2, Filter, Share2, Lock, Gauge, Timer } from 'lucide-react'
 // The session-status glyph set (see STATE_META) — one icon per state, plus the chain rail's verdict icons.
-import { LoaderCircle, RotateCcw, CircleSmall, CircleStop, CircleCheck, CircleX, CircleSlash, Circle, CircleDot, CircleDashed, Ban, Pause, Copy as CopyIcon } from 'lucide-react'
+import { LoaderCircle, Hourglass, RotateCcw, CircleSmall, CircleStop, CircleCheck, CircleX, CircleSlash, Circle, CircleDot, CircleDashed, Ban, Pause, Copy as CopyIcon } from 'lucide-react'
 import { ArchiveRestore, UserCheck, GitPullRequest, GitPullRequestClosed, GitMerge, Wrench, Code2, Bug, MessageSquare, Mail, Megaphone, PenTool, Database, Server, Cloud, Shield, Calendar, LineChart, BarChart3, DollarSign, ShoppingCart, Headphones, Cog, Compass, Flag, Heart, Star, Globe, GitBranch, Palette, Camera, Music, Feather, Wand2, Boxes, Terminal, Webhook, CalendarClock, Hash, Cpu, MoreHorizontal, Power, PowerOff, Pin, PinOff, type LucideIcon } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -157,8 +157,9 @@ const sessionState = (s: Session, waiting = false): SessionState =>
  *
  *  `toneDark` is the same role on the dark terminal tab strip (bg-neutral-900), where the -600 shades go
  *  muddy. Two tones, one vocabulary — never a second set of words. */
-type StatusRole = 'queued' | 'active' | 'busy' | 'needsHuman' | 'ready' | 'ok' | 'partial' | 'failed' | 'crashed' | 'halted' | 'paused' | 'ended' | 'inactive'
+type StatusRole = 'waiting' | 'queued' | 'active' | 'busy' | 'needsHuman' | 'ready' | 'ok' | 'partial' | 'failed' | 'crashed' | 'halted' | 'paused' | 'ended' | 'inactive'
 const ROLE: Record<StatusRole, { icon: LucideIcon; anim: string; tone: string; toneDark: string }> = {
+  waiting: { icon: Hourglass, anim: '', tone: 'text-sky-600', toneDark: 'text-sky-300' },
   queued: { icon: Circle, anim: '', tone: 'text-muted-foreground/70', toneDark: 'text-neutral-400' },
   active: { icon: CircleDot, anim: '', tone: 'text-emerald-600', toneDark: 'text-emerald-300' },
   busy: { icon: LoaderCircle, anim: 'motion-safe:animate-spin', tone: 'text-emerald-600', toneDark: 'text-emerald-300' },
@@ -177,6 +178,7 @@ const ROLE: Record<StatusRole, { icon: LucideIcon; anim: string; tone: string; t
 }
 /** Tinted chip classes for a role — the pill form used by Tasks/Goals where a dot alone is too quiet. */
 const roleChip = (r: StatusRole): string => ({
+  waiting: 'bg-sky-500/15 text-sky-600',
   queued: 'bg-muted text-muted-foreground',
   active: 'bg-emerald-500/15 text-emerald-600',
   busy: 'bg-emerald-500/15 text-emerald-600',
@@ -255,7 +257,7 @@ const statusLabel = (s: Session, waiting = false): string => STATE_META[sessionS
  *  What a FINISHED run says came of it, as opposed to how its process ended. Shared by the sessions
  *  list and the chain rail, which used to disagree twice over.
  *
- *  The `report` tool's enum is `success | failure | partial`, but the server stores whatever it is handed
+ *  The `report` tool's enum is `success | waiting | partial | failure`, but the server stores whatever it is handed
  *  (`String(b.outcome || 'success')`), so the synonyms **`completed`**, **`progressed`** and **`blocked`**
  *  are all in the live data — `src/edge/outcome.ts` already folds them in when it derives a verdict. The
  *  UI mapped NONE of them: three agents that had reported a real verdict rendered as `done`, i.e. exactly
@@ -263,15 +265,18 @@ const statusLabel = (s: Session, waiting = false): string => STATE_META[sessionS
  *
  *  An unrecognised value is shown verbatim in a neutral tone rather than forced into a bucket: printing
  *  the agent's own word is honest, and silently calling it a success would not be. */
-type Verdict = 'success' | 'partial' | 'failure' | 'none'
+type Verdict = 'success' | 'waiting' | 'partial' | 'failure' | 'none'
 const VERDICT_OF: Record<string, Verdict> = {
   success: 'success', completed: 'success',
+  waiting: 'waiting',
   partial: 'partial', progressed: 'partial',
   failure: 'failure', blocked: 'failure', error: 'failure',
   unknown: 'none',   // the stamp for "the run ended and nobody called `report`"
 }
 const VERDICT_META: Record<Verdict, { label: string; tone: string; icon: LucideIcon }> = {
   success: { label: 'success', tone: 'text-emerald-600', icon: CircleCheck },
+  // The run did its part and someone else has the next move. Not `needs you`: that someone may not be you.
+  waiting: { label: 'waiting', tone: 'text-sky-600', icon: Hourglass },
   partial: { label: 'partial', tone: 'text-amber-600', icon: CircleSlash },
   failure: { label: 'failure', tone: 'text-red-600', icon: CircleX },
   none: { label: 'no report', tone: 'text-muted-foreground/70', icon: CircleSmall },
@@ -6802,6 +6807,7 @@ function feedItemRole(it: FeedItem): StatusRole {
   if (it.state === 'decision') return 'needsHuman'
   if (it.state === 'running') return 'busy'
   if (it.kind === 'approval.rejected' || it.outcome === 'failure' || it.kind === 'session.crashed') return 'failed'
+  if (it.outcome === 'waiting') return 'waiting'
   if (it.kind === 'approval.cancelled' || it.outcome === 'partial' || it.kind === 'session.stopped') return 'partial'
   return 'ok'
 }
@@ -7422,6 +7428,7 @@ function InboxPage({ messages: propMessages, focusId, me, members, agents, onOpe
 const OUTCOME_STYLE: Record<Verdict, { cls: string; label: string }> = {
   success: { cls: 'border-emerald-300 text-emerald-700', label: VERDICT_META.success.label },
   failure: { cls: 'border-red-300 text-red-700', label: VERDICT_META.failure.label },
+  waiting: { cls: 'border-sky-300 text-sky-700', label: VERDICT_META.waiting.label },
   partial: { cls: 'border-amber-300 text-amber-700', label: VERDICT_META.partial.label },
   none: { cls: 'border-neutral-300 text-neutral-600', label: 'ended' },
 }
@@ -8068,9 +8075,9 @@ function FeedItem({ m, members = [], onOpen, onOpenArtifact, onOpenTask, onOpenG
     // Via the shared verdict map, not a bare `=== 'failure'`: a run that reported the SYNONYM `blocked`
     // still kept the green check here, so a failed run announced itself with a tick.
     const cv = verdictOf(m.outcome) ?? 'none'
-    Icon = ROLE[cv === 'success' ? 'ok' : cv === 'partial' ? 'partial' : cv === 'failure' ? 'failed' : 'ended'].icon
+    Icon = cv === 'none' ? ROLE.ended.icon : VERDICT_META[cv].icon
     iconCls = VERDICT_META[cv].tone
-    verb = 'finished'; detail = m.body
+    verb = cv === 'waiting' ? 'did its part' : 'finished'; detail = m.body
     badge = <Badge variant="outline" className={`px-1.5 py-0 text-[10px] font-normal ${o.cls}`}>{o.label}</Badge>
   } else if (m.type === 'artifact') {
     Icon = Package; iconCls = 'text-violet-600'
@@ -14871,7 +14878,7 @@ function runVerdict(r: TaskRun): { label: string; cls: string; role: StatusRole 
   if (r.status === 'paused') return { label: STATE_META.paused.label, cls: STATE_META.paused.tone, role: 'paused' }
   if (r.status === 'queued') return { label: STATE_META.queued.label, cls: STATE_META.queued.tone, role: 'queued' }
   const v = verdictOf((r.outcome || '').toLowerCase())
-  if (v && v !== 'none') return { label: VERDICT_META[v].label, cls: VERDICT_META[v].tone, role: v === 'success' ? 'ok' : v === 'partial' ? 'partial' : 'failed' }
+  if (v && v !== 'none') return { label: VERDICT_META[v].label, cls: VERDICT_META[v].tone, role: v === 'success' ? 'ok' : v === 'waiting' ? 'waiting' : v === 'partial' ? 'partial' : 'failed' }
   if (r.status === 'crashed') return { label: STATE_META.crashed.label, cls: STATE_META.crashed.tone, role: 'crashed' }
   if (r.status === 'stopped') return { label: STATE_META.stopped.label, cls: STATE_META.stopped.tone, role: 'halted' }
   if (r.status === 'running') return { label: 'ended', cls: STATE_META.done.tone, role: 'ended' }
@@ -15963,6 +15970,7 @@ function memoryKind(m: MemoryRecord): { key: string; label: string; episode: boo
 function outcomeTone(outcome?: string): string {
   switch ((outcome || '').toLowerCase()) {
     case 'success': return 'text-emerald-600'
+    case 'waiting': return 'text-sky-600'
     case 'partial':
     case 'stopped': return 'text-amber-600'
     case 'failure':
@@ -18522,7 +18530,7 @@ function ScoreBars({ weeks }: { weeks: AgentScorecard['weeks'] }) {
   return (
     <div className="flex h-8 items-end gap-0.5">
       {weeks.map((w, i) => {
-        const d = w.n - w.noop
+        const d = w.n - w.noop - w.waiting
         const tip = `week of ${new Date(w.from).toISOString().slice(0, 10)}: ` + (d ? `${w.success} of ${d} succeeded (${scorePct(w.rate)}, 95% interval ${scorePct(w.lo)}–${scorePct(w.hi)})${d < 5 ? ', too few to read much into' : ''}` : 'no work')
         return (
           <div key={i} title={tip} className="flex h-full w-2.5 items-end rounded-sm bg-muted">
@@ -18552,7 +18560,7 @@ function ScorecardView({ me, focus, onFocus }: { me: Member; focus: string; onFo
       <div>
         <h2 className="flex items-center gap-2 text-base font-semibold"><Gauge className="h-4 w-4" /> Are the agents getting better?</h2>
         <p className="mt-0.5 max-w-3xl text-xs text-muted-foreground">
-          Each agent's success rate, scored from what the system saw happen, not from what the agent reported. The verdict compares the last {w.recentDays} days with the {w.baselineDays} before on the same kinds of work, and only calls a change that is bigger than the noise. Runs that did nothing, chat replies and retros are left out. Scoring rules v{data.scorer}.
+          Each agent's success rate, scored from what the system saw happen, not from what the agent reported. The verdict compares the last {w.recentDays} days with the {w.baselineDays} before on the same kinds of work, and only calls a change that is bigger than the noise. Runs that did nothing, runs waiting on someone else, chat replies and retros are left out. Scoring rules v{data.scorer}.
         </p>
       </div>
       <div className="overflow-x-auto rounded-lg border">
@@ -18574,7 +18582,7 @@ function ScorecardView({ me, focus, onFocus }: { me: Member; focus: string; onFo
             {rows.map((a) => {
               const open = a.agent === focus
               const v = SCORE_VERDICT[a.verdict]
-              const dr = a.recent.n - a.recent.noop, db = a.baseline.n - a.baseline.noop
+              const dr = a.recent.n - a.recent.noop - a.recent.waiting, db = a.baseline.n - a.baseline.noop - a.baseline.waiting
               return [
                 <tr key={a.agent} className={'cursor-pointer hover:bg-muted/30 ' + (open ? 'bg-muted/30' : '')} onClick={() => onFocus(open ? '' : a.agent)}>
                   <td className="px-3 py-2"><span className="flex items-center gap-1">{open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}{a.agent}</span></td>

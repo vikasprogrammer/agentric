@@ -700,7 +700,7 @@ export interface DigestModel {
   iso: string
   label: string
   total: number
-  buckets: { success: number; partial: number; failure: number; stopped: number; running: number; other: number }
+  buckets: { success: number; waiting: number; partial: number; failure: number; stopped: number; running: number; other: number }
   blocked: number
   hidden: number
   needs: { agent: string; title: string }[]
@@ -1267,7 +1267,7 @@ export interface AutomationProposal {
 export interface RetroConfig { enabled: boolean; hour: number; maxConcurrent: number }
 /** The agent scorecard (docs/eval-plan.md; server: src/edge/scorecard.ts). Rates are fractions 0..1. */
 export type ScoreVerdict = 'improving' | 'degrading' | 'steady' | 'too-few-runs'
-export interface ScoreCell { from: number; to: number; n: number; success: number; failure: number; partial: number; incomplete: number; noop: number; unknown: number; rate: number | null; lo: number | null; hi: number | null }
+export interface ScoreCell { from: number; to: number; n: number; success: number; failure: number; waiting: number; partial: number; incomplete: number; noop: number; unknown: number; rate: number | null; lo: number | null; hi: number | null }
 export interface ScoreWindow extends ScoreCell { runs: number; costPerSuccess: number | null; approvalsPerRun: number | null; deniedPerRun: number | null }
 export interface AgentScorecard {
   agent: string

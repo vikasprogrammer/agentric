@@ -779,7 +779,8 @@ const TOOLS = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        outcome: { type: 'string', enum: ['success', 'failure', 'partial'], description: 'How the task ended.' },
+        outcome: { type: 'string', enum: ['success', 'waiting', 'partial', 'failure'], description: 'How the task ended. "success": done. "waiting": your part is done and the rest depends on a person, another agent or a set time (a merge, an approval, an answer); needs `waiting_on`. "partial": you left some of the work undone. "failure": it did not work.' },
+        waiting_on: { type: 'string', description: 'Required with outcome "waiting": who or what has the next move, and by when, e.g. "Priya to merge PR #12", "the 3 Jan re-check". Set the wait up first (`wait_for`, `schedule`, or the task marked blocked on them): this line only says so, it does not ask anyone.' },
         summary: { type: 'string', description: 'One line: what you did / what happened.' },
         lessons: { type: 'string', description: 'Optional — a durable lesson from this task (a fix + root cause, a gotcha, a reusable decision), saved to your memory as a note to your future self. Self-contained. Omit for routine work.' },
       },
@@ -2628,7 +2629,7 @@ async function report(args: Record<string, unknown>): Promise<string> {
   const res = await fetch(AOS_URL + '/api/report', {
     method: 'POST',
     headers: H({ 'content-type': 'application/json' }),
-    body: JSON.stringify({ session: SESSION, agent: AGENT, outcome: String(args.outcome ?? 'success'), summary: String(args.summary ?? ''), lessons: args.lessons ? String(args.lessons) : undefined }),
+    body: JSON.stringify({ session: SESSION, agent: AGENT, outcome: String(args.outcome ?? 'success'), summary: String(args.summary ?? ''), lessons: args.lessons ? String(args.lessons) : undefined, waitingOn: args.waiting_on ? String(args.waiting_on) : undefined }),
   });
   const d = (await res.json()) as { ok?: boolean; error?: string };
   return d.ok ? 'Reported to the inbox.' : `Could not report: ${d.error ?? 'unknown error'}`;

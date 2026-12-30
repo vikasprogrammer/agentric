@@ -815,9 +815,13 @@ status puts a human's accept between "an agent thought this is work" and "it is 
   path (a console Run included), `claim` refuses, goal progress leaves it out of `counted`, and the
   assignee's "assigned to you" card is held until accept (`taskCard` in `tenant-registry.ts`).
 - **One card per run.** `TerminalManager.recordTaskProposal` grows a single `task.proposed` card per
-  session (re-marked unread on growth), addressed to the run-as member, else `admins`. No DM. Each task's
+  session (re-marked unread on growth), addressed to the run-as member, else `admins`. No DM, except for urgent ones (below). Each task's
   status is hydrated live at read time; `syncTaskProposalCards` closes the card once every task on it is
   decided — wired to any `proposed→` transition and to delete, so the board and the card never disagree.
+- **Urgent ones are pushed** (`src/edge/urgent-proposals.ts`, hourly). A P0 left 2 h or a P1 left 24 h is DM'd to
+  the accountable person, once; after 24 h / 72 h the workspace owners get one standing card + DM listing every
+  such proposal (with nobody accountable, at the earlier time). P1s are batched to one DM per 12 h. Audited
+  `task.proposal.escalated`.
 - **Deciding.** `POST /api/tasks/proposals/decide {ids | messageId, action: accept|dismiss}` →
   `TaskStore.decideProposal` (accept → `todo`, dismiss → `cancelled`). The run-as human (`task.owner`) or
   owner/admin; the board PATCH out of `proposed` is gated identically, and nothing can move INTO it. An
@@ -879,7 +883,7 @@ Agents file nearly all the work and close only some of it, so the board drifts u
 | Rule | Condition | Action |
 |---|---|---|
 | assignees | stored assignee isn't `agent:*` or a member id | rewrite to the member id (`TaskStore.canonicalAssignee`) |
-| proposal | `proposed`, idle ≥ 14 d | archive + resync its Inbox card |
+| proposal | `proposed`, idle ≥ 14 d (P0/P1: also ≥ 14 d since the owners were told) | archive + resync its Inbox card |
 | stale | agent-filed, agent/no assignee, idle ≥ 30 d | archive |
 | orphan | agent-filed, agent/no assignee, parent done/cancelled, idle ≥ 7 d | archive |
 | stalled | `doing`, agent/no assignee, idle ≥ 3 d | → `todo`, or → `blocked` if it would auto-dispatch |
