@@ -39,7 +39,28 @@ interface PolicyOutcome {
 }
 
 export interface PolicyRule extends PolicyOutcome {
-  match: { capability: string; when?: When };
+  /** `agents` scopes a rule to the named agents (by id). Absent = every agent. A rule with `agents` never
+   *  matches an attempt whose run names no agent, so an agent-scoped allow cannot leak to anonymous callers. */
+  match: { capability: string; agents?: string[]; when?: When };
+}
+
+/** The agent an attempt runs as: the run's agent id (gateway runs and terminal gate calls both set it). */
+function runAgent(ctx: RunContext | undefined): string | undefined {
+  const id = (ctx as { run?: { agent?: { id?: unknown } } } | undefined)?.run?.agent?.id;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/** A classify context for one agent id (or none) — the sweeps below evaluate a ruleset once per agent
+ *  a rule names, plus once with no agent, so an agent-scoped rule is checked like any other branch. */
+function agentCtx(agent: string | undefined): RunContext {
+  return (agent ? { run: { agent: { id: agent, version: '' } } } : {}) as RunContext;
+}
+
+/** Every agent id named by any rule in either document (sorted, deduped). */
+function scopedAgents(...docs: PolicyDocument[]): string[] {
+  const out = new Set<string>();
+  for (const d of docs) for (const r of d.rules) for (const a of r.match.agents ?? []) out.add(a);
+  return [...out].sort();
 }
 
 export interface PolicyDocument {
@@ -68,7 +89,8 @@ const OP_PHRASE: Record<Op, string> = { gt: '>', gte: '≥', lt: '<', lte: '≤'
  */
 function describeMatch(rule: PolicyRule | undefined, thresholds: Record<string, number>): string {
   if (!rule) return 'default policy (no rule matched)';
-  const cap = rule.match.capability === '*' ? 'any action' : rule.match.capability;
+  const base = rule.match.capability === '*' ? 'any action' : rule.match.capability;
+  const cap = rule.match.agents?.length ? `${base} for ${rule.match.agents.join(', ')}` : base;
   const w = rule.match.when;
   if (!w) return cap;
   if (w.op === 'in' || w.op === 'nin') {
@@ -111,6 +133,12 @@ export function validatePolicyDocument(doc: unknown): string | null {
     }
     const outErr = validateOutcome(r, `rule ${i + 1}`);
     if (outErr) return outErr;
+    if (r.match.agents !== undefined) {
+      const a = r.match.agents as unknown;
+      if (!Array.isArray(a) || a.length === 0 || !a.every((x) => typeof x === 'string' && x.trim() && x === x.trim())) {
+        return `rule ${i + 1}: match.agents must be a non-empty array of agent ids`;
+      }
+    }
     if (r.match.when) {
       const w = r.match.when as When;
       if (typeof w.arg !== 'string' || !w.arg.trim()) return `rule ${i + 1}: when.arg (string) is required`;
@@ -191,7 +219,7 @@ export function withAlwaysAllow(doc: PolicyDocument, capabilityId: string): { do
   const cap = capabilityId.trim();
   if (!cap) return { error: 'no capability to allow' };
   if (hasHardDeny(doc, cap)) return { error: `"${cap}" is hard-denied by a policy rule and can't be allowed from the inbox — edit policy directly if you really mean to` };
-  const exists = doc.rules.some((r) => r.action === 'allow' && !r.match.when && r.match.capability === cap);
+  const exists = doc.rules.some((r) => r.action === 'allow' && !r.match.when && !r.match.agents && r.match.capability === cap);
   if (exists) return { doc, added: false };
   let insertAt = 0;
   doc.rules.forEach((r, i) => { if (r.action === 'never') insertAt = i + 1; });
@@ -258,7 +286,8 @@ function decisionRank(d: Decision): number {
 function findRuleIndex(doc: PolicyDocument, match: PolicyDelta['match']): number {
   const cap = match.capability.trim();
   const wantWhen = JSON.stringify(match.when ?? null);
-  return doc.rules.findIndex((r) => r.match.capability === cap && JSON.stringify(r.match.when ?? null) === wantWhen);
+  const wantAgents = JSON.stringify((match as { agents?: string[] }).agents ?? null);
+  return doc.rules.findIndex((r) => r.match.capability === cap && JSON.stringify(r.match.when ?? null) === wantWhen && JSON.stringify(r.match.agents ?? null) === wantAgents);
 }
 
 /** Index of the first UNCONDITIONAL `allow` rule (no `when`), or -1. */
@@ -366,13 +395,17 @@ function firstLoosening(before: PolicyDocument, after: PolicyDocument, threshold
   const eA = new JsonPolicyEngine(after); eA.setThresholds(() => thresholds);
   const caps = sampleCapabilities(before, after);
   const domains = [...sampleArgDomains(before, after, thresholds).entries()];
-  const ctx = {} as RunContext;
+  const agents: Array<string | undefined> = [undefined, ...scopedAgents(before, after)];
   const check = (cap: string, args: Record<string, unknown>): string | null => {
-    const d1 = eB.classify({ capabilityId: cap, args } as ActionAttempt, ctx);
-    const d2 = eA.classify({ capabilityId: cap, args } as ActionAttempt, ctx);
-    return decisionRank(d2) < decisionRank(d1)
-      ? `${cap} ${JSON.stringify(args)}: ${d1.effect}${d1.effect === 'approve' ? ':' + d1.level : ''} → ${d2.effect}${d2.effect === 'approve' ? ':' + d2.level : ''}`
-      : null;
+    for (const agent of agents) {
+      const ctx = agentCtx(agent);
+      const d1 = eB.classify({ capabilityId: cap, args } as ActionAttempt, ctx);
+      const d2 = eA.classify({ capabilityId: cap, args } as ActionAttempt, ctx);
+      if (decisionRank(d2) < decisionRank(d1)) {
+        return `${cap}${agent ? ` (agent ${agent})` : ''} ${JSON.stringify(args)}: ${d1.effect}${d1.effect === 'approve' ? ':' + d1.level : ''} → ${d2.effect}${d2.effect === 'approve' ? ':' + d2.level : ''}`;
+      }
+    }
+    return null;
   };
   const combos = caps.length * domains.reduce((n, [, vals]) => n * vals.length, 1);
   if (combos <= MAX_SWEEP_COMBOS) {
@@ -448,7 +481,9 @@ export function classificationDiff(
 ): ClassificationChange[] {
   const eB = new JsonPolicyEngine(before); eB.setThresholds(() => thresholds);
   const eA = new JsonPolicyEngine(after); eA.setThresholds(() => thresholds);
-  const ctx = {} as RunContext;
+  // The sweep runs once per agent a rule is scoped to (plus once for "any agent"); `ctx` follows it.
+  let agentNow: string | undefined;
+  let ctx = agentCtx(undefined);
   const classify = (cap: string, args: Record<string, unknown>) => ({
     b: eB.classify({ capabilityId: cap, args } as ActionAttempt, ctx),
     a: eA.classify({ capabilityId: cap, args } as ActionAttempt, ctx),
@@ -479,11 +514,11 @@ export function classificationDiff(
     const rb = renderDecision(b);
     const ra = renderDecision(a);
     if (rb === ra) return;
-    const key = `${cap}|${rb}|${ra}|${b.reason}|${a.reason}`;
+    const key = `${cap}|${agentNow ?? ''}|${rb}|${ra}|${b.reason}|${a.reason}`;
     if (seen.has(key)) return;
     seen.add(key);
     changes.push({
-      capability: cap === WILDCARD_PROBE ? 'any capability' : cap,
+      capability: (cap === WILDCARD_PROBE ? 'any capability' : cap) + (agentNow ? ` (agent ${agentNow})` : ''),
       args: minimize(cap, args, `${rb}→${ra}`),
       before: rb,
       after: ra,
@@ -496,24 +531,29 @@ export function classificationDiff(
   const caps = sampleCapabilities(before, after);
   const domains = [...sampleArgDomains(before, after, thresholds).entries()];
   const combos = caps.length * domains.reduce((n, [, vals]) => n * vals.length, 1);
-  if (combos <= MAX_SWEEP_COMBOS) {
-    for (const cap of caps) {
-      const total = domains.reduce((n, [, vals]) => n * vals.length, 1);
-      for (let i = 0; i < total && changes.length < limit; i++) {
-        const args: Record<string, unknown> = {};
-        let idx = i;
-        for (const [arg, vals] of domains) { args[arg] = vals[idx % vals.length]; idx = Math.floor(idx / vals.length); }
-        consider(cap, args);
+  for (const agent of [undefined, ...scopedAgents(before, after)]) {
+    agentNow = agent;
+    ctx = agentCtx(agent);
+    if (changes.length >= limit) break;
+    if (combos <= MAX_SWEEP_COMBOS) {
+      for (const cap of caps) {
+        const total = domains.reduce((n, [, vals]) => n * vals.length, 1);
+        for (let i = 0; i < total && changes.length < limit; i++) {
+          const args: Record<string, unknown> = {};
+          let idx = i;
+          for (const [arg, vals] of domains) { args[arg] = vals[idx % vals.length]; idx = Math.floor(idx / vals.length); }
+          consider(cap, args);
+        }
+        if (changes.length >= limit) break;
       }
-      if (changes.length >= limit) break;
-    }
-  } else {
-    for (const cap of caps) {
-      const base: Record<string, unknown> = {};
-      for (const [arg] of domains) base[arg] = false;
-      consider(cap, base);
-      for (const [arg, vals] of domains) for (const v of vals) { if (changes.length >= limit) break; consider(cap, { ...base, [arg]: v }); }
-      if (changes.length >= limit) break;
+    } else {
+      for (const cap of caps) {
+        const base: Record<string, unknown> = {};
+        for (const [arg] of domains) base[arg] = false;
+        consider(cap, base);
+        for (const [arg, vals] of domains) for (const v of vals) { if (changes.length >= limit) break; consider(cap, { ...base, [arg]: v }); }
+        if (changes.length >= limit) break;
+      }
     }
   }
   // A tightening a human is about to lose is the point of the whole preview — surface those first.
@@ -606,12 +646,14 @@ export function describeProposal(doc: PolicyDocument, delta: PolicyDelta, thresh
   const caps = sampleCapabilities(doc, res.doc).sort((a, b) => (a === WILDCARD_PROBE ? 1 : 0) - (b === WILDCARD_PROBE ? 1 : 0));
   const domains = [...sampleArgDomains(doc, res.doc, thresholds).entries()];
   const total = domains.reduce((n, [, vals]) => n * vals.length, 1);
+  for (const agent of [undefined, ...scopedAgents(doc, res.doc)]) {
+  const actx = agentCtx(agent);
   for (const cap of caps) {
     for (let i = 0; i < total && i < MAX_SWEEP_COMBOS; i++) {
       const args: Record<string, unknown> = {}; let idx = i;
       for (const [arg, vals] of domains) { args[arg] = vals[idx % vals.length]; idx = Math.floor(idx / vals.length); }
-      const before = eB.classify({ capabilityId: cap, args } as ActionAttempt, {} as RunContext);
-      const after = eA.classify({ capabilityId: cap, args } as ActionAttempt, {} as RunContext);
+      const before = eB.classify({ capabilityId: cap, args } as ActionAttempt, actx);
+      const after = eA.classify({ capabilityId: cap, args } as ActionAttempt, actx);
       if (decisionRank(after) > decisionRank(before)) {
         // Minimise: drop any flag whose default value preserves the same before→after change, so the
         // preview names only the condition that actually causes it (not incidental co-set flags).
@@ -619,15 +661,16 @@ export function describeProposal(doc: PolicyDocument, delta: PolicyDelta, thresh
         for (const k of Object.keys(min)) {
           if (min[k] === false || min[k] === 0) continue;
           const trial = { ...min, [k]: typeof min[k] === 'number' ? 0 : false };
-          const b2 = eB.classify({ capabilityId: cap, args: trial } as ActionAttempt, {} as RunContext);
-          const a2 = eA.classify({ capabilityId: cap, args: trial } as ActionAttempt, {} as RunContext);
+          const b2 = eB.classify({ capabilityId: cap, args: trial } as ActionAttempt, actx);
+          const a2 = eA.classify({ capabilityId: cap, args: trial } as ActionAttempt, actx);
           if (decisionRank(b2) === decisionRank(before) && decisionRank(a2) === decisionRank(after)) min[k] = trial[k];
         }
         const flags = Object.entries(min).filter(([, v]) => v !== false && v !== 0).map(([k, v]) => (v === true ? k : `${k}=${v}`));
-        const label = (cap === WILDCARD_PROBE ? 'any action' : cap) + (flags.length ? ` when ${flags.join(', ')}` : '');
+        const label = (cap === WILDCARD_PROBE ? 'any action' : cap) + (agent ? ` for ${agent}` : '') + (flags.length ? ` when ${flags.join(', ')}` : '');
         return { preview: `${label}: ${fmt(before)} → ${fmt(after)}` };
       }
     }
+  }
   }
   return { preview: 'no effective change to any current outcome (the rule is already covered)' };
 }
@@ -688,10 +731,12 @@ export class JsonPolicyEngine implements PolicyEngine {
     this.doc = doc;
   }
 
-  classify(attempt: ActionAttempt, _ctx: RunContext): Decision {
+  classify(attempt: ActionAttempt, ctx: RunContext): Decision {
     const thresholds = this.thresholdsProvider();
+    const agent = runAgent(ctx);
     const rule = this.doc.rules.find((r) => {
       if (!globToRegExp(r.match.capability).test(attempt.capabilityId)) return false;
+      if (r.match.agents && !(agent && r.match.agents.includes(agent))) return false;
       if (r.match.when && !evalWhen(r.match.when, attempt.args, thresholds)) return false;
       return true;
     });

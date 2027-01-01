@@ -23435,7 +23435,8 @@ const PERMISSIONS: { key: string; label: string; help: string; cap: string; risk
   { key: 'connect', label: 'Connect a company-wide app', help: 'wire shared access to a new app for the whole team', cap: 'connector.connect', risky: false },
 ]
 function permRuleIndex(rules: PolicyRule[], perm: { cap: string; risky: boolean }): number {
-  return rules.findIndex((r) => r.match.capability === perm.cap && !!r.match.when === perm.risky)
+  // An agent-scoped rule is never the fleet-wide permission row.
+  return rules.findIndex((r) => !r.match.agents && r.match.capability === perm.cap && !!r.match.when === perm.risky)
 }
 
 /** "true"/"false" → boolean, numeric → number, else the raw string. Mirrors how the engine compares. */
@@ -23668,7 +23669,7 @@ function PolicyEditor({ me }: { me: Member }) {
     } else {
       const rule: PolicyRule = { match: { capability: perm.cap, ...(perm.risky ? { when: { arg: 'risky', op: 'eq', value: true } } : {}) }, ...out }
       if (perm.risky) {
-        const broad = rules.findIndex((r) => r.match.capability === perm.cap && !r.match.when)
+        const broad = rules.findIndex((r) => !r.match.agents && r.match.capability === perm.cap && !r.match.when)
         rules.splice(broad >= 0 ? broad : 0, 0, rule)
       } else rules.push(rule)
     }
@@ -23773,6 +23774,22 @@ function PolicyEditor({ me }: { me: Member }) {
                       </div>
                     )}
                   </div>
+                  {/* Optional agent scope: empty = every agent. */}
+                  <div className="flex items-center gap-2 pl-7 text-xs">
+                    <span className="text-muted-foreground">only for agents</span>
+                    <Input
+                      key={`agents-${i}-${(r.match.agents ?? []).join(',')}`}
+                      defaultValue={(r.match.agents ?? []).join(', ')}
+                      disabled={!canEdit}
+                      onBlur={(e) => {
+                        const ids = e.target.value.split(',').map((x) => x.trim()).filter(Boolean)
+                        const { agents: _drop, ...rest } = r.match
+                        setRule(i, { ...r, match: ids.length ? { ...rest, agents: ids } : rest })
+                      }}
+                      placeholder="every agent"
+                      className="h-7 w-64 font-mono text-xs"
+                    />
+                  </div>
                   {/* Optional value condition */}
                   <div className="flex items-center gap-2 pl-7 text-xs">
                     {r.match.when ? (
@@ -23794,7 +23811,7 @@ function PolicyEditor({ me }: { me: Member }) {
                           placeholder="1000 / true / text"
                           className="h-7 w-28 font-mono text-xs"
                         />
-                        {canEdit && <button className="text-muted-foreground underline hover:text-foreground" onClick={() => setRule(i, { ...r, match: { capability: r.match.capability } })}>remove condition</button>}
+                        {canEdit && <button className="text-muted-foreground underline hover:text-foreground" onClick={() => setRule(i, { ...r, match: { capability: r.match.capability, ...(r.match.agents ? { agents: r.match.agents } : {}) } })}>remove condition</button>}
                       </>
                     ) : (
                       canEdit && <button className="text-muted-foreground underline hover:text-foreground" onClick={() => setRule(i, { ...r, match: { ...r.match, when: { arg: '', op: 'eq', value: '' } } })}>+ add condition</button>
