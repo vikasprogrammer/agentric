@@ -811,10 +811,13 @@ async function notifyGoalEvent(os: AgentOS, tm: Pick<TerminalManager, 'postGoalC
   const owned: Audience = isHumanMember(g.owner) ? { kind: 'member', id: g.owner } : { kind: 'admins' };
   let card: { audience: Audience; title: string; line: string; type: 'goal.ready' | 'goal.proposed' } | null = null;
   if (notice.kind === 'ready') {
-    card = {
-      audience: owned, type: 'goal.ready', title: 'Goal complete — ready to close',
-      line: `🎯 Every task under **${g.title}** is done. Close it out (or plan what's still missing).`,
-    };
+    // A task the board clean-up archived is off the board, not done, so it must not read as a finished goal.
+    const { done, archived } = os.goals.progress(g.id);
+    card = archived
+      ? { audience: owned, type: 'goal.ready', title: 'Goal has no work left',
+          line: `🎯 **${g.title}** has no open tasks: ${done} done, ${archived} archived unfinished. Close it, or plan what's still missing.` }
+      : { audience: owned, type: 'goal.ready', title: 'Goal complete — ready to close',
+          line: `🎯 Every task under **${g.title}** is done. Close it out (or plan what's still missing).` };
   } else if (notice.kind === 'status' && isHumanMember(g.owner) && (g.status === 'achieved' || g.status === 'abandoned')) {
     card = {
       audience: { kind: 'member', id: g.owner }, type: 'goal.proposed',

@@ -34,6 +34,8 @@ const ok = (c, name, d) => { if (!c) fail++; console.log(`  ${c ? '✓' : '✗'}
   const saved = await call('PUT', { mainGoalId: goal.id });
   ok(saved.status === 200 && saved.mainGoalId === goal.id && (await call('GET')).mainGoalId === goal.id, 'owner sets the main goal', saved);
   ok(aos.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE type='settings.overview.updated'").get().n === 1, 'the change is audited');
+  const list = await (await fetch(`${base}/api/goals`, { headers: { cookie: ownerCookie } })).json();
+  ok(list.mainGoalId === goal.id && !!list.trends, 'the Goals list gets the same main goal and trends', list);
   const bad = await call('PUT', { mainGoalId: 'goal_nope' });
   ok(bad.status === 400 && !!bad.error && (await call('GET')).mainGoalId === goal.id, 'refuses a goal that does not exist, and changes nothing', bad);
   aos.settings.setOverview({ mainGoalId: goal.id, areas: [{ id: 'trust', name: 'Trust', goalId: null }] });

@@ -328,7 +328,8 @@ export class GoalStore {
       )
       .get<{ announced: number | null; worked: number | null }>(goalId, goalId);
     if (last?.announced && last.announced >= (last.worked ?? 0)) return false; // already announced this streak
-    this.addEvent(goalId, 'ready', 'all linked work is done — ready to close', by);
+    const { done, archived } = this.progress(goalId);
+    this.addEvent(goalId, 'ready', archived ? `no work left: ${done} done, ${archived} archived unfinished` : 'all linked work is done — ready to close', by);
     this.notify({ goal, kind: 'ready', by });
     return true;
   }

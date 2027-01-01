@@ -253,7 +253,9 @@ nothing verifies), and goal state is human-owned — the same posture as agents 
 activating goals.
 
 - **`GoalStore.readyToClose(tenant)`** — active goals whose every non-cancelled *leaf* linked task is
-  done (≥1). Derived, no schema change; matches `progress()`'s 100% exactly.
+  done (≥1). Derived, no schema change; matches `progress()`'s 100% exactly. ⚠ Tasks the board clean-up archived
+  are `cancelled` too, so "ready" can mean "the rest was dropped": `progress().archived` counts them and every
+  surface that announces the goal must say so.
 - **`stuck()` no longer means "no OPEN work".** It meant "never planned" *and* "all work finished",
   so the auto-planner would file fresh tasks for a completed goal. Now it's "**no work filed at all**"
   (never planned, or all cancelled); the finished case routes to the human instead.

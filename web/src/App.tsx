@@ -10897,7 +10897,8 @@ const GOAL_TIP: Record<GoalStatus, string> = {
 const goalStatusTone = (s: GoalStatus): string => ROLE[GOAL_ROLE[s]].tone
 // Compact status chip for a goal — the room header's twin of TaskStatusPill. A goal whose work is all
 // done reads "Ready to close" rather than "active": the derived state is the useful one to see.
-function GoalStatusPill({ status, ready }: { status: GoalStatus; ready?: boolean }) {
+function GoalStatusPill({ status, ready, archived }: { status: GoalStatus; ready?: boolean; archived?: number }) {
+  if (ready && archived) return <span className="inline-flex shrink-0 items-center rounded bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-400">No work left</span>
   if (ready) return <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0 text-[10px] font-medium text-emerald-600"><Check className="h-3 w-3" />Ready to close</span>
   return (
     <span className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0 text-[10px] font-medium capitalize ${roleChip(GOAL_ROLE[status])}`}
@@ -12087,7 +12088,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   const workDoneNote = () => detail && detail.goal.metric && taskWorkDone(detail.goal, detail.progress)
     && detail.metricStatus?.verdict !== 'achieved' && (
     <div className="rounded-md border bg-muted/30 p-3 text-[13px] text-muted-foreground">
-      All {detail.progress?.counted} filed task{detail.progress?.counted === 1 ? '' : 's'} are done, but{' '}
+      {detail.progress?.archived ? `No open tasks are left (${detail.progress.done} done, ${detail.progress.archived} archived unfinished), but` : `All ${detail.progress?.counted} filed task${detail.progress?.counted === 1 ? '' : 's'} are done, but`}{' '}
       {detail.metricStatus?.latest ? <>
         {detail.goal.metric.name} is at{' '}
         <span className="font-medium text-foreground tabular-nums">
@@ -12103,11 +12104,15 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   /** Sign-off box: the goal's work is all done, so put the decision in front of the person rather than
    *  leaving them to find `achieved` in the status dropdown. Rendered at the top of the sidebar. */
   const signOffBox = () => detail && isAdmin && goalComplete(detail.goal, detail.progress, detail.metricStatus) && (
-    <div className="space-y-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3">
+    <div className={`space-y-2 rounded-md border p-3 ${detail.progress?.archived ? 'border-amber-500/40 bg-amber-500/10' : 'border-emerald-500/40 bg-emerald-500/10'}`}>
+      {detail.progress?.archived ? (
+        <p className="text-[13px] text-amber-800 dark:text-amber-300">No open tasks are left: {detail.progress.done} done, {detail.progress.archived} archived unfinished because nobody was working on them. Was the outcome achieved anyway?</p>
+      ) : (
       <div className="flex items-start gap-2 text-[13px] text-emerald-800 dark:text-emerald-300">
         <Check className="mt-0.5 h-4 w-4 shrink-0" />
         <span>All {detail.progress?.counted} task{detail.progress?.counted === 1 ? '' : 's'} under this goal are done. Was the outcome achieved?</span>
       </div>
+      )}
       {signingOff ? (
         <div className="space-y-2">
           <textarea
@@ -12462,7 +12467,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
         <div className="flex items-center gap-3 border-b px-4 py-2.5">
           <button onClick={closeGoal} className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"><ArrowLeft className="h-4 w-4" />{backTo('goals').label}</button>
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <GoalStatusPill status={g.status} ready={ready} />
+            <GoalStatusPill status={g.status} ready={ready} archived={detail.progress?.archived} />
             <span className="truncate text-[15px] font-semibold">{g.title}</span>
             <span className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">{g.id}</span>
           </div>

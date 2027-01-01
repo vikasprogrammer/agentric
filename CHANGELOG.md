@@ -8,6 +8,22 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.540.0] - 2027-01-01
+
+### Changed
+- **The Goals list shows how goals fit together.** It was a flat table with a green bar of finished
+  tasks that read as success on goals whose number had not moved. It now opens with the main goal and the goals under
+  it, worst first, then goals connected to nothing, proposed goals, and goals with no work left. Each row leads with
+  the goal's own number and trend in Overview's words, or says "No number". `/api/goals` now carries `trends` and
+  `mainGoalId`.
+  **For users:** Goals now shows your main goal with everything under it, each with its number and how it is moving,
+  and lists the goals waiting for you to approve or close. [Open Goals](#/goals)
+
+### Fixed
+- **Archived work no longer counts as finished work.** When the board clean-up archived a goal's stale tasks, the goal
+  was announced as complete. On one live tenant all ten "finished" goals had tasks archived unfinished. The list, the
+  goal's page, its timeline and the Inbox card now say how many were done and how many were archived.
+
 ## [0.539.0] - 2027-01-01
 
 ### Added
