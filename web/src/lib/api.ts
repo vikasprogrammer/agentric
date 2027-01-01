@@ -1892,7 +1892,8 @@ export interface PolicyOutcome {
   approver?: Approver
 }
 export interface PolicyRule extends PolicyOutcome {
-  match: { capability: string; when?: { arg: string; op: PolicyOp; value: number | string | boolean } }
+  /** `agents` limits the rule to those agent ids; absent = every agent. */
+  match: { capability: string; agents?: string[]; when?: { arg: string; op: PolicyOp; value: number | string | boolean } }
 }
 export interface PolicyDocument {
   id: string

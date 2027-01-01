@@ -12435,7 +12435,8 @@ export class TerminalManager {
   /** The JSON policy engine ignores ctx; provide a minimal stand-in to satisfy the type. */
   private ctx(sessionId: string, agent: string): RunContext {
     return {
-      run: { id: sessionId, tenant: this.os.tenant, principal: agent } as never,
+      // `agent` lets an agent-scoped policy rule (`match.agents`) recognise who is acting.
+      run: { id: sessionId, tenant: this.os.tenant, principal: agent, agent: { id: agent, version: '' } } as never,
       secrets: this.os.secrets,
       audit: this.os.audit,
       log: () => undefined,

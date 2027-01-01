@@ -256,7 +256,8 @@ Key modules:
   (`GH_ORG_TOKEN=1`, offered only on a multi-org bot run), which hands back that org's token to re-export. The helper is deliberately off
   for a run carrying a linked member's token, and the route refuses one too: a per-repo bot token would
   re-author that human's commits as the bot. The member OAuth lane already spans orgs.
-- `src/governance/` — `policy.ts` (JSON rule engine; first-match, glob capability + `when` arg predicates.
+- `src/governance/` — `policy.ts` (JSON rule engine; first-match, glob capability + `when` arg predicates,
+  optional `match.agents` to scope a rule to named agents (never matches a run that names none; the sweeps check each).
   `withAlwaysAllow`/`hasHardDeny` back the Inbox **"Always approve"** — an owner appending a durable `allow`
   rule from an approval card, inserted AFTER every `never` so deny guardrails survive; `POST
   /api/approvals/:id/always`, audited `policy.rule.added`), `approvals.ts`, `audit.ts`, `team.ts`,

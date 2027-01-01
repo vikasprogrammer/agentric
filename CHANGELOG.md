@@ -8,7 +8,17 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
-## [0.538.0] - 2026-12-30
+## [0.539.0] - 2027-01-01
+
+### Added
+- **Policy rules can be scoped to agents** (`match.agents`, a list of agent ids). A scoped rule matches only
+  when the acting run names one of those agents, never a run that names none, so an agent-specific allow
+  cannot leak to the rest of the fleet. The safety sweeps (tighten-only proposals, the before/after diff a
+  human approves) now check each scoped agent separately, and the Permissions cards and "Always approve"
+  ignore scoped rules. The terminal gate now passes the agent id to the policy engine.
+  **For admins:** a policy rule can now apply to just some agents: open Settings → Governance → Advanced
+  rules and fill in "only for agents".
+ - 2026-12-30
 
 - **Insights shows what only you can fix: blockers.** A nightly retro used to be able to file one thing, an edit to its own prompt, and 217 of 217 such suggestions were approved, mostly unread, with no measurable effect on outcomes. What its reports did say ("NEEDS A HUMAN: the API keys still show in transcripts", "the daily automation's prompt contradicts mine", "this skill is out of date") went nowhere. Now a retro also files **blockers** with the new retro-only `retro_block`: something outside its prompt and memory that cost it real runs and that only a person can fix, as one of access / broken / guardrail / config / security / waiting / other, with what keeps happening and the one thing to do. Each must cite runs from the retro's own evidence; the server prices it from those runs (a resumed conversation counts once). `updates` adds runs to one already filed and reopens one marked fixed as "came back"; a dismissed one is never re-filed, and the next retro sees what a person closed and why. At most 3 new per retro. **Insights → Blockers** is now the page's first tab: every agent's open blockers, security first then by cost, each with Fixed / Dismiss; a red marker on the agents list; the retro's Inbox card counts them. New table `retro_blockers`; audited `retro.blocker.*`. The direction for Insights (this, then prompt edits that apply themselves and revert when the scorecard reads worse, then a grader that doesn't trust the agent's own report) is in `docs/insights-plan.md`. Pinned in `scripts/retro-test.cjs` (109 checks).
   **For admins:** Insights now opens on Blockers: the things your agents' nightly retros found that only a person can fix, such as missing access, a broken tool or wrong automation instructions, with what to do and what it has cost. Mark each fixed or dismiss it. [Open Insights](#/insights)

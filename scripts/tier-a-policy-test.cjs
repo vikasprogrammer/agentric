@@ -92,6 +92,47 @@ check('sweep accepts nin tightening (no false loosening)', 'doc' in applyProposa
 check('add allow with in-clause is refused (tighten-only)',
   'error' in applyProposal(allowStatus, { kind: 'add', match: { capability: 'order.setStatus', when: { arg: 'status', op: 'in', value: ['x'] } }, outcome: { action: 'allow' } }, {}));
 
+// ── agent-scoped rules (`match.agents`) ──────────────────────────────────────────────────────
+// One rule for one agent: the churn-analyzer may email one outside recipient without approval; every
+// other agent, and any caller whose run names no agent, still hits the fleet-wide ask.
+{
+  const { classificationDiff, withAlwaysAllow } = require(path.resolve(__dirname, '..', 'dist/governance/policy'));
+  const scoped = {
+    id: 'scoped', default: { action: 'allow' }, rules: [
+      { match: { capability: '*', when: { arg: 'destructive', op: 'eq', value: true } }, action: 'never' },
+      { match: { capability: 'email.send', agents: ['churn-analyzer'], when: { arg: 'emailExternalCount', op: 'lte', value: 1 } }, action: 'allow' },
+      { match: { capability: 'email.send', when: { arg: 'emailExternal', op: 'eq', value: true } }, action: 'ask', approver: 'admin' },
+    ],
+  };
+  const unscoped = { ...scoped, rules: [scoped.rules[0], scoped.rules[2]] };
+  const as = (agent) => ({ run: { id: 'r', tenant: 't', principal: agent, agent: { id: agent, version: '' } } });
+  const cls = (doc, agent, args) => { const e = new JsonPolicyEngine(doc); e.setThresholds(() => ({})); return e.classify({ capabilityId: 'email.send', args, reasoning: '' }, agent ? as(agent) : {}); };
+  const one = { emailExternal: true, emailExternalCount: 1 };
+  check('agents: the named agent is allowed', cls(scoped, 'churn-analyzer', one).effect === 'allow');
+  check('agents: the reason names the agent', /for churn-analyzer/.test(cls(scoped, 'churn-analyzer', one).reason));
+  check('agents: another agent still asks', tag(cls(scoped, 'support', one)) === 'ask:head');
+  check('agents: a run with no agent still asks', tag(cls(scoped, undefined, one)) === 'ask:head');
+  check('agents: principal alone does not count as the agent', tag(new JsonPolicyEngine(scoped).classify({ capabilityId: 'email.send', args: one }, { run: { principal: 'churn-analyzer' } })) === 'ask:head');
+  check('agents: two outside recipients still ask', tag(cls(scoped, 'churn-analyzer', { emailExternal: true, emailExternalCount: 2 })) === 'ask:head');
+  check('agents: the never above still refuses', cls(scoped, 'churn-analyzer', { ...one, destructive: true }).effect === 'deny');
+  check('agents: valid document', validatePolicyDocument(scoped) === null);
+  check('agents: empty list refused', validatePolicyDocument({ ...scoped, rules: [{ match: { capability: 'x', agents: [] }, action: 'allow' }] }) !== null);
+  check('agents: non-string refused', validatePolicyDocument({ ...scoped, rules: [{ match: { capability: 'x', agents: [3] }, action: 'allow' }] }) !== null);
+  check('agents: padded id refused', validatePolicyDocument({ ...scoped, rules: [{ match: { capability: 'x', agents: [' a'] }, action: 'allow' }] }) !== null);
+  // The diff a human approves must show the change, and show it only for that agent.
+  const diff = classificationDiff(unscoped, scoped, {});
+  check('agents: diff shows the looser row for the agent', diff.some((c) => c.direction === 'looser' && /agent churn-analyzer/.test(c.capability)));
+  check('agents: diff shows no looser row for anyone else', !diff.some((c) => c.direction === 'looser' && !/agent churn-analyzer/.test(c.capability)));
+  // A proposal may still tighten the agent's rule (matched exactly, agents included) …
+  const tightened = applyProposal(scoped, { kind: 'tighten', match: { capability: 'email.send', agents: ['churn-analyzer'], when: scoped.rules[1].match.when }, outcome: { action: 'ask', approver: 'admin' } }, {});
+  check('agents: tighten of the scoped rule applies', !('error' in tightened) && tag(cls(tightened.doc, 'churn-analyzer', one)) === 'ask:head');
+  // … but a match without `agents` does not silently hit it.
+  check('agents: tighten without agents does not hit the scoped rule', 'error' in applyProposal(scoped, { kind: 'tighten', match: { capability: 'email.send', when: scoped.rules[1].match.when }, outcome: { action: 'ask', approver: 'admin' } }, {}));
+  // "Always approve" does not mistake the scoped allow for a fleet-wide one.
+  const aa = withAlwaysAllow({ ...scoped, rules: [{ match: { capability: 'email.send', agents: ['x'] }, action: 'allow' }] }, 'email.send');
+  check('agents: always-approve still adds the fleet-wide allow', !('error' in aa) && aa.added === true);
+}
+
 const total = pass + failures.length;
 if (failures.length) {
   console.error(`\nTIER-A POLICY: ${pass}/${total} passed, ${failures.length} FAILED\n`);
