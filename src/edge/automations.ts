@@ -23,6 +23,7 @@ import { runPrecheck, precheckVerdict, precheckBaseEnv, precheckNote, validatePr
 import { chooseAgent, dispatch, routerBrain, RouterCandidate } from './router';
 import { reviewGoals } from './goal-review';
 import { reviewScorecard } from './scorecard';
+import { postAutomationReview } from './automation-review';
 import { askForBets, BET_ASK_BY, goalsToAsk } from './bet-asks';
 import { Retro } from './retro';
 import { autoArchiveSessions } from './session-tidy';
@@ -59,7 +60,7 @@ import {
 // ── minimal cron (5 fields: minute hour day-of-month month day-of-week) ──────────
 // Supports: * , a-b , */n , a-b/n , lists. dow 0-7 (7 ≡ 0 = Sunday).
 
-interface CronSpec {
+export interface CronSpec {
   minute: Set<number>;
   hour: Set<number>;
   dom: Set<number>;
@@ -865,7 +866,27 @@ export class Automations {
         nextPrecheck,
         id,
       );
-    return this.get(id);
+    const after = this.get(id);
+    // Audited so the weekly review can judge firings against the schedule that was in force (and so a
+    // console edit leaves a trace at all — it did not before).
+    if (after) {
+      const fields: string[] = [];
+      if (after.name !== a.name) fields.push('name');
+      if ((after.schedule ?? null) !== (a.schedule ?? null)) fields.push('schedule');
+      if (after.enabled !== a.enabled) fields.push('enabled');
+      if (after.task !== a.task) fields.push('task');
+      if ((after.precheck ?? null) !== (a.precheck ?? null)) fields.push('precheck');
+      if (after.mode !== a.mode) fields.push('mode');
+      if ((after.filter ?? null) !== (a.filter ?? null)) fields.push('filter');
+      if ((after.runAs ?? null) !== (a.runAs ?? null)) fields.push('runAs');
+      if (fields.length) {
+        this.os.audit.append({
+          ts: Date.now(), runId: '-', tenant: this.os.tenant, principal: `automation:${id}`, type: 'automation.updated',
+          data: { automation: id, agent: a.agentId, name: after.name, fields, ...(fields.includes('schedule') ? { from: a.schedule ?? null, to: after.schedule ?? null } : {}), ...(fields.includes('enabled') ? { enabled: after.enabled } : {}) },
+        });
+      }
+    }
+    return after;
   }
 
   remove(id: string): boolean {
@@ -2810,6 +2831,7 @@ export class Automations {
     this.sweepCompletedGoals();
     this.sweepGoalMetrics(now);
     this.sweepScorecard(now);
+    this.sweepAutomationReview(now);
     this.sweepOldSessions(now);
     // Console chat: fold finished replies in, pass agent→agent mentions on, finish background runs, fire
     // reminders — the work a conversation needs done while nobody has it open. Self-throttled.
@@ -3002,6 +3024,16 @@ export class Automations {
     catch { /* never let the scorecard take down the automation scheduler */ }
   }
   private lastScorecardReview = 0;
+
+  /** The weekly automation review's numbers pass (`src/edge/automation-review.ts`): checked hourly, posts
+   *  at most one admin card a week (guarded by its own audit event), spawn-free. */
+  private sweepAutomationReview(now: Date): void {
+    if (now.getTime() - this.lastAutomationReview < GOAL_REVIEW_INTERVAL_MS) return;
+    this.lastAutomationReview = now.getTime();
+    try { postAutomationReview(this.os, this.tm, now.getTime()); }
+    catch { /* never let the review take down the automation scheduler */ }
+  }
+  private lastAutomationReview = 0;
 
   /**
    * Warn admins before a Claude Code login reaches the end of its fixed refresh-token lifetime — see

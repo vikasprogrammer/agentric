@@ -90,6 +90,46 @@ verdicts (and step 2's auto-revert) can carry weight, runs need an independent g
 - then a cheap model grade of the transcript against the task, on a sample, audited against human labels
   the way the scorer was (`docs/eval-plan.md` § Scorer audits).
 
+## Automation review, weekly (decided 2027-01-01)
+
+Scheduled automations are where most of the spend is and nothing looked at them on a schedule. On
+northwind, 24 cron automations across 20 agents cost about $1,000 in 14 days; the support sweep alone was
+168 runs and $318. The one big waste found so far (an ads check running every 2 hours, ~$17 a day, for
+four days) was caught only because its own agent happened to propose a cut. The ways to change an
+automation already exist (`automation_propose` with `editOf`, pause / delete, pre-checks); what was
+missing is a regular look at the numbers.
+
+**Part 1, the numbers pass (building now).** Server arithmetic over recorded runs, recomputed on demand
+like the scorecard, never snapshotted, no agent run. For each automation, this week against the week
+before:
+
+- runs and conversations, spend (a conversation's cost is the max of its runs), cost per run;
+- how the conversations ended, from `outcome.ts` (success, partial, failed, did nothing, waiting);
+- firings against the schedule: cron occurrences since the last schedule change, against fired, skipped
+  by the pre-check, and skipped because the previous run was still going;
+- approvals asked and gate refusals during its runs.
+
+Flags, each with a plain reason: **did nothing** (most runs called nothing: a pre-check or a slower
+schedule), **failing**, **cost up** (at least $10 more and 1.5× the week before), **off schedule** (more or
+fewer firings than the schedule implies), **needs people** (approvals on most runs: a policy or a
+blocker), **refused** (the gate refuses something on most runs), **quiet** (an event trigger that has not
+fired in 14 days). Shown on **Insights → Automations**; a weekly admin card lists what is flagged
+(one card a week, guarded by the `automation.review.posted` audit event). Console edits to an automation
+are now audited (`automation.updated`), so a schedule change is visible to the pass.
+
+First live pass (northwind, 2027-01-01): $610 this week against $462, nothing flagged once the two limits
+above were set from what it showed (a schedule edited mid-week read as misfiring; a $6 → $12 weekly run read
+as a rise). Gap it showed: no automation run ever makes zero tool calls, so **did nothing** cannot fire on a
+sweep that checked and found nothing; that run reports `success`. Seeing it needs a report outcome for "nothing
+to do" or the grader's side-effect signals (step 3).
+
+**Part 2, the owning agent reviews what is flagged (next).** Once a week, only for agents with a flagged
+automation: the owner agent gets that automation's numbers and proposes through `automation_propose`
+(schedule, pre-check, task, pause, delete). Read-only, like a retro. Each proposal carries the server's
+estimate of the weekly saving, and the next week's numbers show whether it saved. Overlap between an
+agent's automations is judged here, since it needs the tasks read, not counted. Not a fleet-wide reviewer
+agent: it would not know what each task is for, and it would be a second writer of automations.
+
 ## Paused
 
 The replay harness (`scripts/replay-eval.cjs`, layer 3) is built and stays. It is worth its ~$25 a test
@@ -105,3 +145,11 @@ command is recorded) are fixed when it is next needed.
 - `src/server.ts`: `/api/agent/retro/block` (loopback), `/api/retro/blockers`, `/api/retro/blockers/:id/(fixed|dismiss)`.
 - `web/src/App.tsx`: Insights → Blockers.
 - `scripts/retro-test.cjs`: the blocker lifecycle.
+
+## Code map (automation review)
+
+- `src/edge/automation-review.ts`: `buildAutomationReview` (the numbers and flags), `postAutomationReview` (weekly card).
+- `src/edge/automations.ts`: `automation.updated` audit on edit; the weekly sweep on the scheduler tick.
+- `src/server.ts`: `GET /api/automation-review`.
+- `web/src/App.tsx`: Insights → Automations.
+- `scripts/automation-review-test.cjs`.
