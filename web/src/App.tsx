@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
+import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalTrend, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
 import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type RetroBlocker, type ScorecardResp, type AgentScorecard, type ScoreVerdict, type EffectVerdict } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
@@ -22,6 +22,7 @@ import { createGithubApp } from '@/lib/github-app'
 import { ConnectorsPage, GithubMineCard } from '@/connectors'
 import { SetupPage, SetupBanner } from '@/setup'
 import { CompanyOverview } from '@/overview'
+import { GoalsList } from '@/goals-list'
 import { TwoFactorChallenge, TwoFactorNag, TwoFactorSection, TwoFactorPolicyCard } from '@/two-factor'
 import { docPages } from '@/docs'
 import { Xterm } from './Xterm'
@@ -10894,12 +10895,6 @@ const GOAL_TIP: Record<GoalStatus, string> = {
   draft: 'not committed to yet', active: 'in flight', achieved: 'the outcome landed', abandoned: 'dropped on purpose',
 }
 const goalStatusTone = (s: GoalStatus): string => ROLE[GOAL_ROLE[s]].tone
-const goalStatusBorder = (s: GoalStatus): string => ({
-  draft: 'border-l-transparent',
-  active: 'border-l-emerald-500',
-  achieved: 'border-l-emerald-500',
-  abandoned: 'border-l-muted-foreground/40',
-}[s])
 // Compact status chip for a goal — the room header's twin of TaskStatusPill. A goal whose work is all
 // done reads "Ready to close" rather than "active": the derived state is the useful one to see.
 function GoalStatusPill({ status, ready }: { status: GoalStatus; ready?: boolean }) {
@@ -10943,9 +10938,6 @@ function GoalProgressBar({ p, className = '' }: { p?: GoalProgress; className?: 
  *  too, so a full bar is not taken for a goal that has been reached. */
 const goalTaskCount = (p: GoalProgress): string =>
   `${p.done} of ${p.counted} task${p.counted === 1 ? '' : 's'} done${p.byStatus?.proposed ? ` · ${p.byStatus.proposed} proposed` : ''}`
-/** "18 of 60": where a goal's own number stands. */
-const goalMetricCount = (st: GoalMetricStatus): string =>
-  `${st.latest ? st.latest.value : '—'}${st.metric.target != null ? ` of ${st.metric.target}` : ''}`
 
 type GoalTab = 'work' | 'description' | 'activity' | 'chat'
 
@@ -11871,6 +11863,8 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   /** Per-goal metric verdicts, already on the list payload — the close proposal is derived from these,
    *  never from task progress alone (see `goalComplete`). */
   const [metrics, setMetrics] = useState<Record<string, GoalMetricStatus>>({})
+  const [trends, setTrends] = useState<Record<string, GoalTrend>>({})
+  const [mainGoalId, setMainGoalId] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [fStatus, setFStatus] = useState<GoalStatus | ''>('') // '' = all
   const [askBets, setAskBets] = useState(false) // scheduler asks for new bets when a goal's cannot close its gap
@@ -11880,7 +11874,6 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   const [routeGoalId, routeTab] = (goalId || '').split('/')
   const selId = routeGoalId || null
   const roomTab: GoalTab = routeTab === 'description' || routeTab === 'activity' || routeTab === 'chat' ? routeTab : 'work' // old /bets links land here too
-  const openGoal = (id: string) => nav('goals', id)
   const openGoalTab = (id: string, tab: GoalTab) => nav('goals', tab === 'work' ? id : `${id}/${tab}`)
   // Same rule as the task room: back to wherever you opened this goal from (the feed, an inbox card, the
   // goals list), not always the list.
@@ -11942,6 +11935,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     if (r.counts) setCounts(r.counts)
     setProgress(r.progress ?? {})
     setMetrics(r.metrics ?? {})
+    setTrends(r.trends ?? {}); setMainGoalId(r.mainGoalId ?? null)
     if (typeof r.autoPlan === 'boolean') setAutoPlan(r.autoPlan)
     setAskBets(!!r.askForBets)
   }
@@ -11974,9 +11968,6 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
   useEffect(() => { setConfirmActivate(false); setActivateError('') }, [selId, detail?.goal.status, metricEditing])
 
   const visible = goals ?? []
-  // Goals finished in fact but still open — the banner's subject. Derived from the list in view (the
-  // default "All" filter shows every one; a narrowed filter scopes the call-to-action to what you're on).
-  const ready = visible.filter((g) => goalComplete(g, progress[g.id], metrics[g.id]))
 
   const create = async () => {
     setHint('')
@@ -12529,37 +12520,12 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
     )
   }
 
-  const row = (g: Goal) => {
-    const dm = dueMeta(g.dueAt, g.status === 'achieved' || g.status === 'abandoned' ? 'done' : 'todo')
-    const p = progress[g.id]
-    const done = goalComplete(g, p, metrics[g.id])
-    // An active goal nobody has filed work under isn't "0%" — it's unplanned. Say so, so the two very
-    // different empty states (nothing planned vs. planned-and-finished) don't both read as a bare dash.
-    const unplanned = g.status === 'active' && (!p || p.total === 0)
-    return (
-      <tr key={g.id} onClick={() => openGoal(g.id)} className={`cursor-pointer border-b border-l-[3px] last:border-b-0 hover:bg-muted ${done ? 'border-l-emerald-500' : goalStatusBorder(g.status)} ${selId === g.id ? 'bg-muted' : ''}`}>
-        <td className="px-3 py-2"><a href={navHref('goals', g.id)} onClick={(e) => { e.stopPropagation(); onNavClick(() => openGoal(g.id))(e) }} className={`text-foreground no-underline hover:underline ${g.status === 'abandoned' ? 'line-through opacity-60' : ''}`}>{g.title}</a> {g.labels.map((l) => <Badge key={l} variant="outline" className="ml-1 px-1 py-0 text-[10px]">{l}</Badge>)}</td>
-        <td className={`px-3 py-2 text-xs capitalize ${goalStatusTone(g.status)}`}>
-          {done ? <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium normal-case text-emerald-700 dark:text-emerald-400" title="Every task under this goal is done — close it out or plan what's missing"><Check className="h-3 w-3" />Ready to close</span> : g.status}
-        </td>
-        <td className="px-3 py-2 text-xs text-muted-foreground">{g.target || '—'}</td>
-        <td className="px-3 py-2">
-          {metrics[g.id] && <div className="mb-1 text-xs tabular-nums" title={metrics[g.id].metric.name}>{goalMetricCount(metrics[g.id])}{metrics[g.id].metric.unit && <span className="text-muted-foreground"> {metrics[g.id].metric.unit}</span>}</div>}
-          {p?.total ? <GoalProgressBar p={p} className="w-28" /> : <span className="text-xs text-muted-foreground">{unplanned ? 'No work planned' : '—'}</span>}</td>
-        <td className="px-3 py-2 text-muted-foreground">{g.owner ? ownerChip(g.owner) : '—'}</td>
-        <td className="px-3 py-2 text-xs">{dm ? <span className={dm.overdue ? 'text-red-600' : dm.soon ? 'text-amber-600' : 'text-muted-foreground'}>{dm.label}</span> : <span className="text-muted-foreground">—</span>}</td>
-        <td className="px-3 py-2 text-xs text-muted-foreground">{new Date(g.updatedAt).toLocaleDateString()}</td>
-      </tr>
-    )
-  }
-
   return (
     <div className="space-y-4">
       {detail ? roomView() : (<>
       <div className="flex flex-wrap items-center gap-2">
         <p className="mr-auto max-w-md text-sm text-muted-foreground">
-          The top of the strategy→task ladder. Frame the outcomes the fleet is working toward; agents propose
-          goals for you to review, and each one grounds the tasks beneath it.
+          Every goal and where it sits. Overview shows whether the main goal is on pace.
         </p>
         {isAdmin && (
           <label
@@ -12589,14 +12555,13 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
       {/* Status filter — per-status pills with counts. */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <div className="inline-flex overflow-hidden rounded-md border">
-          <button onClick={() => setFStatus('')} className={`px-2.5 py-1 ${fStatus === '' ? 'bg-muted font-medium' : 'text-muted-foreground'}`}>All</button>
-          {GOAL_STATUSES.map((s) => (
+          <button onClick={() => setFStatus('')} className={`px-2.5 py-1 ${fStatus === '' ? 'bg-muted font-medium' : 'text-muted-foreground'}`}>Open <span className="opacity-70">{counts.active + counts.draft}</span></button>
+          {GOAL_STATUSES.filter((s) => s.status === 'achieved' || s.status === 'abandoned').map((s) => (
             <button key={s.status} onClick={() => setFStatus(s.status)} className={`border-l px-2.5 py-1 ${fStatus === s.status ? 'bg-muted font-medium' : 'text-muted-foreground'}`}>
               {s.label} <span className="opacity-70">{counts[s.status]}</span>
             </button>
           ))}
         </div>
-        <span className="ml-auto text-muted-foreground">{visible.length} shown</span>
       </div>
 
       {showNew && isAdmin && (
@@ -12625,41 +12590,7 @@ function GoalsPage({ me, goalId, nav, backTo }: { me: Member; goalId: string; na
         </Card>
       )}
 
-      {/* Completion, surfaced where you land rather than left to be noticed as a full progress bar. The
-          goals it names are finished in fact but still `active` — the OS never closes one for you. */}
-      {ready.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
-          <Check className="h-4 w-4 shrink-0" />
-          <span className="font-medium">{ready.length === 1 ? 'A goal has finished all its work' : `${ready.length} goals have finished all their work`}</span>
-          <span className="text-emerald-700/80 dark:text-emerald-400/80">— sign it off, or plan what's still missing.</span>
-          <span className="flex flex-wrap gap-1.5">
-            {ready.slice(0, 4).map((g) => (
-              <button key={g.id} onClick={() => openGoal(g.id)} className="rounded border border-emerald-500/40 bg-background/60 px-1.5 py-0.5 font-medium hover:bg-background">{g.title.length > 40 ? g.title.slice(0, 39) + '…' : g.title}</button>
-            ))}
-            {ready.length > 4 && <span className="self-center">+{ready.length - 4} more</span>}
-          </span>
-        </div>
-      )}
-
-      <div className="overflow-x-auto rounded-md border">
-        <table className="w-full text-sm">
-          <thead className="border-b bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
-            <tr>
-              <th className="px-3 py-2 text-left font-medium">Goal</th>
-              <th className="px-3 py-2 text-left font-medium">Status</th>
-              <th className="px-3 py-2 text-left font-medium">Target</th>
-              <th className="px-3 py-2 text-left font-medium">Progress</th>
-              <th className="px-3 py-2 text-left font-medium">Owner</th>
-              <th className="px-3 py-2 text-left font-medium">Due</th>
-              <th className="px-3 py-2 text-left font-medium">Updated</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map(row)}
-            {visible.length === 0 && <tr><td colSpan={7} className="px-3 py-8 text-center text-sm text-muted-foreground">No goals match.</td></tr>}
-          </tbody>
-        </table>
-      </div>
+      <GoalsList data={{ goals: visible, metrics, progress, trends, mainGoalId }} flat={!!q || !!fStatus} />
 
       </>)}
     </div>

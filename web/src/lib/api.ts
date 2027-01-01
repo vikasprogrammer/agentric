@@ -1031,6 +1031,8 @@ export interface GoalProgress {
   counted: number
   percent: number
   byStatus: Record<TaskStatus, number>
+  /** Of the cancelled ones, how many the board clean-up archived unfinished. */
+  archived?: number
 }
 export interface AddGoalReq {
   title: string
@@ -2546,7 +2548,7 @@ export const api = {
   /** The step-by-step history behind one feed line, rebuilt from the append-only logs. */
   feedTrail: (runId: string) => call<{ steps: FeedTrailStep[] }>('GET', `/api/feed/${runId}/trail`),
 
-  goals: (q = '', status = '') => call<{ goals: Goal[]; counts: GoalCounts; progress: Record<string, GoalProgress>; metrics?: Record<string, GoalMetricStatus>; autoPlan?: boolean; askForBets?: boolean }>('GET', `/api/goals?q=${encodeURIComponent(q)}${status ? `&status=${status}` : ''}`),
+  goals: (q = '', status = '') => call<{ goals: Goal[]; counts: GoalCounts; progress: Record<string, GoalProgress>; metrics?: Record<string, GoalMetricStatus>; trends?: Record<string, GoalTrend>; mainGoalId?: string | null; autoPlan?: boolean; askForBets?: boolean }>('GET', `/api/goals?q=${encodeURIComponent(q)}${status ? `&status=${status}` : ''}`),
   setAutoPlanGoals: (on: boolean) => call<{ ok: boolean; autoPlan?: boolean; error?: string }>('POST', '/api/goals/autoplan', { on }),
   goal: (id: string) => call<{ goal?: Goal; events?: GoalEvent[]; tasks?: Task[]; runs?: Record<string, TaskRunState>; progress?: GoalProgress; chat?: GoalChatState | null; metricStatus?: GoalMetricStatus | null; readings?: GoalReading[]; error?: string }>('GET', `/api/goals/${id}`),
   /** Record a measured reading of the goal's metric (owner/admin). Returns the recomputed verdict. */

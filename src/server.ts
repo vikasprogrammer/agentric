@@ -32,6 +32,13 @@ import { normalizeSessionRef, toSessionFtsQuery } from './edge/session-search';
 import { classifyActivity, clipText, ActivityCategory, ActivityEffect, ActivityTarget } from './state/session-activity';
 import { deriveProgress, parseClaim, ProgressClaim, SessionProgress } from './state/session-progress';
 
+/** What Overview and Goals judge a number's movement on: its last 400 days of readings. */
+const goalHistory = (os: AgentOS, id: string) => { const since = Date.now() - 400 * 86_400_000; return os.goals.readings(id, 2000).filter((r) => r.at >= since); };
+const goalTrends = (os: AgentOS) => Object.fromEntries(os.goals.measured(os.tenant).flatMap((g) => {
+  const t = trend(goalHistory(os, g.id), g.metric!.direction);
+  return t ? [[g.id, t]] : [];
+}));
+
 /**
  * How much long-form text a LIST endpoint ships per row. List views render a title, a badge row and at
  * most a two-line caption; the full prose belongs to the detail fetch. Measured on the globex tenant
@@ -5869,7 +5876,7 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     // Each measured goal's verdict, so the board can show which goals are actually working without a
     // request per card. Cheap: arithmetic over readings already indexed by goal.
     const metrics = Object.fromEntries(goals.flatMap((g) => { const st = os.goals.metricStatus(g.id); return st ? [[g.id, st]] : []; }));
-    return sendJson(res, 200, { goals, counts: os.goals.counts(os.tenant), progress, metrics, autoPlan: os.settings.autoPlanGoals(), askForBets: os.settings.askForBets() });
+    return sendJson(res, 200, { goals, counts: os.goals.counts(os.tenant), progress, metrics, trends: goalTrends(os), mainGoalId: os.settings.overview().mainGoalId, autoPlan: os.settings.autoPlanGoals(), askForBets: os.settings.askForBets() });
   }
   // Toggle the goal auto-planner (Phase 2) — opt-in, owner/admin. When on, the scheduler drafts a plan for
   // any stuck active goal (file-only). Placed before the /:id routes so "autoplan" isn't read as a goal id.
@@ -6658,14 +6665,9 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
     if (me.role !== 'owner') return sendJson(res, 403, { error: 'owner required' });
     if (method === 'GET') {
       const cfg = os.settings.overview();
-      const since = Date.now() - 400 * 86_400_000;
-      const history = (id: string) => os.goals.readings(id, 2000).filter((r) => r.at >= since);
       const main = cfg.mainGoalId ? os.goals.get(cfg.mainGoalId) : null;
-      const readings = main?.metric ? history(main.id) : [];
-      const trends = Object.fromEntries(os.goals.measured(os.tenant).flatMap((g) => {
-        const t = trend(g.id === main?.id ? readings : history(g.id), g.metric!.direction);
-        return t ? [[g.id, t]] : [];
-      }));
+      const readings = main?.metric ? goalHistory(os, main.id) : [];
+      const trends = goalTrends(os);
       // A number nobody has updated has no pace to project.
       const live = main?.status === 'active' && main.dueAt && os.goals.metricStatus(main.id)?.verdict !== 'unmeasured';
       const gaps = Object.fromEntries(os.goals.measured(os.tenant).map((g) => [g.id, { ...betGap(os, g), askedAt: lastBetAsk(os, g.id) }]));
