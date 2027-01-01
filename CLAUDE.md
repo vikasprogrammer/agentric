@@ -644,6 +644,9 @@ Key modules:
   **Insights → Blockers** (the default tab); a fixed one that comes back is reopened by the next retro, a dismissed one
   is never re-filed. Direction for Insights (blockers → self-applied prompt edits with auto-revert → an independent
   grader) is `docs/insights-plan.md`.
+  **Insights → Automations** (`src/edge/automation-review.ts`) is the weekly numbers pass over automations:
+  each one's last 7 days against the 7 before (spend per conversation, outcomes, firings vs the schedule in
+  force since its last `automation.updated`/approved edit), flagged with reasons, one admin card a week.
   A finding must cite session ids from its own pack, be an anchored patch within budget, and its approval
   is decided by the SERVER (`approvalFor`, human for every v1 finding). Applied via `applyAgentEdit` after
   re-resolving against the current prompt; recurrence of the cited failure feeds the next pack. ⚠ While

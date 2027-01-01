@@ -8,6 +8,19 @@ new version heading in the same commit.
 
 ## [Unreleased]
 
+## [0.541.0] - 2027-01-01
+
+### Added
+- **Insights → Automations: a weekly numbers pass over every automation** (`src/edge/automation-review.ts`,
+  `docs/insights-plan.md` § Automation review). For each automation, the last 7 days against the 7 before,
+  from recorded runs and no agent run: conversations, spend (a resumed conversation counts its cost once),
+  cost per run, how the runs ended, and firings against the schedule in force. Flags, each with a reason:
+  did nothing, failing, cost up, off schedule, needs people, refused, quiet. A weekly admin card lists what
+  is flagged. `GET /api/automation-review`. Editing an automation is now audited (`automation.updated`, with
+  the fields that changed), which it was not before.
+  **For admins:** Insights has an Automations tab: what each automation cost this week against last week,
+  how its runs ended, and what is worth a look. [Open Insights](#/insights/automations)
+
 ## [0.540.0] - 2027-01-01
 
 ### Changed

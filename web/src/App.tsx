@@ -15,7 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { api, isDraftTask, EFFORTS, PERMISSION_MODES, type PermissionMode, type StateResp, type HostMetrics, type RequestMetricsSnapshot, type AgentInfo, type Session, type Msg, type Member, type Role, type TeamResp, type AgentAccess, type MemberIdentity, type IdentityProvider, IDENTITY_PROVIDERS, type Automation, type PostTo, type Task, type TaskEvent, type TaskAttachment, type TaskChild, type TaskRun, type TaskPr, type TaskPrSummary, type TaskWorkers, type TaskTimelineEntry, type TaskDiscussionSummary, type TaskDiscussionDelivery, type TaskBlock, type TaskStatus, type AddTaskReq, type Goal, type GoalEvent, type GoalMetric, type GoalMetricStatus, type GoalReading, type GoalStatus, type GoalTrend, type GoalCounts, type GoalProgress, type AddGoalReq, type MemoryRecord, type MemoryHealth, type MemoryBackend, type MemorySettings, type MemorySettingsReq, type OllamaStatus, type KbPage, type KbRevision, type AgentRevision, type AgentStats, type AgentProposalTrust, type DigestConfig, type DecisionsConfig, type DigestModel, type PolicyDocument, type PolicyRule, type PolicyOutcome, type PolicyOp, type PolicyProposal, type PolicyRevision, type PolicyDrift, type AutomationProposal, type AgentUpdateProposal, type GoalUpdateProposal, type DirListing, type FileEntry, type FileContent, type Artifact, type AppInfo, type AppFile, type NavApp, type AppCapabilities, type SkillSummary, type SkillsResp, type CatalogSkill, type CatalogAgent, type SkillSource, type RemoteSkill, type SkillshHit, type SkillRequest, type SecretRequest, type IntegrationsResp, type SlackStatus, type DiscordStatus, type TelegramStatus, type AuditEvent, type Effort, type RuntimeTuning, type RuntimeTuningPatch, type OutputStylesResp, type OutputStyleAdoption, type Concurrency, type RuntimeAccount, type RuntimeAccountKind, type RuntimeAccountsResp, type RuntimePresence, type RuntimeLogin, type SecretMeta, type UpdateStatus, type UpdateApplyResult, type UpdateWatchConfig, type UpdateWatchMode, type ActivityEvent, type ActivitySummaryRow, type SystemMetrics, type DepsReport, type DepStatus, type DepsInstallResult, type ChatTurn, type ChatArtifactRef, type ChatKbRef, type ChatAppRef, type RouterPreviewResp, type RouterCard, type SessionChain, type ChainNode, type ChainPending, type SessionProgress, type WhatsNewEntry, type DriftMode, type StandingSuggestion, type WaitingOn } from '@/lib/api'
-import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type RetroBlocker, type ScorecardResp, type AgentScorecard, type ScoreVerdict, type EffectVerdict } from '@/lib/api'
+import { type Branding, type PublicBranding, type NotificationPrefs, type DmKind, type DmWhen, DEFAULT_NOTIFICATION_PREFS, type PromptShortcut, type SessionMetrics, type Brief, type AutoApproval, type FeedItem, type FeedResponse, type FeedFilter, type TaskRunState, type GoalChatState, type Bet, type BetGap, type BetAsset, type BetState, type BetVerdict, type RetroConfig, type RetroFinding, type RetroRun, type RetroBlocker, type ScorecardResp, type AgentScorecard, type AutomationReviewResp, type AutomationWeek, type AutomationFlagKind, type ScoreVerdict, type EffectVerdict } from '@/lib/api'
 import { applyAccent, applyFavicon, faviconDataUri, readableOn } from '@/lib/branding'
 import { ENTITY_ID_SRC, entityHref, isEntityId } from '@/lib/entity-links'
 import { createGithubApp } from '@/lib/github-app'
@@ -18445,25 +18445,123 @@ function agoLabel(ts: number): string {
  */
 /** Insights (docs/insights-plan.md): what only a person can fix (blockers), whether each agent is getting
  *  better or worse (scorecard), and the retro suggestions. The detail picks the tab: '' / `blockers` /
- *  `blockers:<agent>` → blockers; `scorecard` / `scorecard:<agent>` → scorecard; `retro` or an agent id →
+ *  `blockers:<agent>` → blockers; `scorecard` / `scorecard:<agent>` → scorecard; `automations` → the weekly automation numbers; `retro` or an agent id →
  *  suggestions (the agents list's amber marker links `insights/<agent>`, the red one `insights/blockers:<agent>`). */
 function InsightsPage({ me, agentFilter, nav }: { me: Member; agentFilter: string; nav: (r: Route, detail?: string) => void }) {
   const onBlockers = !agentFilter || agentFilter === 'blockers' || agentFilter.startsWith('blockers:')
   const onScorecard = agentFilter === 'scorecard' || agentFilter.startsWith('scorecard:')
+  const onAutomations = agentFilter === 'automations'
   const focus = agentFilter.startsWith('scorecard:') ? agentFilter.slice('scorecard:'.length) : ''
   const blockerFilter = agentFilter.startsWith('blockers:') ? agentFilter.slice('blockers:'.length) : ''
-  const retroFilter = onScorecard || onBlockers || agentFilter === 'retro' ? '' : agentFilter
+  const retroFilter = onScorecard || onBlockers || onAutomations || agentFilter === 'retro' ? '' : agentFilter
   const tab = (on: boolean, label: string, to: string) => (
     <a href={navHref('insights', to)} onClick={onNavClick(() => nav('insights', to))} className={'border-b-2 px-1 pb-1.5 text-sm ' + (on ? 'border-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground')}>{label}</a>
   )
   return (
     <div className="space-y-4">
-      <div className="flex gap-4 border-b">{tab(onBlockers, 'Blockers', 'blockers')}{tab(onScorecard, 'Scorecard', 'scorecard')}{tab(!onScorecard && !onBlockers, 'Retro suggestions', 'retro')}</div>
-      {onBlockers
+      <div className="flex gap-4 border-b">{tab(onBlockers, 'Blockers', 'blockers')}{tab(onAutomations, 'Automations', 'automations')}{tab(onScorecard, 'Scorecard', 'scorecard')}{tab(!onScorecard && !onBlockers && !onAutomations, 'Retro suggestions', 'retro')}</div>
+      {onAutomations
+        ? <AutomationReviewView me={me} />
+        : onBlockers
         ? <BlockerList me={me} agentFilter={blockerFilter} onFilter={(a) => nav('insights', a ? `blockers:${a}` : 'blockers')} />
         : onScorecard
         ? <ScorecardView me={me} focus={focus} onFocus={(a) => nav('insights', a ? `scorecard:${a}` : 'scorecard')} />
         : <RetroReviewList me={me} agentFilter={retroFilter} onFilter={(a) => nav('insights', a || 'retro')} />}
+    </div>
+  )
+}
+
+const AUTOMATION_FLAG: Record<AutomationFlagKind, { label: string; cls: string }> = {
+  'did-nothing': { label: 'did nothing', cls: 'border-amber-300 text-amber-700 dark:text-amber-400' },
+  failing: { label: 'failing', cls: 'border-red-300 text-red-700 dark:text-red-400' },
+  'cost-up': { label: 'cost up', cls: 'border-amber-300 text-amber-700 dark:text-amber-400' },
+  'off-schedule': { label: 'off schedule', cls: 'border-amber-300 text-amber-700 dark:text-amber-400' },
+  'needs-people': { label: 'needs people', cls: 'border-sky-300 text-sky-700 dark:text-sky-400' },
+  refused: { label: 'refused', cls: 'border-red-300 text-red-700 dark:text-red-400' },
+  quiet: { label: 'quiet', cls: 'border-dashed text-muted-foreground' },
+}
+const usd = (x: number) => (x >= 100 ? `$${Math.round(x)}` : `$${x.toFixed(2)}`)
+
+/** Insights → Automations: the weekly review's numbers pass (docs/insights-plan.md § Automation review).
+ *  Each automation's last 7 days against the 7 before, from recorded runs; flags say what to look at. */
+function AutomationReviewView({ me }: { me: Member }) {
+  const isAdmin = me.role === 'owner' || me.role === 'admin'
+  const [data, setData] = useState<AutomationReviewResp | null>(null)
+  const [err, setErr] = useState('')
+  const [showAll, setShowAll] = useState(false)
+  useEffect(() => { if (isAdmin) api.automationReview().then((r) => { if (r.error) setErr(r.error); else setData(r) }).catch((e) => setErr(String(e))) }, [isAdmin])
+  if (!isAdmin) return null
+  if (err) return <p className="text-sm text-red-700">⚠ {err}</p>
+  if (!data) return <p className="text-sm text-muted-foreground">Adding up the last two weeks…</p>
+  const flagged = data.automations.filter((a) => a.flags.length)
+  const rows = showAll ? data.automations : flagged.length ? flagged : data.automations.slice(0, 10)
+  const outcomeText = (w: AutomationWeek) => {
+    const o = w.outcomes
+    const parts: string[] = []
+    if (o.success) parts.push(`${o.success} done`)
+    if (o.partial) parts.push(`${o.partial} partly`)
+    if (o.failure + o.incomplete) parts.push(`${o.failure + o.incomplete} failed`)
+    if (o.noop) parts.push(`${o.noop} did nothing`)
+    if (o.waiting) parts.push(`${o.waiting} waiting`)
+    const rest = w.conversations - (o.success + o.partial + o.failure + o.incomplete + o.noop + o.waiting)
+    if (rest > 0) parts.push(`${rest} other`)
+    return parts.join(' · ') || '—'
+  }
+  return (
+    <div className="space-y-3">
+      <div>
+        <h2 className="flex items-center gap-2 text-base font-semibold"><Zap className="h-4 w-4" /> What the automations cost and did</h2>
+        <p className="mt-0.5 max-w-3xl text-xs text-muted-foreground">
+          Each automation's last {data.days} days against the {data.days} before, from what was recorded: runs, spend (a conversation's cost counts once, however often it was resumed), how the runs ended, and firings against the schedule in force. Flags say what is worth a look and why.
+        </p>
+      </div>
+      <p className="text-sm">
+        <span className="font-medium tabular-nums">{usd(data.spendUsd)}</span> this week <span className="text-muted-foreground">(the week before {usd(data.priorSpendUsd)})</span> across {data.automations.length} automations · <span className={data.flagged ? 'font-medium text-amber-700 dark:text-amber-400' : ''}>{data.flagged} flagged</span>
+      </p>
+      <div className="overflow-x-auto rounded-lg border">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/40 text-left text-[11px] text-muted-foreground">
+            <tr>
+              <th className="px-3 py-2 font-medium">Automation</th>
+              <th className="px-3 py-2 text-right font-medium" title="conversations started, this week (the week before)">Runs</th>
+              <th className="px-3 py-2 text-right font-medium" title="spend this week (the week before)">Spend</th>
+              <th className="px-3 py-2 text-right font-medium">$ / run</th>
+              <th className="px-3 py-2 font-medium">How they ended</th>
+              <th className="px-3 py-2 font-medium" title="cron: started (fired + skipped by the pre-check) against what the schedule implies">Schedule</th>
+              <th className="px-3 py-2 font-medium">Flags</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {rows.map((a) => {
+              const started = a.week.fired + a.week.precheckSkipped + a.week.busySkipped
+              return [
+                <tr key={a.id} className={a.enabled ? '' : 'opacity-60'}>
+                  <td className="px-3 py-2">
+                    <div className="font-medium">{a.name}{!a.enabled && <span className="ml-1 text-[11px] font-normal text-muted-foreground">(off)</span>}</div>
+                    <div className="text-[11px] text-muted-foreground"><a className="underline" href={navHref('automations', a.agent)}>{a.agent}</a> · {a.type === 'cron' ? <span className="font-mono">{a.schedule}</span> : a.type}{a.precheck && ' · pre-check'}</div>
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums">{a.week.conversations} <span className="text-[11px] text-muted-foreground">({a.prior.conversations})</span></td>
+                  <td className="px-3 py-2 text-right tabular-nums">{usd(a.week.spendUsd)} <span className="text-[11px] text-muted-foreground">({usd(a.prior.spendUsd)})</span></td>
+                  <td className="px-3 py-2 text-right tabular-nums">{a.week.conversations ? usd(a.week.spendUsd / a.week.conversations) : '—'}</td>
+                  <td className="px-3 py-2 text-xs">{outcomeText(a.week)}</td>
+                  <td className="px-3 py-2 text-xs tabular-nums">{a.type === 'cron' && a.week.expected != null ? <>{a.week.startedInForce ?? started} of {a.week.expected}{a.scheduleSince > a.week.from ? <span className="text-muted-foreground"> since the {new Date(a.scheduleSince).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} change</span> : null}{a.week.precheckSkipped ? <span className="text-muted-foreground"> · {a.week.precheckSkipped} skipped by pre-check</span> : null}</> : a.type === 'cron' ? '—' : `${a.week.fired} fired`}</td>
+                  <td className="px-3 py-2"><div className="flex flex-wrap gap-1">{a.flags.map((f) => <Badge key={f.kind} variant="outline" title={f.why} className={'px-1.5 py-0 text-[10px] font-normal ' + AUTOMATION_FLAG[f.kind].cls}>{AUTOMATION_FLAG[f.kind].label}</Badge>)}</div></td>
+                </tr>,
+                a.flags.length > 0 && (
+                  <tr key={a.id + ':why'} className="bg-muted/10">
+                    <td colSpan={7} className="px-4 pb-2 pt-0 text-xs text-muted-foreground">
+                      <ul className="list-disc pl-4">{a.flags.map((f) => <li key={f.kind}><span className="font-medium text-foreground">{AUTOMATION_FLAG[f.kind].label}:</span> {f.why}</li>)}</ul>
+                    </td>
+                  </tr>
+                ),
+              ]
+            })}
+          </tbody>
+        </table>
+      </div>
+      {data.automations.length > rows.length || showAll
+        ? <button className="text-xs text-muted-foreground underline hover:text-foreground" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show only what is flagged' : `Show all ${data.automations.length} automations`}</button>
+        : null}
     </div>
   )
 }

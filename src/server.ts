@@ -79,8 +79,10 @@ import { artifactThumb } from './edge/artifact-thumbs';
 import { Automation, Automations, nextCronRun, derivedConcurrencyCap, chatTitle, DISCUSSION_PREFIX } from './edge/automations';
 import { blockerCounts, listBlockers, listFindings, pendingCounts, pendingFindings, type BlockerStatus } from './edge/retro';
 import { buildScorecard, type Scorecard } from './edge/scorecard';
+import { buildAutomationReview, type AutomationReview } from './edge/automation-review';
 /** One scorecard per tenant runtime, kept a minute: it is recomputed from runs, never stored. */
 const scorecardCache = new WeakMap<object, { at: number; card: Scorecard }>();
+const automationReviewCache = new WeakMap<object, { at: number; review: AutomationReview }>();
 import { workContextFor } from './edge/work-context';
 import { automationEditBase, buildAutomationEditBrief, planAutomationEdit, planAutomationLifecycle, agentAutomationView, editStateOf, EDITABLE_TYPES, LIFECYCLE_ACTIONS, type AutomationLifecycle } from './edge/automation-edit';
 import { chooseAgent, dispatch, routerBrain, routableAgents, addressedAgent, RouteDecision } from './edge/router';
@@ -3837,6 +3839,15 @@ async function handle(os: AgentOS, tm: TerminalManager, autos: Automations, req:
   // is belt-and-suspenders that also future-proofs a narrower run model). Nothing is applied until approve.
   // ── The agent scorecard (docs/eval-plan.md): is each agent getting better or worse? ─────────────────
   // Recomputed from recorded runs (~0.2 s on the busiest tenant) and cached a minute per tenant.
+  // The weekly automation review's numbers (docs/insights-plan.md § Automation review): owner/admin, cached a minute.
+  if (method === 'GET' && p === '/api/automation-review') {
+    if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
+    const hit = automationReviewCache.get(os);
+    if (hit && Date.now() - hit.at < 60_000) return sendJson(res, 200, hit.review);
+    const review = buildAutomationReview(os);
+    automationReviewCache.set(os, { at: Date.now(), review });
+    return sendJson(res, 200, review);
+  }
   if (method === 'GET' && p === '/api/scorecard') {
     if (me.role !== 'owner' && me.role !== 'admin') return sendJson(res, 403, { error: 'owner or admin required' });
     const hit = scorecardCache.get(os);

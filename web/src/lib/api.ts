@@ -1290,6 +1290,18 @@ export interface ChangePoint {
   before: { d: number; success: number }; after: { d: number; success: number }
   diff: number | null; lo: number | null; hi: number | null; verdict: EffectVerdict; overlaps: number
 }
+export type AutomationFlagKind = 'did-nothing' | 'failing' | 'cost-up' | 'off-schedule' | 'needs-people' | 'refused' | 'quiet'
+export interface AutomationWeek {
+  from: number; to: number; runs: number; conversations: number; spendUsd: number
+  outcomes: Record<'success' | 'waiting' | 'partial' | 'incomplete' | 'noop' | 'failure' | 'abandoned' | 'unknown', number>
+  approvals: number; refused: number; fired: number; precheckSkipped: number; busySkipped: number; expected: number | null; startedInForce: number | null
+}
+export interface AutomationReviewRow {
+  id: string; name: string; agent: string; type: string; schedule: string | null; enabled: boolean; precheck: boolean
+  scheduleSince: number; lastFiredAt: number | null; week: AutomationWeek; prior: AutomationWeek
+  flags: { kind: AutomationFlagKind; why: string }[]
+}
+export interface AutomationReviewResp { scorer: number; at: number; days: number; spendUsd: number; priorSpendUsd: number; flagged: number; automations: AutomationReviewRow[]; error?: string }
 export interface ScorecardResp { scorer: number; at: number; windows: { recentDays: number; baselineDays: number; weeks: number }; agents: AgentScorecard[]; error?: string }
 export interface RetroRecurrence { verdict: 'too-early' | 'resolved' | 'ongoing' | 'untracked'; after: number; recurrences: number }
 /** Something holding an agent back that only a person can fix, filed by its retro (docs/insights-plan.md). */
@@ -2626,6 +2638,7 @@ export const api = {
   decideRetroFinding: (id: string, approve: boolean) => call<{ ok?: boolean; status?: string; rev?: number | null; conflict?: boolean; error?: string }>('POST', `/api/retro/findings/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, {}),
   retroPending: () => call<{ findings: Array<RetroFinding & { applies: boolean; canApprove: boolean }>; config: RetroConfig; error?: string }>('GET', '/api/retro/pending'),
   scorecard: () => call<ScorecardResp>('GET', '/api/scorecard'),
+  automationReview: () => call<AutomationReviewResp>('GET', '/api/automation-review'),
   retroPendingCounts: () => call<{ counts: Record<string, number>; blockers?: Record<string, number>; error?: string }>('GET', '/api/retro/pending/counts'),
   retroBlockers: (status: 'open' | 'all' = 'all') => call<{ blockers: RetroBlocker[]; config: RetroConfig; error?: string }>('GET', '/api/retro/blockers?status=' + status),
   decideRetroBlocker: (id: string, decision: 'fixed' | 'dismiss', note?: string) => call<{ ok?: boolean; status?: string; error?: string }>('POST', `/api/retro/blockers/${encodeURIComponent(id)}/${decision}`, note ? { note } : {}),
