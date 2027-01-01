@@ -1386,6 +1386,7 @@ export interface GoalProgress {
   counted: number; // total minus cancelled and proposed (the denominator for percent)
   percent: number; // done ÷ counted, 0–100 (0 when nothing linked)
   byStatus: Record<TaskStatus, number>;
+  archived: number; // of the cancelled ones, how many the board clean-up archived unfinished
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

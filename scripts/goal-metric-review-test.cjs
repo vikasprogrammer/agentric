@@ -287,6 +287,15 @@ const DAY = 86_400_000;
   assert(ready.includes(unmeasuredGoal.id), 'a goal with NO metric still closes on its tasks — unchanged', ready);
   assert(!ready.includes(measuredGoal.id), 'a measured goal whose number is nowhere near target is NOT offered', { ready, verdict: aos.goals.metricStatus(measuredGoal.id, NOW).verdict });
   assert(ready.includes(reachedGoal.id), 'a measured goal that reached its target IS offered', ready);
+  // Work the board clean-up archived was never done, so a goal left with only that must not read as finished.
+  const lapsed = mkTask(unmeasuredGoal.id, 'todo');
+  const lapsedId = lapsed?.id ?? aos.db.prepare("SELECT id FROM tasks WHERE goal_id = ? AND status = 'todo'").get(unmeasuredGoal.id).id;
+  aos.tasks.archive(lapsedId, 'no activity in 90 days and nobody on it');
+  const left = aos.goals.progress(unmeasuredGoal.id);
+  assert(left.archived === 1 && left.byStatus.cancelled === 1, 'progress says how many tasks were archived unfinished', left);
+  aos.goals.announceReady(unmeasuredGoal.id);
+  const said = aos.db.prepare("SELECT body FROM goal_events WHERE goal_id = ? AND kind = 'ready' ORDER BY created_at DESC").get(unmeasuredGoal.id).body;
+  assert(/archived unfinished/.test(said) && !/all linked work is done/.test(said), 'and the announcement does not claim the work is done', said);
   // And the sweep that cards the owner reads the same list, so the card stops too.
   const before = aos.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?").get(`system:goal-ready-${measuredGoal.id}`);
   assert(!before || before.n === 0, 'no "goal is finished" card for the measured goal', before);

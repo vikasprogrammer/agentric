@@ -11,10 +11,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { api, type Bet, type BetGap, type Goal, type GoalMetric, type GoalMetricStatus, type GoalForecast, type GoalReading, type GoalTrend, type OverviewData } from '@/lib/api'
 
 const DAY = 86_400_000
-const LIVE_BET = new Set<Bet['state']>(['waiting', 'running', 'judging'])
+export const LIVE_BET = new Set<Bet['state']>(['waiting', 'running', 'judging'])
 const NEEDS_SHOWN = 3
 
-const fmt = (v: number, m: GoalMetric, digits = v % 1 ? 2 : 0) => {
+export const fmt = (v: number, m: GoalMetric, digits = v % 1 ? 2 : 0) => {
   const unit = m.unit ?? ''
   const n = v.toLocaleString('en-US', { minimumFractionDigits: unit.startsWith('USD') ? digits : 0, maximumFractionDigits: digits })
   return unit.startsWith('USD') ? `$${n}` : unit.startsWith('%') ? `${n}%` : n
@@ -26,7 +26,7 @@ const diff = (v: number, m: GoalMetric) => (m.unit?.startsWith('%') ? `${round(M
 /** The unit in words, for a number that stands alone in a sentence. */
 const said = (v: number, m: GoalMetric) => { const u = m.unit ?? ''; return u && !u.startsWith('%') && !u.startsWith('USD') ? `${round(v, m)} ${u}` : round(v, m) }
 const range = (a: number, b: number, m: GoalMetric) => (round(a, m) === round(b, m) ? `about ${round(a, m)}` : `between ${round(a, m)} and ${round(b, m)}`)
-const date = (ms: number, year = false) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}) })
+export const date = (ms: number, year = false) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}) })
 
 function Chart({ metric, readings, due, fc }: { metric: GoalMetric; readings: GoalReading[]; due: number; fc: GoalForecast | null }) {
   const pts = [...readings].sort((a, b) => a.at - b.at)
@@ -59,12 +59,12 @@ function Chart({ metric, readings, due, fc }: { metric: GoalMetric; readings: Go
   )
 }
 
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 const canLead = (g: Goal) => g.status === 'active' && g.metric?.target !== undefined && !!g.dueAt
-const GOOD = 'text-emerald-700 dark:text-emerald-400', BAD = 'text-red-700 dark:text-red-400', WARN = 'text-amber-700 dark:text-amber-400', QUIET = 'text-muted-foreground'
+export const GOOD = 'text-emerald-700 dark:text-emerald-400', BAD = 'text-red-700 dark:text-red-400', WARN = 'text-amber-700 dark:text-amber-400', QUIET = 'text-muted-foreground'
 
 /** Where a number stands, in plain words. The server decides; this only names it. */
-function standing(st: GoalMetricStatus | undefined, t: GoalTrend | undefined): { text: string; tone: string } {
+export function standing(st: GoalMetricStatus | undefined, t: GoalTrend | undefined): { text: string; tone: string } {
   if (!st?.latest) return { text: 'Not measured yet', tone: WARN }
   if (st.verdict === 'achieved') return { text: 'Target reached', tone: GOOD }
   if (st.verdict === 'unmeasured') return { text: `Last measured ${plural(st.staleDays ?? 0, 'day')} ago`, tone: WARN }
@@ -79,7 +79,7 @@ function standing(st: GoalMetricStatus | undefined, t: GoalTrend | undefined): {
 }
 
 /** "Down 20.8 in 86 days, up 7.2 in the last 30". Both, because either alone can mislead. */
-function moves(t: GoalTrend | undefined, m: GoalMetric): string {
+export function moves(t: GoalTrend | undefined, m: GoalMetric): string {
   if (!t?.changes.length) return ''
   const recent = t.changes[0], long = t.changes[t.changes.length - 1]
   const one = (c: { days: number; change: number }) => `${c.change < 0 ? 'down' : 'up'} ${diff(c.change, m)}`
@@ -87,7 +87,7 @@ function moves(t: GoalTrend | undefined, m: GoalMetric): string {
   return s[0].toUpperCase() + s.slice(1)
 }
 
-function Section({ title, note, action, children }: { title: string; note?: string; action?: ReactNode; children: ReactNode }) {
+export function Section({ title, note, action, children }: { title: string; note?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section>
       <div className="mb-2 flex items-end justify-between gap-3">
@@ -98,8 +98,8 @@ function Section({ title, note, action, children }: { title: string; note?: stri
     </section>
   )
 }
-const Empty = ({ children }: { children: ReactNode }) => <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">{children}</p>
-const Rows = ({ children }: { children: ReactNode }) => <Card className="py-0"><CardContent className="divide-y px-0">{children}</CardContent></Card>
+export const Empty = ({ children }: { children: ReactNode }) => <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">{children}</p>
+export const Rows = ({ children }: { children: ReactNode }) => <Card className="py-0"><CardContent className="divide-y px-0">{children}</CardContent></Card>
 
 function MainGoal({ goal, st, readings, fc }: { goal: Goal; st?: GoalMetricStatus; readings: GoalReading[]; fc: GoalForecast | null }) {
   const m = goal.metric!, target = m.target!, due = goal.dueAt!
